@@ -8,6 +8,8 @@
 package moe.rukamori.archivetune.innertube.utils
 
 import kotlinx.coroutines.CancellationException
+import io.ktor.client.plugins.ResponseException
+import java.io.IOException
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.innertube.models.distinctByPlaylistEntry
 import moe.rukamori.archivetune.innertube.pages.LibraryPage
@@ -26,31 +28,60 @@ suspend fun Result<PlaylistPage>.completed(): Result<PlaylistPage> =
         }
     }.onFailure { if (it is CancellationException) throw it }
 
+private fun Throwable.isTransientPlaylistFailure(): Boolean =
+    this is IOException ||
+        (this is ResponseException && response.status.value.let { it == 429 || it in 500..599 })
+
 internal suspend fun completePlaylistPage(
     page: PlaylistPage,
     fetchContinuationPage: suspend (String) -> PlaylistContinuationPage?,
 ): PlaylistPage {
     val songs = page.songs.toMutableList()
-    var continuation =
-        page.songsContinuation.normalizedContinuation()
-            ?: page.continuation.normalizedContinuation()
+    val songsContinuation = page.songsContinuation.normalizedContinuation()
+    // Vibra: secondarySection.continuations on YTM playlists often points to recommendations/related sections.
+    // Treat page.continuation as a best-effort section fallback only until a continuation yields tracks; once
+    // real multi-page pagination is confirmed, surface subsequent errors/limits instead of silently truncating.
+    var usingSectionFallback = songsContinuation == null
+    var continuation = songsContinuation ?: page.continuation.normalizedContinuation()
     val seenContinuations = mutableSetOf<String>()
     var requestCount = 0
     val maxRequests = 500
 
     while (continuation != null && requestCount < maxRequests) {
-        check(seenContinuations.add(continuation)) { "Repeated playlist continuation" }
+        if (!seenContinuations.add(continuation)) {
+            if (usingSectionFallback && songs.isNotEmpty()) break
+            error("Repeated playlist continuation")
+        }
         requestCount++
 
-        val continuationPage = checkNotNull(fetchContinuationPage(continuation)) {
-            "Playlist continuation could not be loaded"
+        val continuationPage =
+            try {
+                fetchContinuationPage(continuation)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Vibra: never truncate silently on transient network/server errors.
+                if (usingSectionFallback && songs.isNotEmpty() && !e.isTransientPlaylistFailure()) break
+                throw e
+            }
+        if (continuationPage == null) {
+            if (usingSectionFallback && songs.isNotEmpty()) break
+            error("Playlist continuation could not be loaded")
+        }
+        if (usingSectionFallback && continuationPage.songs.isEmpty() && songs.isNotEmpty()) {
+            break
+        }
+        if (continuationPage.songs.isNotEmpty()) {
+            usingSectionFallback = false
         }
         songs += continuationPage.songs
 
         continuation = continuationPage.continuation.normalizedContinuation()
     }
 
-    check(continuation == null) { "Playlist continuation limit exceeded" }
+    if (!usingSectionFallback || songs.isEmpty()) {
+        check(continuation == null) { "Playlist continuation limit exceeded" }
+    }
     return page.copy(
         songs = songs.distinctByPlaylistEntry(),
         songsContinuation = null,

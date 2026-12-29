@@ -187,7 +187,9 @@ internal class InnerTubeSessionHealer(
 }
 
 /** Lightweight status-carrying exception for pure JVM unit tests without spinning up Ktor responses. */
-internal class HttpStatusException(
+// Vibra: optional retryAfterHeader lets JVM tests exercise 429 Retry-After parsing and backoff deterministically.
+class HttpStatusException(
     val statusCode: Int,
     message: String = "HTTP $statusCode",
+    val retryAfterHeader: String? = null,
 ) : Exception(message)

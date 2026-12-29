@@ -216,7 +216,16 @@ class LocalPlaylistViewModel
         private val visitedSuggestionPages = mutableMapOf<Int, PlaylistSuggestion>()
 
         private val _isRefreshing = MutableStateFlow(false)
-        val isRefreshing = _isRefreshing.asStateFlow()
+        // Vibra: stay in refreshing state while multi-page remote playlist contents are still streaming in.
+        val isRefreshing: StateFlow<Boolean> =
+            combine(
+                _isRefreshing,
+                syncUtils.libraryActions.observePlaylistContentsPending(playlistId),
+            ) { manualOrOnDemand, streamingContents ->
+                manualOrOnDemand || streamingContents
+            }.flowOn(Dispatchers.Default)
+                .distinctUntilChanged()
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
         private val _coverState = MutableStateFlow<PlaylistCoverState>(PlaylistCoverState.Empty)
         val coverState = _coverState.asStateFlow()
@@ -261,7 +270,10 @@ class LocalPlaylistViewModel
                 val persisted = database.playlist(playlistId).first() ?: return@launch
                 val browseId = persisted.playlist.browseId?.takeIf { it.isNotBlank() } ?: return@launch
                 val cachedSongs = database.playlistSongs(playlistId).first()
-                if (cachedSongs.isEmpty() && onDemandPopulateAttempted.compareAndSet(false, true)) {
+                // Vibra: avoid duplicating InnerTube requests if LOCAL_CONTENTS streaming is already active.
+                val contentsAlreadyStreaming =
+                    syncUtils.libraryActions.observePlaylistContentsPending(playlistId).first()
+                if (cachedSongs.isEmpty() && !contentsAlreadyStreaming && onDemandPopulateAttempted.compareAndSet(false, true)) {
                     _isRefreshing.value = true
                     try {
                         syncUtils.syncPlaylistNow(browseId = browseId, playlistId = playlistId)

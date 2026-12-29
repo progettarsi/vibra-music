@@ -38,6 +38,7 @@ import moe.rukamori.archivetune.innertube.models.filterVideo
 import moe.rukamori.archivetune.utils.dataStore
 import moe.rukamori.archivetune.utils.get
 import moe.rukamori.archivetune.utils.reportException
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 
 @HiltViewModel
@@ -49,7 +50,11 @@ class OnlinePlaylistViewModel
         private val database: MusicDatabase,
         private val detailPageCache: app.vibra.cache.DetailPageCache,
     ) : ViewModel() {
-        private val playlistId = savedStateHandle.get<String>("playlistId")!!
+        // Vibra: normalize optional VL prefix so DB browseId lookups and InnerTube requests stay aligned.
+        private val playlistId =
+            savedStateHandle.get<String>("playlistId")!!.let { raw ->
+                app.vibra.library.normalizeRemotePlaylistBrowseId(raw).ifBlank { raw }
+            }
 
         // Synchronous frame-0 cache peek (0ms reopen, zero skeleton flash)
         private val initialCacheLookup = detailPageCache.peekOnlinePlaylist(playlistId)
@@ -84,9 +89,28 @@ class OnlinePlaylistViewModel
         private val viewCountsMutex = Mutex()
         private val viewCountsInFlight = mutableSetOf<String>()
         private val viewCountsSemaphore = Semaphore(permits = 4)
+        // Vibra: monotonic generation counter preventing races between silentSwr load() and loadMoreSongs().
+        private val loadGeneration = AtomicLong(0L)
 
-        var continuation: String? = initialCached?.continuation
-            private set
+        // Vibra: atomic snapshot of unfiltered tracks + continuation so saving a playlist never pairs
+        // mismatched pages or drops HideVideoKey-filtered tracks from page 1.
+        data class SaveSnapshot(
+            val songs: List<SongItem>,
+            val continuation: String?,
+        )
+
+        private val _rawSnapshot =
+            MutableStateFlow(
+                SaveSnapshot(
+                    songs = initialCached?.rawSongs.orEmpty(),
+                    continuation = initialCached?.continuation,
+                ),
+            )
+
+        val continuation: String?
+            get() = _rawSnapshot.value.continuation
+
+        fun saveSnapshot(): SaveSnapshot = _rawSnapshot.value
 
         init {
             when (initialCacheLookup) {
@@ -111,24 +135,36 @@ class OnlinePlaylistViewModel
         fun loadMoreSongs() {
             val nextContinuation = continuation ?: return
             if (!_isLoadingMore.compareAndSet(expect = false, update = true)) return
+            val expectedGeneration = loadGeneration.get()
 
             viewModelScope.launch(Dispatchers.IO) {
                 try {
                     YouTube
                         .playlistContinuation(nextContinuation, playlistId)
                         .onSuccess { playlistContinuationPage ->
+                            // Vibra: discard stale pagination if a refresh/SWR load committed concurrently.
+                            if (!loadGeneration.compareAndSet(expectedGeneration, expectedGeneration + 1)) {
+                                return@onSuccess
+                            }
                             val visibleSongs =
                                 playlistContinuationPage.songs
                                     .filterVideo(context.dataStore.get(HideVideoKey, false))
                                     .filterBlockedArtists(database.getBlockedArtistIds().toSet())
+                            lateinit var updatedSnapshot: SaveSnapshot
+                            _rawSnapshot.update { current ->
+                                SaveSnapshot(
+                                    songs = (current.songs + playlistContinuationPage.songs).distinctByPlaylistEntry(),
+                                    continuation = playlistContinuationPage.continuation,
+                                ).also { updatedSnapshot = it }
+                            }
                             _playlistSongs.update { currentSongs ->
                                 (currentSongs + visibleSongs).distinctByPlaylistEntry()
                             }
-                            continuation = playlistContinuationPage.continuation
                             detailPageCache.updateOnlinePlaylistIfPresent(playlistId) { cached ->
                                 cached.copy(
                                     songs = _playlistSongs.value,
-                                    continuation = continuation,
+                                    rawSongs = updatedSnapshot.songs,
+                                    continuation = updatedSnapshot.continuation,
                                 )
                             }
                             prefetchViewCounts(visibleSongs.map { song -> song.id })
@@ -157,6 +193,7 @@ class OnlinePlaylistViewModel
                 if (_isRefreshing.value || _isLoading.value || _isLoadingMore.value) return
                 _isRefreshing.value = true
             }
+            val requestGeneration = loadGeneration.incrementAndGet()
 
             viewModelScope.launch(Dispatchers.IO) {
                 if (!silentSwr) _error.value = null
@@ -164,21 +201,26 @@ class OnlinePlaylistViewModel
                 YouTube
                     .playlist(playlistId)
                     .onSuccess { playlistPage ->
+                        // Vibra: discard stale load if superseded by a newer refresh or pagination commit.
+                        if (!loadGeneration.compareAndSet(requestGeneration, requestGeneration + 1)) {
+                            return@onSuccess
+                        }
                         val hideVideo = context.dataStore.get(HideVideoKey, false)
+                        val rawSongs = playlistPage.songs.distinctByPlaylistEntry()
                         val visibleSongs =
-                            playlistPage.songs
+                            rawSongs
                                 .filterVideo(hideVideo)
                                 .filterBlockedArtists(database.getBlockedArtistIds().toSet())
-                                .distinctByPlaylistEntry()
                         val nextCont = playlistPage.songsContinuation ?: playlistPage.continuation
                         _playlist.value = playlistPage.playlist
+                        _rawSnapshot.update { SaveSnapshot(songs = rawSongs, continuation = nextCont) }
                         _playlistSongs.value = visibleSongs
-                        continuation = nextCont
                         detailPageCache.putOnlinePlaylist(
                             app.vibra.cache.CachedOnlinePlaylistDetail(
                                 playlistId = playlistId,
                                 playlist = playlistPage.playlist,
                                 songs = visibleSongs,
+                                rawSongs = rawSongs,
                                 continuation = nextCont,
                                 viewCounts = _viewCounts.value,
                                 hideVideoSnapshot = hideVideo,
@@ -187,7 +229,7 @@ class OnlinePlaylistViewModel
                         prefetchViewCounts(visibleSongs.map { song -> song.id })
                     }.onFailure { throwable ->
                         // SWR guarantee: never wipe cached playlist data when silent refresh fails.
-                        if (!silentSwr && _playlist.value == null) {
+                        if (!silentSwr && _playlist.value == null && loadGeneration.get() == requestGeneration) {
                             _error.value = throwable.message ?: "Failed to load playlist"
                         }
                         reportException(throwable)

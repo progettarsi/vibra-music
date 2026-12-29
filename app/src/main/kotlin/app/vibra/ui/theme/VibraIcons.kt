@@ -52,6 +52,8 @@ object VibraIcons {
     @DrawableRes val Bell: Int = R.drawable.ic_solar_bell_bold
     @DrawableRes val BellOutline: Int = R.drawable.ic_solar_bell
     @DrawableRes val VolumeLoud: Int = R.drawable.ic_solar_volume_loud
+    @DrawableRes val VolumeSmall: Int = R.drawable.ic_solar_volume_small
+    @DrawableRes val VolumeCross: Int = R.drawable.ic_solar_volume_cross
     @DrawableRes val PaletteOutline: Int = R.drawable.ic_solar_palette
     @DrawableRes val ShieldOutline: Int = R.drawable.ic_solar_shield
     @DrawableRes val Headphones: Int = R.drawable.ic_solar_headphones

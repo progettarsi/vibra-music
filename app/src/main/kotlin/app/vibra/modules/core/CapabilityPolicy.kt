@@ -5,13 +5,15 @@
 
 package app.vibra.modules.core
 
+import app.vibra.modules.mochy.MochyPlayerSkinParser
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 /**
- * Deterministic capability policy that blocks UI/skin/surface and v1 audio-FX modifications
- * while preserving inert descriptors for future extension slots.
+ * Deterministic capability policy that allows safe declarative Mochy player skins while blocking
+ * arbitrary global UI modifications (`pages`, `font`, `appBackground`, `SurfaceBridge` / `surface`
+ * framebuffer blocks) and v1 audio-FX DSP modules.
  */
 object CapabilityPolicy {
 
@@ -33,6 +35,13 @@ object CapabilityPolicy {
         "actions",
     )
 
+    val BACKEND_CAPABILITIES: Set<ModuleCapability> = setOf(
+        ModuleCapability.AUDIO_SOURCE,
+        ModuleCapability.LYRICS,
+        ModuleCapability.METADATA,
+        ModuleCapability.ANIMATED_ARTWORK,
+    )
+
     sealed interface PolicyDecision {
         data class Allowed(
             val activeCapabilities: Set<ModuleCapability>,
@@ -48,6 +57,10 @@ object CapabilityPolicy {
         root: JsonObject?,
         declaredCapabilities: Set<ModuleCapability>,
         hasSurfaceBridge: Boolean = false,
+        moduleId: String = "",
+        moduleName: String = "",
+        author: String? = null,
+        rawByteSize: Int? = null,
     ): PolicyDecision {
         val uiKeys = mutableSetOf<String>()
         var hasLook = ModuleCapability.UI_MODIFICATION in declaredCapabilities
@@ -79,12 +92,30 @@ object CapabilityPolicy {
             }
         }
 
+        val parsedSkins =
+            if (!hasSurfaceBridge && root != null && (hasLook || hasSkinManifest)) {
+                val effectiveId = moduleId.ifBlank { (root["id"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "mochy-skin" }
+                val effectiveName = moduleName.ifBlank { (root["name"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: effectiveId }
+                MochyPlayerSkinParser.parse(
+                    moduleId = effectiveId,
+                    moduleName = effectiveName,
+                    author = author,
+                    root = root,
+                    rawByteSize = rawByteSize,
+                )
+            } else {
+                MochyPlayerSkinParser.ParseResult(emptyList(), emptySet(), 0)
+            }
+
         val strippedUi = if (hasLook || hasSkinManifest || hasSurfaceBridge || uiKeys.isNotEmpty()) {
             DeclaredUiExtension(
                 hasLook = hasLook,
                 hasSkinManifest = hasSkinManifest,
                 hasSurfaceBridge = hasSurfaceBridge,
                 rawKeys = uiKeys,
+                playerSkins = parsedSkins.skins,
+                ignoredFeatures = parsedSkins.ignoredFeatures,
+                rejectedSurfaceCount = parsedSkins.rejectedSurfaceCount,
             )
         } else {
             null
@@ -98,10 +129,9 @@ object CapabilityPolicy {
             null
         }
 
-        val supported = declaredCapabilities.filterTo(linkedSetOf()) {
-            it == ModuleCapability.AUDIO_SOURCE ||
-                it == ModuleCapability.LYRICS ||
-                it == ModuleCapability.METADATA
+        val supported = declaredCapabilities.filterTo(linkedSetOf()) { it in BACKEND_CAPABILITIES }
+        if (!hasSurfaceBridge && parsedSkins.hasValidSkins) {
+            supported += ModuleCapability.PLAYER_SKIN
         }
 
         if (supported.isEmpty()) {

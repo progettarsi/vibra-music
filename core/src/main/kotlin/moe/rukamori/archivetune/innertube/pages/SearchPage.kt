@@ -21,8 +21,8 @@ import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.innertube.models.WatchEndpoint
 import moe.rukamori.archivetune.innertube.models.YTItem
 import moe.rukamori.archivetune.innertube.models.clean
+import moe.rukamori.archivetune.innertube.models.extractArtists
 import moe.rukamori.archivetune.innertube.models.splitBySeparator
-import moe.rukamori.archivetune.innertube.models.toArtists
 import moe.rukamori.archivetune.innertube.utils.parseTime
 
 data class SearchResult(
@@ -33,7 +33,7 @@ data class SearchResult(
 object SearchPage {
     fun toYTItem(renderer: MusicResponsiveListItemRenderer): YTItem? {
         val title = renderer.titleText ?: return null
-        val thumbnail = renderer.thumbnail?.musicThumbnailRenderer?.getBestThumbnail()
+        val thumbnail = renderer.thumbnail?.getBestThumbnail()
         val metadata = renderer.metadataGroups()
         return when {
             renderer.isEpisode -> {
@@ -74,20 +74,27 @@ object SearchPage {
             renderer.isSong -> {
                 val endpoint = renderer.watchEndpoint()
                 val itemThumbnail = thumbnail ?: return null
+                val albumRun =
+                    metadata
+                        .asSequence()
+                        .flatten()
+                        .firstOrNull { it.navigationEndpoint?.browseEndpoint?.isAlbumEndpoint == true }
+                        ?: metadata
+                            .getOrNull(1)
+                            ?.firstOrNull()
+                            ?.takeIf {
+                                val browse = it.navigationEndpoint?.browseEndpoint
+                                browse != null && !browse.isArtistEndpoint && !browse.isUserChannelEndpoint
+                            }
                 SongItem(
                     id = renderer.playlistItemData?.videoId ?: endpoint?.videoId ?: return null,
                     title = title,
-                    artists =
-                        metadata
-                            .asSequence()
-                            .map { it.toArtists() }
-                            .firstOrNull { it.isNotEmpty() }
-                            .orEmpty(),
+                    artists = metadata.extractArtists(),
                     album =
-                        metadata.getOrNull(1)?.firstOrNull()?.takeIf { it.navigationEndpoint?.browseEndpoint != null }?.let {
+                        albumRun?.navigationEndpoint?.browseEndpoint?.browseId?.let { albumId ->
                             Album(
-                                name = it.text,
-                                id = it.navigationEndpoint?.browseEndpoint?.browseId!!,
+                                name = albumRun.text,
+                                id = albumId,
                             )
                         },
                     duration = metadata.duration(),
@@ -149,7 +156,7 @@ object SearchPage {
                                 }
                             ?: browseId.removePrefix("MPREb_").let { "OLAK5uy_$it" },
                     title = title,
-                    artists = metadata.getOrNull(0)?.toArtists()?.takeIf { it.isNotEmpty() },
+                    artists = metadata.extractArtists().takeIf { it.isNotEmpty() },
                     year = metadata.year(),
                     thumbnail = itemThumbnail.normalizedUrl,
                     thumbnailWidth = itemThumbnail.width,
@@ -224,7 +231,8 @@ private fun MusicResponsiveListItemRenderer.metadataGroups(clean: Boolean = true
         flexColumns
             .drop(1)
             .flatMap {
-                it.musicResponsiveListItemFlexColumnRenderer.text
+                it.musicResponsiveListItemFlexColumnRenderer
+                    ?.text
                     ?.runs
                     ?.splitBySeparator()
                     .orEmpty()
@@ -238,7 +246,7 @@ private fun MusicResponsiveListItemRenderer.watchEndpoint(): WatchEndpoint? =
 private fun MusicResponsiveListItemRenderer.episodeBrowseId(): String? =
     flexColumns
         .asSequence()
-        .flatMap { it.musicResponsiveListItemFlexColumnRenderer.text?.runs.orEmpty().asSequence() }
+        .flatMap { it.musicResponsiveListItemFlexColumnRenderer?.text?.runs.orEmpty().asSequence() }
         .mapNotNull { it.navigationEndpoint?.browseEndpoint }
         .firstOrNull { it.isPodcastEpisodeEndpoint }
         ?.browseId

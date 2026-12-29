@@ -9,12 +9,13 @@ package moe.rukamori.archivetune.innertube.models
 
 import kotlinx.serialization.Serializable
 
+// Vibra: subtitle is optional on minimal YTM responsive playlist headers.
 @Serializable
 data class MusicResponsiveHeaderRenderer(
     val thumbnail: ThumbnailRenderer? = null,
     val buttons: List<Button> = emptyList(),
     val title: Runs,
-    val subtitle: Runs,
+    val subtitle: Runs? = null,
     val secondSubtitle: Runs? = null,
     val straplineTextOne: Runs? = null,
     val description: Description? = null,

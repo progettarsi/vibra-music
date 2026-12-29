@@ -33,12 +33,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -54,6 +57,7 @@ import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidSpeed
 import app.vibra.ui.motion.detectOwnedHorizontalDragGestures
+import app.vibra.ui.player.PlayerSeekBarStyle
 import app.vibra.ui.theme.VibraDimens
 import kotlin.math.PI
 import kotlin.math.abs
@@ -107,7 +111,11 @@ fun VibraSeekBar(
     thickness: Dp = VibraDimens.ProgressTrack,
     wavy: Boolean = false,
     waveMoving: () -> Boolean = { true },
+    style: PlayerSeekBarStyle = PlayerSeekBarStyle.WAVY_VIBRA,
 ) {
+    val isWavyStyle = style == PlayerSeekBarStyle.WAVY_VIBRA
+    val isAppleLine = style == PlayerSeekBarStyle.APPLE_LINE
+    val isSlimLine = style == PlayerSeekBarStyle.SLIM_LINE
     val haptics = rememberVibraHaptics()
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
@@ -160,15 +168,39 @@ fun VibraSeekBar(
         }
     }
     // Keep as State<T> without `by` delegation so values are read only in the Canvas draw pass.
+    val restThickness =
+        when (style) {
+            PlayerSeekBarStyle.APPLE_LINE -> AppleLineRestHeight
+            PlayerSeekBarStyle.SLIM_LINE -> SlimLineRestHeight
+            PlayerSeekBarStyle.WAVY_VIBRA -> thickness
+        }
+    val dragThickness =
+        when (style) {
+            PlayerSeekBarStyle.APPLE_LINE -> AppleLineDragHeight
+            PlayerSeekBarStyle.SLIM_LINE -> SlimLineDragHeight
+            PlayerSeekBarStyle.WAVY_VIBRA -> thickness * 2
+        }
     val trackHeightState =
         animateDpAsState(
-            targetValue = if (dragging) thickness * 2 else thickness,
+            targetValue = if (dragging) dragThickness else restThickness,
             animationSpec = Liquid.spatial(LiquidSpeed.Fast),
             label = "seekThickness",
         )
-    // The wave is ambient motion: flat in battery saver too.
+    val appleDragEmphasisState =
+        animateFloatAsState(
+            targetValue = if (isAppleLine && dragging) 1f else 0f,
+            animationSpec = Liquid.effects(LiquidSpeed.Fast),
+            label = "seekAppleDragEmphasis",
+        )
+    val slimThumbRadiusState =
+        animateDpAsState(
+            targetValue = if (isSlimLine && dragging) SlimThumbDragRadius else SlimThumbRestRadius,
+            animationSpec = Liquid.spatial(LiquidSpeed.Fast),
+            label = "seekSlimThumbRadius",
+        )
+    // The wave is ambient motion: flat in battery saver and active only in WAVY_VIBRA style.
     val animationsDisabled = !ambientMotionAllowed
-    val waveOn = wavy && !dragging && !animationsDisabled
+    val waveOn = isWavyStyle && wavy && !dragging && !animationsDisabled
     val amplitudeState =
         animateFloatAsState(
             targetValue = if (waveOn) 1f else 0f,
@@ -177,7 +209,7 @@ fun VibraSeekBar(
         )
     // Sync wave phase with the Play button's 12-lobe cookie rotation (24 s / 12 = 2 s per wave cycle)
     // so the wave undulation and cookie spin move in unified visual rhythm.
-    val sharedSpin = app.vibra.ui.motion.LocalPlaybackSpin.current
+    val sharedSpin = if (isWavyStyle) app.vibra.ui.motion.LocalPlaybackSpin.current else null
     val fallbackPhase = remember { Animatable(0f) }
     val moving by rememberUpdatedState(waveMoving)
     LaunchedEffect(waveOn, sharedSpin) {
@@ -261,6 +293,10 @@ fun VibraSeekBar(
         contentAlignment = Alignment.Center,
     ) {
         val wavePath = remember { Path() }
+        val capsulePath = remember { Path() }
+        var lastCapsuleWidth = remember { Float.NaN }
+        var lastCapsuleTop = remember { Float.NaN }
+        var lastCapsuleHeight = remember { Float.NaN }
         var lastWaveStrokeWidth = remember { Float.NaN }
         var cachedWaveStroke: Stroke? = remember { null }
         Canvas(
@@ -270,12 +306,109 @@ fun VibraSeekBar(
                     .vibraDamageBoundary()
                     .clearAndSetSemantics {},
         ) {
-            val stroke = trackHeightState.value.toPx()
             val cy = size.height / 2f
+            val activeBrush = fillBrushProvider?.invoke() ?: fillBrush
+            if (isAppleLine) {
+                val h = trackHeightState.value.toPx().coerceAtLeast(1f)
+                val top = cy - h * 0.5f
+                val corner = CornerRadius(h * 0.5f, h * 0.5f)
+                val fillW = (size.width * animatedFraction.value.coerceIn(0f, 1f)).coerceIn(0f, size.width)
+                val fillAlpha =
+                    AppleLineRestAlpha +
+                        (1f - AppleLineRestAlpha) * appleDragEmphasisState.value.coerceIn(0f, 1f)
+                // Single-pass analytic GPU RRect clip cached by geometry (0 FBO, 0 alloc/frame at steady size).
+                if (lastCapsuleWidth != size.width || lastCapsuleTop != top || lastCapsuleHeight != h) {
+                    capsulePath.reset()
+                    capsulePath.addRoundRect(
+                        RoundRect(
+                            rect = Rect(0f, top, size.width, top + h),
+                            cornerRadius = corner,
+                        ),
+                    )
+                    lastCapsuleWidth = size.width
+                    lastCapsuleTop = top
+                    lastCapsuleHeight = h
+                }
+                drawRoundRect(
+                    color = trackColor,
+                    topLeft = Offset(0f, top),
+                    size = Size(size.width, h),
+                    cornerRadius = corner,
+                )
+                if (fillW > 0.5f) {
+                    clipPath(capsulePath) {
+                        if (activeBrush != null) {
+                            drawRoundRect(
+                                brush = activeBrush,
+                                topLeft = Offset(0f, top),
+                                size = Size(fillW, h),
+                                cornerRadius = corner,
+                                alpha = fillAlpha,
+                            )
+                        } else {
+                            drawRoundRect(
+                                color = fillColor.copy(alpha = fillColor.alpha * fillAlpha),
+                                topLeft = Offset(0f, top),
+                                size = Size(fillW, h),
+                                cornerRadius = corner,
+                            )
+                        }
+                    }
+                }
+                return@Canvas
+            }
+            if (isSlimLine) {
+                val h = trackHeightState.value.toPx().coerceAtLeast(1f)
+                val halfH = h * 0.5f
+                val corner = CornerRadius(halfH, halfH)
+                val thumbR = slimThumbRadiusState.value.toPx().coerceAtLeast(1f)
+                val fractionVal = animatedFraction.value.coerceIn(0f, 1f)
+                val minX = thumbR.coerceAtMost(size.width * 0.5f)
+                val maxX = (size.width - thumbR).coerceAtLeast(minX)
+                val thumbX = (size.width * fractionVal).coerceIn(minX, maxX)
+                drawRoundRect(
+                    color = trackColor,
+                    topLeft = Offset(0f, cy - halfH),
+                    size = Size(size.width, h),
+                    cornerRadius = corner,
+                )
+                if (fractionVal > 0.001f) {
+                    val fillW = thumbX.coerceAtLeast(h).coerceAtMost(size.width)
+                    if (activeBrush != null) {
+                        drawRoundRect(
+                            brush = activeBrush,
+                            topLeft = Offset(0f, cy - halfH),
+                            size = Size(fillW, h),
+                            cornerRadius = corner,
+                        )
+                    } else {
+                        drawRoundRect(
+                            color = fillColor,
+                            topLeft = Offset(0f, cy - halfH),
+                            size = Size(fillW, h),
+                            cornerRadius = corner,
+                        )
+                    }
+                }
+                if (activeBrush != null) {
+                    drawCircle(
+                        brush = activeBrush,
+                        radius = thumbR,
+                        center = Offset(thumbX, cy),
+                    )
+                } else {
+                    drawCircle(
+                        color = fillColor,
+                        radius = thumbR,
+                        center = Offset(thumbX, cy),
+                    )
+                }
+                return@Canvas
+            }
+            val stroke = trackHeightState.value.toPx()
             val thumbX = size.width * animatedFraction.value
             val thumbWidth = ThumbWidth.toPx()
             val gap = ThumbGap.toPx()
-            val activeBrush = fillBrushProvider?.invoke() ?: fillBrush
             // Remaining track: thinner, after a gap from the thumb.
             val restStart = thumbX + thumbWidth / 2f + gap
             if (restStart < size.width) {
@@ -360,6 +493,13 @@ fun VibraSeekBar(
 private val ThumbWidth = 4.dp
 private val ThumbHeight = 18.dp
 private val ThumbGap = 4.dp
+private val AppleLineRestHeight = 6.dp
+private val AppleLineDragHeight = 12.dp
+private const val AppleLineRestAlpha = 0.86f
+private val SlimLineRestHeight = 4.dp
+private val SlimLineDragHeight = 6.dp
+private val SlimThumbRestRadius = 5.dp
+private val SlimThumbDragRadius = 7.dp
 private val WaveAmplitude = 3.dp
 private val WaveLength = 28.dp
 private const val WavePeriodMillis = 2_000

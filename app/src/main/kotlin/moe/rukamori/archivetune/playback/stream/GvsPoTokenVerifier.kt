@@ -21,6 +21,8 @@ internal data class VerifiedGvsStream(
     val url: HttpUrl,
     val binding: GvsPoTokenBinding,
     val minterGeneration: Long,
+    // Vibra: true only when this exact URL received a 2xx probe beyond 1 MiB in verify().
+    val probedBeyondPrefix: Boolean = false,
 )
 
 internal class GvsPoTokenVerifier(
@@ -53,7 +55,7 @@ internal class GvsPoTokenVerifier(
                 when (probeStatus(stream.url, probeRange, requestHeaders)) {
                     in 200..299 -> {
                         acceptedMinter = AcceptedMinter(tokens.minterGeneration, candidate.binding)
-                        return stream
+                        return stream.copy(probedBeyondPrefix = true)
                     }
                     HTTP_FORBIDDEN -> Unit
                     else -> return stream
@@ -110,7 +112,8 @@ internal class GvsPoTokenVerifier(
     )
 
     private companion object {
-        const val UNCHECKED_PREFIX_BYTES = 1_000_000L
+        // Vibra: align with the true 1 MiB (1024 * 1024) YouTube GVS enforcement boundary.
+        const val UNCHECKED_PREFIX_BYTES = 1_048_576L
         const val HTTP_FORBIDDEN = 403
     }
 }

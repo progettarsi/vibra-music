@@ -117,6 +117,45 @@ class MetadataNormalizationAndHybridDedupeTest {
     }
 
     @Test
+    fun `filterMissingAlbumItemsFromYtm keeps homonymous album by a different artist while deduplicating same artist`() {
+        val ytmAlbums =
+            listOf(
+                AlbumItem(
+                    browseId = "MPREb_ra_1989",
+                    playlistId = "OLAK_ra_1989",
+                    title = "1989",
+                    artists = listOf(Artist("Ryan Adams", "UC_ryan")),
+                    year = 2015,
+                    thumbnail = "https://yt/ra.jpg",
+                ),
+            )
+        val hybridAlbums =
+            listOf(
+                AlbumItem(
+                    browseId = HybridIds.albumId(HybridProvider.SPOTIFY, "sp_ts_1989"),
+                    playlistId = "",
+                    title = "1989 (Deluxe Edition)",
+                    artists = listOf(Artist("Taylor Swift", null)),
+                    year = 2014,
+                    thumbnail = "https://sp/ts.jpg",
+                ),
+                AlbumItem(
+                    browseId = HybridIds.albumId(HybridProvider.SPOTIFY, "sp_ra_1989"),
+                    playlistId = "",
+                    title = "1989",
+                    artists = listOf(Artist("Ryan Adams", null)),
+                    year = 2015,
+                    thumbnail = "https://sp/ra.jpg",
+                ),
+            )
+
+        val missing = HybridAlbumResolver.filterMissingAlbumItemsFromYtm(hybridAlbums, ytmAlbums)
+        assertEquals(1, missing.size)
+        assertEquals("Taylor Swift", missing.first().artists?.firstOrNull()?.name)
+        assertEquals(HybridIds.albumId(HybridProvider.SPOTIFY, "sp_ts_1989"), missing.first().browseId)
+    }
+
+    @Test
     fun `HybridIds parses typed album and track IDs safely`() {
         val albumId = HybridIds.albumId(HybridProvider.APPLE, "1782910")
         assertTrue(HybridIds.isHybridAlbumId(albumId))

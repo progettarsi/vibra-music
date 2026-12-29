@@ -56,11 +56,13 @@ class ProgressivePlayer(
                 val expected = expectedBackendUid
                 if (expected != null && explicitUid(backend.currentMediaItem) != expected)
                     return
-                expectedBackendUid = null
                 val actual =
                     List(backend.mediaItemCount) { index ->
                         explicitUid(backend.getMediaItemAt(index))
                     }
+                if (reason == Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE && actual == window)
+                    return
+                expectedBackendUid = null
                 if (
                     actual.isNotEmpty() && actual.all { it != null && queue.indexOf(it) >= 0 }
                 ) {
@@ -498,7 +500,10 @@ class ProgressivePlayer(
         queue.undo(removal).also { if (it) publish() }
 
     override fun removeMediaItems(fromIndex: Int, toIndex: Int) {
-        removeOccurrences(queue.content.order.subList(fromIndex, toIndex).toSet())
+        val order = queue.content.order
+        if (fromIndex < 0 || fromIndex >= order.size || toIndex <= fromIndex) return
+        val to = toIndex.coerceAtMost(order.size)
+        removeOccurrences(order.subList(fromIndex, to).toSet())
     }
 
     override fun removeMediaItem(index: Int) = removeMediaItems(index, index + 1)
@@ -833,7 +838,9 @@ class ProgressivePlayer(
                 this@ProgressivePlayer.addMediaItems(items)
 
             override fun removeMediaItems(fromIndex: Int, toIndex: Int) {
-                removeOccurrences(window.subList(fromIndex, toIndex).toSet())
+                if (fromIndex < 0 || fromIndex >= window.size || toIndex <= fromIndex) return
+                val to = toIndex.coerceAtMost(window.size)
+                removeOccurrences(window.subList(fromIndex, to).toSet())
             }
 
             override fun removeMediaItem(index: Int) = removeMediaItems(index, index + 1)

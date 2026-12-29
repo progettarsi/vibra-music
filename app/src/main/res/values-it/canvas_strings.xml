@@ -2,6 +2,20 @@
 <!-- Vibra (2026) - GPL-3.0 License. Derived from ArchiveTune c Rukamori. -->
 <resources>
     <string name="canvas_section">Canvas</string>
-    <string name="canvas_enabled">Copertine animate</string>
-    <string name="canvas_enabled_desc">Riproduce un breve video in loop al posto della copertina quando esiste per il brano. Viene cercato online: disattivandolo si fermano anche queste richieste.</string>
+    <string name="canvas_enabled">Canvas nel player</string>
+    <string name="canvas_enabled_desc">Riproduce un breve video in loop o una copertina animata nel player quando disponibile. Disattivandolo si fermano anche le richieste online.</string>
+    <string name="album_motion_enabled">Copertine album animate</string>
+    <string name="album_motion_enabled_desc">Mostra le copertine animate sulle pagine album quando disponibili, con dissolvenza fluida dalla copertina statica.</string>
+    <string name="canvas_format_priority_title">Priorità formato Canvas</string>
+    <string name="canvas_format_priority_desc">Scegli quale formato animato preferire quando sono disponibili più fonti.</string>
+    <string name="canvas_format_priority_auto">Auto Best Match</string>
+    <string name="canvas_format_priority_apple_tall">Apple Music Tall (3:4)</string>
+    <string name="canvas_format_priority_spotify">Spotify Canvas (9:16)</string>
+    <string name="canvas_format_priority_square">Copertina quadrata (1:1)</string>
+    <string name="vibra_stats_canvas_title">Canvas e Motion</string>
+    <string name="vibra_stats_canvas_provider">Provider</string>
+    <string name="vibra_stats_canvas_asset">Formato</string>
+    <string name="vibra_stats_canvas_cache">Cache</string>
+    <string name="vibra_stats_canvas_latency">Risoluzione</string>
+    <string name="vibra_stats_canvas_codec">Video e Codec</string>
 </resources>

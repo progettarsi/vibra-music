@@ -573,7 +573,9 @@ fun VibraDialogMediaHeader(
                     .size(artworkSize)
                     .then(
                         if (onArtworkClick != null) {
-                            Modifier.clickable(role = Role.Button, onClick = onArtworkClick)
+                            Modifier
+                                .clip(artworkShape)
+                                .clickable(role = Role.Button, onClick = onArtworkClick)
                         } else {
                             Modifier
                         },

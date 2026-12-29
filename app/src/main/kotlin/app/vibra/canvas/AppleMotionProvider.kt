@@ -38,6 +38,7 @@ internal data class AppleSong(
     val album: String,
     val albumId: String?,
     val motion: AppleMotion?,
+    val durationSec: Int? = null,
 )
 
 internal data class AppleAlbum(
@@ -57,44 +58,157 @@ class AppleMotionProvider(
     private val http: CanvasHttp,
     private val tokens: AppleTokenSource,
     private val storefront: String = defaultStorefront(),
-) : CanvasProvider, AlbumMotionProvider {
+    private val enableExtendedFallback: Boolean = false,
+) : AnimatedArtworkProvider, AlbumMotionProvider {
     override val source = CanvasSource.APPLE
+    override val providerId = "apple_amp"
+    override val supportedFormats = setOf(CanvasFormat.APPLE_TALL, CanvasFormat.APPLE_SQUARE)
+
+    private val itunes by lazy { ItunesAlbumResolver(http) }
 
     override suspend fun findAlbum(query: AlbumMotionQuery): AlbumMotionCandidate? {
         val token = tokens.token() ?: return null
-        val artist = query.artists.firstOrNull()?.takeIf { it.isNotBlank() } ?: return null
-        val term =
-            buildString {
-                if (!query.albumTitle.contains(artist, ignoreCase = true)) append(artist).append(' ')
-                append(query.albumTitle)
+        val artist = ArtworkQueryNormalizer.extractArtists(query.artists).firstOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        val storefronts =
+            if (enableExtendedFallback && !storefront.equals("us", ignoreCase = true)) {
+                listOf(storefront, "us")
+            } else {
+                listOf(storefront)
             }
-        val url =
-            "$AMP/$storefront/search".toHttpUrl().newBuilder()
-                .addQueryParameter("term", term)
-                .addQueryParameter("types", "albums")
-                .addQueryParameter("limit", "10")
-                .addQueryParameter("extend", "editorialVideo")
-                .build().toString()
-        val body = authorized(url, token) ?: return null
-        for (album in parseAlbums(body)) {
-            if (isCompilation(album.title)) continue
-            if (!CanvasMatcher.acceptsAlbum(query.albumTitle, query.artists, album.title, album.artist)) continue
-            val motion =
-                album.motion
-                    ?: album.id?.takeUnless { album.hasEditorialVideoField }?.let { fetchAlbumMotion(it, album.title, token) }
-                    ?: continue
-            return AlbumMotionCandidate(
-                url = motion.primary,
-                fallbackUrl = motion.alternate,
-                artist = album.artist,
-                album = album.title,
-            )
+        val albumTerms =
+            buildList {
+                add(query.albumTitle)
+                if (enableExtendedFallback) {
+                    ArtworkQueryNormalizer.scrubAlbum(query.albumTitle, stripEditions = true)
+                        ?.takeIf { !it.equals(query.albumTitle, ignoreCase = true) }
+                        ?.let(::add)
+                }
+            }
+        for (sf in storefronts) {
+            for (albumName in albumTerms) {
+                val term =
+                    buildString {
+                        if (!albumName.contains(artist, ignoreCase = true)) append(artist).append(' ')
+                        append(albumName)
+                    }
+                val url =
+                    "$AMP/$sf/search".toHttpUrl().newBuilder()
+                        .addQueryParameter("term", term)
+                        .addQueryParameter("types", "albums")
+                        .addQueryParameter("limit", "10")
+                        .addQueryParameter("extend", "editorialVideo")
+                        .build().toString()
+                val body = authorized(url, token) ?: continue
+                for (album in parseAlbums(body)) {
+                    if (isCompilation(album.title)) continue
+                    val matches =
+                        if (enableExtendedFallback) {
+                            ArtworkQueryNormalizer.acceptsAlbum(query.albumTitle, query.artists, album.title, album.artist)
+                        } else {
+                            CanvasMatcher.acceptsAlbum(query.albumTitle, query.artists, album.title, album.artist)
+                        }
+                    if (!matches) continue
+                    val motion =
+                        album.motion
+                            ?: album.id?.takeUnless { album.hasEditorialVideoField }?.let { fetchAlbumMotion(it, album.title, token, sf) }
+                            ?: continue
+                    return AlbumMotionCandidate(
+                        url = motion.primary,
+                        fallbackUrl = motion.alternate,
+                        artist = album.artist,
+                        album = album.title,
+                    )
+                }
+            }
+        }
+        if (enableExtendedFallback) {
+            val resolved =
+                try {
+                    itunes.resolveAlbum(query.albumTitle, query.artists)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+            if (resolved != null) {
+                val motion = fetchAlbumMotion(resolved.appleAlbumId, query.albumTitle, token, storefront)
+                    ?: if (!storefront.equals("us", ignoreCase = true)) {
+                        fetchAlbumMotion(resolved.appleAlbumId, query.albumTitle, token, "us")
+                    } else {
+                        null
+                    }
+                if (motion != null) {
+                    return AlbumMotionCandidate(
+                        url = motion.primary,
+                        fallbackUrl = motion.alternate,
+                        artist = resolved.artistName,
+                        album = resolved.albumTitle,
+                    )
+                }
+            }
         }
         return null
     }
 
-    override suspend fun find(query: CanvasQuery): CanvasCandidate? {
+    override suspend fun find(
+        query: CanvasQuery,
+        normalized: NormalizedArtworkQuery,
+    ): CanvasCandidate? {
         val token = tokens.token() ?: return null
+        if (!enableExtendedFallback) {
+            return findSinglePass(query, token, storefront)
+        }
+        if (!normalized.isIdentifiable) return null
+        val storefronts =
+            if (!storefront.equals("us", ignoreCase = true)) listOf(storefront, "us") else listOf(storefront)
+        val steps = normalized.searchSteps()
+        for (sf in storefronts) {
+            for (step in steps) {
+                val term =
+                    buildString {
+                        if (!step.title.contains(step.artist, ignoreCase = true)) append(step.artist).append(' ')
+                        append(step.title)
+                        step.album?.takeIf { it.isNotBlank() && !step.title.contains(it, ignoreCase = true) }
+                            ?.let { append(' ').append(it) }
+                    }
+                val url =
+                    "$AMP/$sf/search".toHttpUrl().newBuilder()
+                        .addQueryParameter("term", term)
+                        .addQueryParameter("types", "songs")
+                        .addQueryParameter("limit", "10")
+                        .addQueryParameter("extend", "editorialVideo")
+                        .addQueryParameter("include", "albums")
+                        .build().toString()
+                val body = authorized(url, token) ?: continue
+                for (song in parseSongs(body)) {
+                    if (isCompilation(song.album)) continue
+                    val probe = CanvasCandidate("", null, song.title, song.artist, song.album, durationSec = song.durationSec)
+                    if (!ArtworkQueryNormalizer.accepts(normalized, probe)) continue
+                    song.motion?.let { return candidate(it, song) }
+                    val albumId = song.albumId ?: continue
+                    fetchAlbumMotion(albumId, song.album, token, sf)?.let { return candidate(it, song) }
+                }
+            }
+        }
+        // Album-level fallback so album tracks without song-level hit still inherit album editorialVideo.
+        val albumTitle = normalized.cleanAlbum?.takeIf { !isCompilation(it) } ?: return null
+        val albumMotion = findAlbum(AlbumMotionQuery(query.mediaId, albumTitle, normalized.artists)) ?: return null
+        return CanvasCandidate(
+            url = albumMotion.url,
+            fallbackUrl = albumMotion.fallbackUrl,
+            title = normalized.cleanTitle,
+            artist = albumMotion.artist ?: normalized.leadArtist,
+            album = albumMotion.album ?: albumTitle,
+            format = CanvasFormat.APPLE_SQUARE,
+            albumFallback = true,
+        )
+    }
+
+    private suspend fun findSinglePass(
+        query: CanvasQuery,
+        token: String,
+        sf: String,
+    ): CanvasCandidate? {
         val artist = query.artists.first()
         val term =
             buildString {
@@ -104,7 +218,7 @@ class AppleMotionProvider(
                     ?.let { append(' ').append(it) }
             }
         val url =
-            "$AMP/$storefront/search".toHttpUrl().newBuilder()
+            "$AMP/$sf/search".toHttpUrl().newBuilder()
                 .addQueryParameter("term", term)
                 .addQueryParameter("types", "songs")
                 .addQueryParameter("limit", "10")
@@ -117,17 +231,31 @@ class AppleMotionProvider(
             if (!CanvasMatcher.accepts(query, CanvasCandidate("", null, song.title, song.artist, song.album))) continue
             song.motion?.let { return candidate(it, song) }
             val albumId = song.albumId ?: continue
-            fetchAlbumMotion(albumId, song.album, token)?.let { return candidate(it, song) }
+            fetchAlbumMotion(albumId, song.album, token, sf)?.let { return candidate(it, song) }
         }
         return null
     }
 
     private fun candidate(motion: AppleMotion, song: AppleSong) =
-        CanvasCandidate(motion.primary, motion.alternate, song.title, song.artist, song.album, motion.portrait)
+        CanvasCandidate(
+            url = motion.primary,
+            fallbackUrl = motion.alternate,
+            title = song.title,
+            artist = song.artist,
+            album = song.album,
+            portraitUrl = motion.portrait,
+            format = if (motion.portrait != null) CanvasFormat.APPLE_TALL else CanvasFormat.APPLE_SQUARE,
+            durationSec = song.durationSec,
+        )
 
-    private suspend fun fetchAlbumMotion(albumId: String, expectedAlbum: String, token: String): AppleMotion? {
+    private suspend fun fetchAlbumMotion(
+        albumId: String,
+        expectedAlbum: String,
+        token: String,
+        sf: String = storefront,
+    ): AppleMotion? {
         val url =
-            "$AMP/$storefront/albums/$albumId".toHttpUrl().newBuilder()
+            "$AMP/$sf/albums/$albumId".toHttpUrl().newBuilder()
                 .addQueryParameter("extend", "editorialVideo").build().toString()
         val body = authorized(url, token) ?: return null
         val attributes = runCatching {
@@ -136,11 +264,17 @@ class AppleMotionProvider(
         }.getOrNull() ?: return null
         val name = attributes["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
         // The clip belongs to the album: it must be the album the song was matched on.
-        if (isCompilation(name) || !CanvasMatcher.albumMatches(expectedAlbum, name)) return null
+        val albumOk =
+            if (enableExtendedFallback) {
+                ArtworkQueryNormalizer.albumsMatch(expectedAlbum, name, strict = false)
+            } else {
+                CanvasMatcher.albumMatches(expectedAlbum, name)
+            }
+        if (isCompilation(name) || !albumOk) return null
         return motionOf(attributes["editorialVideo"] as? JsonObject)
     }
 
-    /** 2xx body; null for a clean "not found"; [IOException] for anything that says "could not ask". */
+    /** 2xx body; null for a clean "not found"; [CanvasHttpException] for transport/auth/rate errors. */
     private suspend fun authorized(url: String, token: String): String? {
         val response = http.get(url, headers(token))
         return when {
@@ -148,9 +282,9 @@ class AppleMotionProvider(
             response.code == 404 -> null
             response.code == 401 -> {
                 tokens.reject(token)
-                throw IOException("Catalogue token rejected")
+                throw CanvasHttpException(401, "Catalogue token rejected", response.retryAfterSec)
             }
-            else -> throw IOException("Catalogue answered ${response.code}")
+            else -> throw CanvasHttpException(response.code, "Catalogue answered ${response.code}", response.retryAfterSec)
         }
     }
 
@@ -185,12 +319,14 @@ class AppleMotionProvider(
             return data.mapNotNull { element ->
                 val song = element as? JsonObject ?: return@mapNotNull null
                 val attributes = song["attributes"] as? JsonObject ?: return@mapNotNull null
+                val durationMs = (attributes["durationInMillis"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toLongOrNull()
                 AppleSong(
                     title = attributes.string("name") ?: return@mapNotNull null,
                     artist = attributes.string("artistName") ?: return@mapNotNull null,
                     album = attributes.string("albumName").orEmpty(),
                     albumId = albumId(song, attributes),
                     motion = motionOf(attributes["editorialVideo"] as? JsonObject),
+                    durationSec = durationMs?.takeIf { it > 0L }?.let { (it / 1_000L).toInt() },
                 )
             }
         }
@@ -267,9 +403,23 @@ class AppleWebTokenSource(
         cached?.let { if (now < expiresAt - 60_000) return it }
         if (now < retryAfter) return null
         val headers = mapOf("User-Agent" to CanvasConfig.USER_AGENT)
-        val html = runCatching { http.get(WEB_PLAYER, headers).body }.getOrNull()
+        val html =
+            try {
+                http.get(WEB_PLAYER, headers).body
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
         for (path in html?.let(::bundlePaths).orEmpty()) {
-            val script = runCatching { http.get("https://music.apple.com$path", headers).body }.getOrNull() ?: continue
+            val script =
+                try {
+                    http.get("https://music.apple.com$path", headers).body
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                } ?: continue
             val found = tokensIn(script, now).filter { it.first !in rejected }
             val (jwt, exp) = found.firstOrNull { isWebPlayerToken(it.first) } ?: continue
             cached = jwt

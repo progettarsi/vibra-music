@@ -72,6 +72,9 @@ class LiquidSheetState internal constructor(
     /** Spring used by expand/collapse/settle; injected by the composable that owns it. */
     internal var spec: AnimationSpec<Float>? = null
 
+    /** Optional dynamic override (used by debug/uiFast UI tuner; always null in release). */
+    internal var specOverride: (() -> AnimationSpec<Float>?)? = null
+
     /**
      * Drag position accumulated synchronously. Snapping the Animatable happens in a
      * coroutine, so reading `animatable.value` between two quick drag events would lose
@@ -133,6 +136,15 @@ class LiquidSheetState internal constructor(
 
     fun collapse() = animateTo(0f)
 
+    /** Replays an expand cycle from [startProgress] to 1f using the active spring spec. */
+    internal fun replayExpandFrom(startProgress: Float = 0.08f) {
+        animateTo(
+            value = 1f,
+            initialVelocity = 0f,
+            snapStart = startProgress.coerceIn(0.05f, 0.95f),
+        )
+    }
+
     /** Instantly jumps to [value] (state restoration, reduced motion). */
     fun snapTo(value: Float) {
         dragValue = Float.NaN
@@ -164,7 +176,7 @@ class LiquidSheetState internal constructor(
         activeJob?.cancel()
         activeJob =
             scope.launch {
-                val animationSpec = spec
+                val animationSpec = specOverride?.invoke() ?: spec
                 if (animationSpec == null) {
                     animatable.snapTo(value)
                     progressState = value

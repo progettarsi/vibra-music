@@ -49,7 +49,6 @@ private val LOGCAT_FILTER_SPECS =
         "MusicDatabase:V",
         "MusicWidgetActions:E",
         "RLog:I",
-        "System.err:V",
         "System.out:V",
         "libc:F",
         "*:S",
@@ -201,7 +200,6 @@ private fun isRelevantLogcatEntry(
     when (tag) {
         "AndroidRuntime", "libc" -> level >= Log.ERROR
         "LeakCanaryController", "MusicDatabase", "MusicWidgetActions", "RLog" -> true
-        "System.err" -> message.startsWith("PaxsenixLyrics:")
         "System.out" ->
             message.startsWith("Error converting chart item:") ||
                 message.startsWith("Error converting two row item:")

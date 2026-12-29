@@ -271,8 +271,8 @@ class PlaybackRecoveryBackoff(
     }
 
     companion object {
-        const val MAX_ATTEMPTS: Int = 3
-        val DEFAULT_DELAYS_MS: LongArray = longArrayOf(300L, 1_000L, 2_500L)
+        const val MAX_ATTEMPTS: Int = PlaybackAttemptController.MAX_SIGNED_IN_TRANSITIONS
+        val DEFAULT_DELAYS_MS: LongArray = longArrayOf(300L, 1_000L, 2_500L, 4_000L)
     }
 }
 

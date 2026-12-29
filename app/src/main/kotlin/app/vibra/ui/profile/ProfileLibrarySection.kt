@@ -59,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -71,6 +72,7 @@ import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.res.painterResource
@@ -89,8 +91,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
-import app.vibra.domain.settings.rememberMutableVibraSetting
 import app.vibra.domain.settings.rememberVibraSetting
+import app.vibra.library.LegacyPinnedPlaylistsMigratedKey
 import app.vibra.library.LikedShelfItemId
 import app.vibra.library.PinnedItemKind
 import app.vibra.library.PinnedPlaylistsKey
@@ -98,11 +100,9 @@ import app.vibra.library.PinnedShelfEntry
 import app.vibra.library.PinnedTileGeometry
 import app.vibra.library.PinnedTileSize
 import app.vibra.library.PlacedPinnedTile
-import app.vibra.library.ProfilePinnedShelfCustomizedKey
 import app.vibra.library.ProfilePinnedShelfKey
-import app.vibra.library.decodePinnedPlaylists
 import app.vibra.library.decodePinnedShelf
-import app.vibra.library.defaultPinnedShelf
+import app.vibra.library.encodePinnedPlaylists
 import app.vibra.library.encodePinnedShelf
 import app.vibra.library.layoutPinnedShelf
 import app.vibra.library.moveShelfItem
@@ -128,10 +128,14 @@ import app.vibra.ui.components.vibraGlassCard
 import app.vibra.ui.components.vibraGroupedGlassItem
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.library.LibraryData
+import app.vibra.ui.motion.TapBounceHost
+import app.vibra.ui.motion.TapBounceHostContent
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.VibraPressScale
 import app.vibra.ui.motion.clickable
 import app.vibra.ui.motion.combinedClickable
+import app.vibra.ui.motion.interactiveSurface
+import app.vibra.ui.motion.tapBounceLayer
 import app.vibra.ui.motion.vibraPressScale
 import app.vibra.ui.navigation.VibraItemActions
 import app.vibra.ui.theme.LocalVibraRadii
@@ -145,6 +149,8 @@ import moe.rukamori.archivetune.db.entities.Artist
 import moe.rukamori.archivetune.db.entities.LocalItem
 import moe.rukamori.archivetune.db.entities.Playlist
 import moe.rukamori.archivetune.db.entities.Song
+import moe.rukamori.archivetune.utils.PreferenceStore
+import moe.rukamori.archivetune.utils.dataStore
 import moe.rukamori.archivetune.utils.makeTimeString
 
 internal enum class ProfileLibraryFilter {
@@ -178,7 +184,6 @@ internal data class ResolvedPinnedTile(
 internal class PinnedShelfController(
     val entries: List<PinnedShelfEntry>,
     val placedTiles: List<PlacedPinnedTile<ResolvedPinnedTile>>,
-    val customized: Boolean,
     private val commit: (List<PinnedShelfEntry>) -> Unit,
 ) {
     fun isPinned(kind: PinnedItemKind, id: String): Boolean {
@@ -205,9 +210,8 @@ internal class PinnedShelfController(
 
 @Composable
 internal fun rememberPinnedShelfController(library: LibraryData): PinnedShelfController {
-    var rawShelf by rememberMutableVibraSetting(ProfilePinnedShelfKey, defaultValue = "")
-    var customized by rememberMutableVibraSetting(ProfilePinnedShelfCustomizedKey, defaultValue = false)
-    val legacyPinnedRaw by rememberVibraSetting(PinnedPlaylistsKey, defaultValue = "")
+    val context = LocalContext.current
+    val rawShelf by rememberVibraSetting(ProfilePinnedShelfKey, defaultValue = "")
 
     val likedTitle = stringResource(R.string.liked)
     val likedSubtitle = pluralStringResource(R.plurals.n_song, library.likedCount, library.likedCount)
@@ -217,23 +221,7 @@ internal fun rememberPinnedShelfController(library: LibraryData): PinnedShelfCon
     val albumById = remember(library.albums) { library.albums.associateBy { it.id } }
     val artistById = remember(library.artists) { library.artists.associateBy { it.id } }
 
-    val decoded = remember(rawShelf) { decodePinnedShelf(rawShelf) }
-    val legacyPinnedIds = remember(legacyPinnedRaw) { decodePinnedPlaylists(legacyPinnedRaw) }
-
-    val activeEntries =
-        remember(decoded, customized, library.playlists, library.albums, library.artists, library.likedCount, legacyPinnedIds) {
-            if (!customized && decoded.isEmpty()) {
-                defaultPinnedShelf(
-                    playlistIds = library.playlists.map { it.id },
-                    albumIds = library.albums.map { it.id },
-                    artistIds = library.artists.map { it.id },
-                    hasLikedSongs = library.likedCount > 0,
-                    legacyPinnedPlaylistIds = legacyPinnedIds,
-                )
-            } else {
-                decoded
-            }
-        }
+    val activeEntries = remember(rawShelf) { decodePinnedShelf(rawShelf) }
 
     // Resolve each entry against live library entities (deleted items are dropped safely).
     val resolved =
@@ -316,14 +304,25 @@ internal fun rememberPinnedShelfController(library: LibraryData): PinnedShelfCon
     val liveEntries = remember(resolved) { resolved.map { it.entry } }
     val placedTiles = remember(resolved) { layoutPinnedShelf(resolved) { it.entry } }
 
-    return remember(liveEntries, placedTiles, customized) {
+    return remember(liveEntries, placedTiles, context) {
         PinnedShelfController(
             entries = liveEntries,
             placedTiles = placedTiles,
-            customized = customized,
             commit = { updated ->
-                customized = true
-                rawShelf = encodePinnedShelf(updated)
+                val encodedShelf = encodePinnedShelf(updated)
+                val encodedPlaylists =
+                    encodePinnedPlaylists(
+                        updated
+                            .asSequence()
+                            .filter { it.kind == PinnedItemKind.Playlist }
+                            .map { it.id }
+                            .toList(),
+                    )
+                PreferenceStore.launchEdit(context.dataStore) {
+                    this[ProfilePinnedShelfKey] = encodedShelf
+                    this[PinnedPlaylistsKey] = encodedPlaylists
+                    this[LegacyPinnedPlaylistsMigratedKey] = true
+                }
             },
         )
     }
@@ -368,23 +367,18 @@ private class StatsLowerLayerNode(
         constraints: Constraints,
     ): MeasureResult {
         val placeable = measurable.measure(constraints)
+        // Read animated lambdas strictly inside the layer block so Profile <-> Stats and Edit
+        // transitions never invalidate layout placement at 120 Hz (PERFORMANCE_ANDROID.md §4).
         return layout(placeable.width, placeable.height) {
-            val exit = lowerExitProgress()
-            val dim = contentDimAlpha()
-            if (exit <= 0.001f && dim >= 0.999f) {
-                placeable.place(0, 0)
-            } else {
-                placeable.placeWithLayer(0, 0) {
-                    val e = lowerExitProgress()
-                    val d = contentDimAlpha()
-                    if (e <= 0.001f) {
-                        translationY = 0f
-                        alpha = d
-                    } else {
-                        val eased = 1f - (1f - e) * (1f - e)
-                        translationY = 96.dp.toPx() * eased
-                        alpha = (d * (1f - e * 1.35f).coerceIn(0f, 1f))
-                    }
+            placeable.placeWithLayer(0, 0) {
+                val e = lowerExitProgress()
+                val d = contentDimAlpha()
+                if (e <= 0.001f) {
+                    translationY = 0f
+                    alpha = d
+                } else {
+                    translationY = 68.dp.toPx() * app.vibra.ui.shell.StatsTransitionChoreography.profileLowerOffsetFraction(e)
+                    alpha = d * app.vibra.ui.shell.StatsTransitionChoreography.profileLowerAlpha(e)
                 }
             }
         }
@@ -544,6 +538,7 @@ private fun PinnedShelfTile(
                     enabled = enabled,
                     role = Role.Button,
                     expansionShape = cardShape,
+                    bounce = false,
                     onClick = {
                         if (editMode) {
                             haptics.tick()
@@ -646,8 +641,15 @@ private fun PinnedShelfTile(
                         modifier =
                             Modifier
                                 .systemGestureExclusion()
-                                .clip(CircleShape)
-                                .background(Color(0xE61C1C20), CircleShape)
+                                .interactiveSurface(
+                                    shape = CircleShape,
+                                    containerColor = Color(0xE61C1C20),
+                                    role = Role.Button,
+                                    onClick = {
+                                        haptics.tick()
+                                        onToggleSize()
+                                    },
+                                )
                                 .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
                                 .pointerInput(placed.entry.stableKey, placed.entry.size) {
                                     var accumX = 0f
@@ -674,13 +676,6 @@ private fun PinnedShelfTile(
                                         },
                                     )
                                 }
-                                .clickable(
-                                    role = Role.Button,
-                                    onClick = {
-                                        haptics.tick()
-                                        onToggleSize()
-                                    },
-                                )
                                 .semantics { contentDescription = resizeCd }
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -725,10 +720,14 @@ private fun PinnedInlineIconChip(
         modifier =
             Modifier
                 .size(28.dp)
-                .clip(CircleShape)
-                .background(containerColor.copy(alpha = if (enabled) containerColor.alpha else 0.45f), CircleShape)
+                .interactiveSurface(
+                    shape = CircleShape,
+                    containerColor = containerColor.copy(alpha = if (enabled) containerColor.alpha else 0.45f),
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
                 .border(1.dp, Color.White.copy(alpha = if (enabled) 0.24f else 0.10f), CircleShape)
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
                 .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
@@ -1039,7 +1038,6 @@ private fun LibraryInlineCreateButton(
         }
     }
     val label = stringResource(R.string.vibra_menu_create)
-    val fill = if (pressed && interactive) colors.tappedSurface else colors.surface
 
     Row(
         modifier =
@@ -1053,9 +1051,12 @@ private fun LibraryInlineCreateButton(
                     scaleY = s
                 }
                 .vibraPressScale(pressed && interactive, VibraPressScale.Card)
-                .clip(CircleShape)
-                .background(fill, CircleShape)
-                .border(1.dp, colors.surfaceStroke, CircleShape)
+                .vibraGlassCard(shape = CircleShape)
+                .drawBehind {
+                    if (pressed && interactive) {
+                        drawRect(Color.White.copy(alpha = 0.06f))
+                    }
+                }
                 .then(
                     if (interactive) {
                         Modifier.foundationClickable(
@@ -1094,6 +1095,7 @@ private fun LibraryInlineCreateButton(
 internal fun LazyGridScope.profileLibraryBrowserSection(
     library: LibraryData,
     shelf: PinnedShelfController,
+    hasQuickStats: Boolean = true,
     pinnedEditMode: Boolean,
     onEnterPinnedEditMode: () -> Unit,
     onExitPinnedEditMode: () -> Unit,
@@ -1129,7 +1131,7 @@ internal fun LazyGridScope.profileLibraryBrowserSection(
                         placementSpec = itemPlacementSpec,
                         fadeOutSpec = itemFadeSpec,
                     )
-                    .padding(top = 26.dp, bottom = 10.dp)
+                    .padding(top = if (hasQuickStats) 26.dp else 8.dp, bottom = 10.dp)
                     .statsLowerLayer(contentDimAlpha, lowerExitProgress),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1142,9 +1144,9 @@ internal fun LazyGridScope.profileLibraryBrowserSection(
                 Box(
                     modifier =
                         Modifier
-                            .clip(CircleShape)
-                            .background(VibraNoir.Accent, CircleShape)
-                            .clickable(
+                            .interactiveSurface(
+                                shape = CircleShape,
+                                containerColor = VibraNoir.Accent,
                                 enabled = pinnedEnabled,
                                 role = Role.Button,
                                 onClick = {
@@ -1608,7 +1610,7 @@ private fun LazyGridScope.profilePlaylistRows(
                         fadeOutSpec = itemFadeSpec,
                     )
                     .statsLowerLayer(contentDimAlpha, lowerExitProgress)
-                    .vibraGroupedGlassItem(pos),
+                    .vibraGroupedGlassItem(pos, enableSharedBlur = true),
         )
     }
 }
@@ -1674,7 +1676,7 @@ private fun LazyGridScope.profileAlbumRows(
                         fadeOutSpec = itemFadeSpec,
                     )
                     .statsLowerLayer(contentDimAlpha, lowerExitProgress)
-                    .vibraGroupedGlassItem(pos),
+                    .vibraGroupedGlassItem(pos, enableSharedBlur = true),
         )
     }
 }
@@ -1745,7 +1747,7 @@ private fun LazyGridScope.profileArtistRows(
                         fadeOutSpec = itemFadeSpec,
                     )
                     .statsLowerLayer(contentDimAlpha, lowerExitProgress)
-                    .vibraGroupedGlassItem(pos),
+                    .vibraGroupedGlassItem(pos, enableSharedBlur = true),
         )
     }
 }
@@ -1815,7 +1817,7 @@ private fun LazyGridScope.profileSavedSongRows(
                         fadeOutSpec = itemFadeSpec,
                     )
                     .statsLowerLayer(contentDimAlpha, lowerExitProgress)
-                    .vibraGroupedGlassItem(pos),
+                    .vibraGroupedGlassItem(pos, enableSharedBlur = true),
         )
     }
 }
@@ -1860,47 +1862,52 @@ private fun LazyGridScope.profileUtilityShortcutsSection(
         val pos = GroupedItemPosition.of(index, shortcuts.size)
         val radii = LocalVibraRadii.current
         val (labelRes, route) = labelAndRoute
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .animateItem(
-                        fadeInSpec = itemFadeSpec,
-                        placementSpec = itemPlacementSpec,
-                        fadeOutSpec = itemFadeSpec,
+        TapBounceHost { rowBounce ->
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .animateItem(
+                            fadeInSpec = itemFadeSpec,
+                            placementSpec = itemPlacementSpec,
+                            fadeOutSpec = itemFadeSpec,
+                        )
+                        .statsLowerLayer(contentDimAlpha, lowerExitProgress)
+                        .tapBounceLayer(if (enabled) rowBounce else null)
+                        .vibraGroupedGlassItem(pos, enableSharedBlur = true)
+                        .clickable(
+                            enabled = enabled,
+                            role = Role.Button,
+                            expansionShape = groupedGlassRowShape(pos, radii.glassCard),
+                            onClick = { navController.navigate(route) },
+                        )
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                TapBounceHostContent {
+                    Icon(
+                        painter = painterResource(iconRes),
+                        contentDescription = null,
+                        tint = VibraNoir.Accent,
+                        modifier = Modifier.size(20.dp),
                     )
-                    .statsLowerLayer(contentDimAlpha, lowerExitProgress)
-                    .vibraGroupedGlassItem(pos)
-                    .clickable(
-                        enabled = enabled,
-                        role = Role.Button,
-                        expansionShape = groupedGlassRowShape(pos, radii.glassCard),
-                        onClick = { navController.navigate(route) },
+                    Text(
+                        text = stringResource(labelRes),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = VibraNoir.Accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
-                    .padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(
-                painter = painterResource(iconRes),
-                contentDescription = null,
-                tint = VibraNoir.Accent,
-                modifier = Modifier.size(20.dp),
-            )
-            Text(
-                text = stringResource(labelRes),
-                style = MaterialTheme.typography.titleSmall,
-                color = VibraNoir.Accent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Icon(
-                painter = painterResource(VibraIcons.ChevronRight),
-                contentDescription = null,
-                tint = VibraNoir.Secondary,
-                modifier = Modifier.size(16.dp),
-            )
+                    Icon(
+                        painter = painterResource(VibraIcons.ChevronRight),
+                        contentDescription = null,
+                        tint = VibraNoir.Secondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
         }
     }
 }

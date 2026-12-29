@@ -153,6 +153,10 @@ class PlayerConnection(
     val player: Player
         get() = checkNotNull(playerRef) { "MusicService has been destroyed" }
 
+    // Vibra: null-safe accessor so Compose state/effects never retain Player across release().
+    val activePlayerOrNull: Player?
+        get() = if (isDisposed) null else playerRef
+
     val localPlayer get() = service.localPlayer
 
     private val session = ConnectionSession(player, this)
@@ -213,9 +217,18 @@ class PlayerConnection(
 
     val error = MutableStateFlow<PlaybackException?>(null)
     val playbackAttempt = service.playbackAttempts.state
+    val queueLoadError = service.queueLoadError.asStateFlow()
     val waitingForNetworkConnection = service.waitingForNetworkConnection
     val queueRestoreCompleted = service.queueRestoreCompleted
     val activePlaybackQuality = service.activePlaybackQuality
+
+    // Vibra: live telemetry & local-file override helpers for Details and SongMenu.
+    suspend fun capturePlaybackStatsSnapshot(mediaId: String): app.vibra.playback.PlaybackStatsSnapshot? =
+        if (isDisposed) null else service.capturePlaybackStatsSnapshot(mediaId)
+
+    fun reprepareTrackIfCurrent(mediaId: String) {
+        session.runIfActive { service.reprepareTrackIfCurrent(mediaId) }
+    }
 
     private val _isResolvingOrBuffering =
         MutableStateFlow(
@@ -581,11 +594,13 @@ class PlayerConnection(
     fun dismissPlaybackError() =
         session.runIfActive {
             service.playbackAttempts.dismiss()
+            service.queueLoadError.value = null
             error.value = null
         }
 
     fun retryPlayback() =
         session.runIfActive {
+            service.queueLoadError.value = null
             error.value = null
             service.retryPlayback()
         }

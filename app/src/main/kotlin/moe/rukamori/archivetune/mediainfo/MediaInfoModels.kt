@@ -9,6 +9,7 @@ package moe.rukamori.archivetune.mediainfo
 
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
+import app.vibra.mediainfo.TrackDetailsExtras
 import com.google.common.collect.ImmutableList
 
 @Immutable
@@ -38,6 +39,8 @@ data class LocalMediaInfo(
     val format: MediaInfoFormat?,
     val albumName: String? = null,
     val durationSeconds: Int? = null,
+    // Vibra: unified provenance, audio analysis (AutoDJ/Algo), and personal listening stats.
+    val extras: TrackDetailsExtras? = null,
 )
 
 @Immutable
@@ -99,6 +102,8 @@ data class MediaInfoUiModel(
     val statistics: MediaInfoState<MediaInfoStatistics>,
     val overview: ImmutableList<MediaInfoDetail>,
     val metrics: ImmutableList<MediaInfoMetric>,
+    // Vibra: unified provenance, audio analysis (AutoDJ/Algo), and personal listening stats.
+    val extras: TrackDetailsExtras? = null,
 )
 
 sealed interface MediaInfoEvent {

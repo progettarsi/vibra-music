@@ -23,13 +23,12 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.navigation.compose.rememberNavController
 import app.vibra.ui.components.*
+import app.vibra.ui.settings.VibraAppearanceSettingsScreen
 import app.vibra.ui.theme.*
 import java.io.File
 import kotlinx.coroutines.delay
 import moe.rukamori.archivetune.ui.component.PreferenceEntry
 import moe.rukamori.archivetune.ui.component.PreferenceGroup
-import moe.rukamori.archivetune.ui.screens.settings.AppearanceSettings
-import moe.rukamori.archivetune.ui.theme.ArchiveTuneTheme
 import org.json.JSONObject
 
 /** Same production theme/components; radius forcing is confined to debug source sets. */
@@ -46,7 +45,7 @@ internal fun RoundingQaTheme(
       .filterIsInstance<Activity>()
       .firstOrNull()
   val forced = activity?.intent?.getIntExtra("radius", -1) ?: -1
-  ArchiveTuneTheme(darkTheme = darkTheme, disableAnimations = disableAnimations) {
+  VibraTheme(darkTheme = darkTheme, disableAnimations = disableAnimations) {
     if (forced in 24..40) {
       val radii = remember(forced) { VibraRadii(forced.dp) }
       val shapes = remember(radii) { radii.materialShapes() }
@@ -76,7 +75,7 @@ class RoundingQaActivity : ComponentActivity() {
           CompositionLocalProvider(
             moe.rukamori.archivetune.LocalPlayerAwareWindowInsets provides WindowInsets.systemBars
           ) {
-            AppearanceSettings(rememberNavController())
+            VibraAppearanceSettingsScreen(rememberNavController())
           }
         } else RoundingGallery()
       }

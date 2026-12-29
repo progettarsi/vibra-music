@@ -35,6 +35,12 @@ class UpdateScheduledBackupUseCase
         suspend fun setDirectory(uri: Uri): ScheduledBackupSettings = repository.updateDirectory(uri).also(scheduler::replace)
 
         suspend fun setOverwrite(overwriteExisting: Boolean): ScheduledBackupSettings = repository.updateOverwrite(overwriteExisting)
+
+        suspend fun setIncludeAccount(includeAccount: Boolean): ScheduledBackupSettings =
+            repository.updateIncludeAccount(includeAccount)
+
+        suspend fun setMaxBackupsToKeep(maxBackupsToKeep: Int): ScheduledBackupSettings =
+            repository.updateMaxBackupsToKeep(maxBackupsToKeep)
     }
 
 class CreateBackupUseCase

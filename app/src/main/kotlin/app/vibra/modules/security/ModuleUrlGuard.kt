@@ -21,6 +21,7 @@ import java.io.InputStream
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.UnknownHostException
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /** HTTP/URL sandbox shared by HTTP addons, QuickJS fetch, and Mochy HostBridge. */
@@ -52,7 +53,7 @@ object ModuleUrlGuard {
         val parsed = trimmed.toHttpUrlOrNull() ?: return false
         if (parsed.scheme != "https" && parsed.scheme != "http") return false
         if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
-        val host = parsed.host.lowercase()
+        val host = parsed.host.lowercase(Locale.ROOT)
         if (host.isBlank() || host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) {
             return false
         }
@@ -78,7 +79,7 @@ object ModuleUrlGuard {
         buildMap {
             for ((rawKey, rawValue) in headers) {
                 val key = rawKey.trim()
-                if (key.isEmpty() || key.lowercase() in FORBIDDEN_HEADERS) continue
+                if (key.isEmpty() || key.lowercase(Locale.ROOT) in FORBIDDEN_HEADERS) continue
                 if (key.any { it == '\r' || it == '\n' || it == '\u0000' }) continue
                 if (rawValue.any { it == '\r' || it == '\n' || it == '\u0000' }) continue
                 put(key, rawValue)
@@ -116,7 +117,7 @@ object ModuleUrlGuard {
         }
 
         var currentUrl = url.trim()
-        var currentMethod = method.uppercase().ifBlank { "GET" }
+        var currentMethod = method.uppercase(Locale.ROOT).ifBlank { "GET" }
         var currentBody = body
         var currentHeaders = sanitizeHeaders(headers)
 
@@ -221,7 +222,7 @@ object ModuleUrlGuard {
     }
 
     private fun headerMap(res: Response): Map<String, String> =
-        res.headers.associate { (name, value) -> name.lowercase() to value }
+        res.headers.associate { (name, value) -> name.lowercase(Locale.ROOT) to value }
 
     private fun allowRate(moduleId: String): Boolean {
         val now = System.currentTimeMillis()

@@ -22,6 +22,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -253,6 +254,17 @@ class HomeViewModel
         private val homeLoadMutex = Mutex()
         private val homeLoads = app.vibra.home.HomeLoadCoordinator(kotlinx.coroutines.CoroutineScope(viewModelScope.coroutineContext + Dispatchers.IO))
         private val activeLoadGeneration = AtomicLong(0L)
+
+        // Vibra: these jobs can still change For You after the main feed is usable.
+        private val pendingForYouSources = MutableStateFlow(0)
+        val forYouSourcesInFlight = pendingForYouSources.asStateFlow()
+
+        private fun Job.trackForYouSource(): Job {
+            pendingForYouSources.update { it + 1 }
+            invokeOnCompletion { pendingForYouSources.update { it - 1 } }
+            return this
+        }
+
         private val chipLoadGeneration = AtomicLong(0L)
         private val refreshGeneration = AtomicLong(0L)
         @Volatile private var activeHomeContext: String? = null
@@ -466,6 +478,8 @@ class HomeViewModel
 
         private var previousLoginState: Boolean? = null
         private var chipLoadJob: Job? = null
+        // Vibra: track login-triggered full sync so same-account DataStore updates never cancel it mid-flight.
+        private var loginSyncJob: Job? = null
 
         private fun HomePage.extractQuickPicks(): Pair<HomePage, HomePage.Section?> {
             val quickPicksIndex =
@@ -576,6 +590,11 @@ class HomeViewModel
                     items = songs,
                     numItemsPerColumn = 4,
                 )
+            // Vibra: mirror fresh remote Quick Picks into the adaptive home screen widget.
+            app.vibra.widget.VibraQuickPicksWidgetUpdater.onHomeQuickPicksUpdated(
+                context = context,
+                remoteSongs = songs,
+            )
             updateAllYtItems()
             return true
         }
@@ -671,6 +690,13 @@ class HomeViewModel
                         emit(quickPicksWithFallback(emptyList()))
                     }.collect { picks ->
                         quickPicks.value = picks
+                        // Vibra: mirror updated local Quick Picks into the adaptive home screen widget.
+                        if (!picks.isNullOrEmpty()) {
+                            app.vibra.widget.VibraQuickPicksWidgetUpdater.onHomeQuickPicksUpdated(
+                                context = context,
+                                localSongs = picks,
+                            )
+                        }
                         updateAllLocalItems()
                     }
             }
@@ -832,7 +858,7 @@ class HomeViewModel
                         } else {
                             viewModelScope.launch(Dispatchers.IO) {
                                 app.vibra.startup.StartupWork.trace("personalized_picks") { loadPersonalizedQuickPicks(requestKey) }
-                            }
+                            }.trackForYouSource()
                             null
                         }
                     launch {
@@ -955,6 +981,14 @@ class HomeViewModel
                         ) {
                             remoteQuickPicksFallback?.takeIf { it.items.isNotEmpty() }?.let { fallback ->
                                 remoteQuickPicks.value = fallback
+                                // Vibra: mirror fallback remote Quick Picks into the adaptive home screen widget.
+                                val fallbackSongs = fallback.items.filterIsInstance<SongItem>()
+                                if (fallbackSongs.isNotEmpty()) {
+                                    app.vibra.widget.VibraQuickPicksWidgetUpdater.onHomeQuickPicksUpdated(
+                                        context = context,
+                                        remoteSongs = fallbackSongs,
+                                    )
+                                }
                             }
                         }
                         applyRemoteHomePage(
@@ -1008,7 +1042,7 @@ class HomeViewModel
                     if (app.vibra.startup.StartupOptions.deferred) {
                         app.vibra.startup.StartupWork.optional("similar_recommendations") { loadSimilarRecommendations(requestKey) }
                     } else loadSimilarRecommendations(requestKey)
-                }
+                }.trackForYouSource()
 
                 updateAllYtItems()
 
@@ -1291,7 +1325,7 @@ class HomeViewModel
                             }
                         if (!advanced) return@launch
                     }
-                }
+                }.trackForYouSource()
         }
 
         private fun loadMoreYouTubeItems(continuation: String?) {
@@ -1807,10 +1841,10 @@ class HomeViewModel
                     .distinctUntilChanged { old, new -> old.first == new.first }
                     .collectLatest { (key, cookie, auth) ->
                         try {
+                            val previousCookie = activeHomeCookie
+                            val sameAccount = previousCookie == cookie
                             if (app.vibra.startup.StartupOptions.progressive) {
                                 val previous = activeHomeContext
-                                val previousCookie = activeHomeCookie
-                                val sameAccount = previousCookie == cookie
                                 val preserveOfflineHome =
                                     previous != null &&
                                         previous != key &&
@@ -1848,6 +1882,8 @@ class HomeViewModel
                                         _showingCachedHome.value = false
                                     }) { restoreHome(key) }
                                 }
+                            } else {
+                                activeHomeCookie = cookie
                             }
                             val isLoggedIn = hasYouTubeLoginCookie(cookie)
                             val shouldSynchronize =
@@ -1859,6 +1895,8 @@ class HomeViewModel
 
                             if (isLoggedIn && cookie != null && cookie.isNotEmpty()) {
                                 if (!prepareYouTubeAccount(cookie)) {
+                                    loginSyncJob?.cancel()
+                                    loginSyncJob = null
                                     clearAccountData()
                                     // This observer owns the first load: returning without one leaves the skeleton forever.
                                     if (app.vibra.startup.StartupOptions.progressive) load()
@@ -1873,18 +1911,31 @@ class HomeViewModel
                                 }
 
                                 if (shouldSynchronize) {
-                                    launch {
-                                        try {
-                                            if (context.dataStore.get(YtmSyncKey, true)) {
-                                                syncUtils.performFullSync()
+                                    // Vibra: run login-triggered sync on a tracked viewModelScope job so same-account
+                                    // DataStore updates (e.g. visitorData/dataSyncId) don't cancel performFullSync() halfway,
+                                    // while logout or account switches still cancel and join any previous job cleanly.
+                                    val previousJob = loginSyncJob
+                                    loginSyncJob =
+                                        viewModelScope.launch(Dispatchers.IO) {
+                                            try {
+                                                previousJob?.cancelAndJoin()
+                                                if (context.dataStore.get(YtmSyncKey, true)) {
+                                                    syncUtils.performFullSync()
+                                                }
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                Timber.e(e, "Error during login-triggered sync")
+                                                reportException(e)
                                             }
-                                        } catch (e: Exception) {
-                                            Timber.e(e, "Error during login-triggered sync")
-                                            reportException(e)
                                         }
-                                    }
+                                } else if (!sameAccount) {
+                                    loginSyncJob?.cancel()
+                                    loginSyncJob = null
                                 }
                             } else {
+                                loginSyncJob?.cancel()
+                                loginSyncJob = null
                                 clearAccountData()
                                 if (app.vibra.startup.StartupOptions.progressive) load()
                             }

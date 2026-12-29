@@ -6,6 +6,8 @@
 package app.vibra.library
 
 import androidx.compose.runtime.Immutable
+import androidx.datastore.core.DataMigration
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 
@@ -14,7 +16,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
  * Stored as plain DataStore preferences (view-level layout choice, keeping Room untouched).
  */
 val ProfilePinnedShelfKey = stringPreferencesKey("vibraProfilePinnedShelf")
-val ProfilePinnedShelfCustomizedKey = booleanPreferencesKey("vibraProfilePinnedShelfCustomized")
+val LegacyPinnedPlaylistsMigratedKey = booleanPreferencesKey("vibraLegacyPinnedPlaylistsMigrated")
+internal val LegacyProfilePinnedShelfCustomizedKey = booleanPreferencesKey("vibraProfilePinnedShelfCustomized")
 
 enum class PinnedItemKind(val wire: String) {
     Playlist("playlist"),
@@ -226,49 +229,110 @@ fun moveShelfItem(
 }
 
 /**
- * Builds a balanced initial shelf when the user has not customized it yet.
- * Respects any legacy [legacyPinnedPlaylistIds] first, then fills with recent playlists,
- * most-played/saved albums, artists, and finally Liked Songs if the library is otherwise sparse.
- * When 3 items are available, the first uses [PinnedTileSize.Wide] (`2x1`) and the next two use
- * [PinnedTileSize.Compact] (`1x1`) for a clean 2-row bento with zero empty slots.
+ * Remaps playlist IDs on the Profile Pinned Shelf according to [idMap] (`duplicateId -> survivorId`),
+ * preserving non-playlist entries, shelf order, and deduplicating when both copies were pinned
+ * (preferring the survivor's existing tile size if already present).
  */
-fun defaultPinnedShelf(
-    playlistIds: List<String>,
-    albumIds: List<String>,
-    artistIds: List<String>,
-    hasLikedSongs: Boolean,
-    legacyPinnedPlaylistIds: List<String> = emptyList(),
-    maxDefaults: Int = 3,
+fun remapPinnedShelfPlaylistIds(
+    entries: List<PinnedShelfEntry>,
+    idMap: Map<String, String>,
 ): List<PinnedShelfEntry> {
-    val candidates = mutableListOf<Pair<PinnedItemKind, String>>()
-    val seen = LinkedHashSet<String>()
-    fun offer(kind: PinnedItemKind, id: String) {
-        if (candidates.size >= maxDefaults) return
-        val key = "${kind.wire}:$id"
-        if (id.isNotBlank() && seen.add(key)) {
-            candidates += kind to id
+    if (entries.isEmpty() || idMap.isEmpty()) return entries
+    val survivorSizes =
+        entries
+            .asSequence()
+            .filter { it.kind == PinnedItemKind.Playlist && it.id !in idMap }
+            .associate { it.id to it.size }
+    val seen = LinkedHashSet<String>(entries.size)
+    return buildList(entries.size) {
+        for (entry in entries) {
+            val mapped =
+                if (entry.kind == PinnedItemKind.Playlist) {
+                    val targetId = idMap[entry.id] ?: entry.id
+                    if (targetId == entry.id) {
+                        entry
+                    } else {
+                        entry.copy(id = targetId, size = survivorSizes[targetId] ?: entry.size)
+                    }
+                } else {
+                    entry
+                }
+            if (seen.add(mapped.stableKey)) {
+                add(mapped)
+            }
         }
     }
+}
 
-    val playlistSet = playlistIds.toSet()
-    legacyPinnedPlaylistIds.filter { it in playlistSet }.forEach { offer(PinnedItemKind.Playlist, it) }
-    playlistIds.forEach { offer(PinnedItemKind.Playlist, it) }
-    albumIds.forEach { offer(PinnedItemKind.Album, it) }
-    artistIds.forEach { offer(PinnedItemKind.Artist, it) }
-    if (hasLikedSongs) {
-        offer(PinnedItemKind.Liked, LikedShelfItemId)
-    }
-
-    return when (candidates.size) {
-        0 -> emptyList()
-        1 -> listOf(PinnedShelfEntry(candidates[0].first, candidates[0].second, PinnedTileSize.Wide))
-        2 -> candidates.map { (kind, id) -> PinnedShelfEntry(kind, id, PinnedTileSize.Compact) }
-        else ->
-            candidates.mapIndexed { index, (kind, id) ->
-                val size = if (index == 0) PinnedTileSize.Wide else PinnedTileSize.Compact
-                PinnedShelfEntry(kind, id, size)
+/**
+ * Converts legacy newline-delimited pinned playlist IDs ([PinnedPlaylistsKey]) into
+ * [PinnedShelfEntry] items, preserving order, trimming whitespace, deduplicating, dropping
+ * blank or delimiter-corrupted entries, and capping at [MaxPinnedShelfItems].
+ */
+fun migrateLegacyPinnedPlaylistIdsToShelfEntries(
+    legacyPinnedPlaylistIds: List<String>,
+): List<PinnedShelfEntry> {
+    val seen = LinkedHashSet<String>()
+    return buildList {
+        for (rawId in legacyPinnedPlaylistIds) {
+            val id = rawId.trim()
+            if (id.isEmpty() || '\t' in id || '\n' in id || '\r' in id) continue
+            if (seen.add(id)) {
+                add(PinnedShelfEntry(kind = PinnedItemKind.Playlist, id = id, size = PinnedTileSize.Compact))
+                if (size >= MaxPinnedShelfItems) break
             }
+        }
     }
+}
+
+/**
+ * Returns `true` when the one-time migration from legacy [PinnedPlaylistsKey] into
+ * [ProfilePinnedShelfKey] has not yet been recorded.
+ */
+fun shouldMigrateLegacyPinnedPlaylists(currentData: Preferences): Boolean =
+    currentData[LegacyPinnedPlaylistsMigratedKey] != true
+
+/**
+ * Pure, idempotent one-time migration from legacy [PinnedPlaylistsKey] into [ProfilePinnedShelfKey].
+ *
+ * - If [LegacyPinnedPlaylistsMigratedKey] is already `true`, returns [currentData] unchanged.
+ * - If the user has already written or customized the shelf ([ProfilePinnedShelfKey] is present,
+ *   including `""` when emptied voluntarily, or legacy [LegacyProfilePinnedShelfCustomizedKey] is
+ *   `true`), leaves the shelf untouched and records [LegacyPinnedPlaylistsMigratedKey] = `true`.
+ * - Otherwise migrates any non-empty legacy [PinnedPlaylistsKey] entries into
+ *   [ProfilePinnedShelfKey] (keeping [PinnedPlaylistsKey] aligned) and records
+ *   [LegacyPinnedPlaylistsMigratedKey] = `true`.
+ */
+fun migrateLegacyPinnedPlaylists(currentData: Preferences): Preferences {
+    if (!shouldMigrateLegacyPinnedPlaylists(currentData)) return currentData
+    val alreadyHasShelfChoice =
+        currentData.contains(ProfilePinnedShelfKey) ||
+            currentData[LegacyProfilePinnedShelfCustomizedKey] == true
+    return currentData.toMutablePreferences().apply {
+        if (!alreadyHasShelfChoice) {
+            val legacyIds = decodePinnedPlaylists(currentData[PinnedPlaylistsKey].orEmpty())
+            val migratedEntries = migrateLegacyPinnedPlaylistIdsToShelfEntries(legacyIds)
+            if (migratedEntries.isNotEmpty()) {
+                this[ProfilePinnedShelfKey] = encodePinnedShelf(migratedEntries)
+                this[PinnedPlaylistsKey] = encodePinnedPlaylists(migratedEntries.map { it.id })
+            }
+        }
+        this[LegacyPinnedPlaylistsMigratedKey] = true
+    }
+}
+
+/**
+ * DataStore [DataMigration] executing [migrateLegacyPinnedPlaylists] atomically during store
+ * initialization, strictly before any UI read or edit can observe or overwrite preferences.
+ */
+object LegacyPinnedPlaylistsDataMigration : DataMigration<Preferences> {
+    override suspend fun shouldMigrate(currentData: Preferences): Boolean =
+        shouldMigrateLegacyPinnedPlaylists(currentData)
+
+    override suspend fun migrate(currentData: Preferences): Preferences =
+        migrateLegacyPinnedPlaylists(currentData)
+
+    override suspend fun cleanUp() {}
 }
 
 /**

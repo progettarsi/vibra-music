@@ -38,9 +38,10 @@ fun Modifier.clickable(
     onClickLabel: String? = null,
     role: Role? = null,
     expansionShape: Shape? = null,
+    bounce: Boolean = true,
     onClick: () -> Unit,
 ): Modifier = expandingClick(onClick, shape = expansionShape) { click ->
-    sharedTapBounce(enabled)
+    sharedTapBounce(enabled && bounce)
         .foundationClickable(interactionSource = interactionSource, indication = indication, enabled = enabled, onClickLabel = onClickLabel, role = role, onClick = click)
 }
 
@@ -68,9 +69,10 @@ fun Modifier.combinedClickable(
     onDoubleClick: (() -> Unit)? = null, hapticFeedbackEnabled: Boolean = true,
     interactionSource: MutableInteractionSource? = null, indication: Indication?,
     expansionShape: Shape? = null,
+    bounce: Boolean = true,
     onClick: () -> Unit,
 ): Modifier = expandingClick(onClick, shape = expansionShape) { click ->
-    sharedTapBounce(enabled)
+    sharedTapBounce(enabled && bounce)
         .foundationCombinedClickable(interactionSource = interactionSource, indication = indication,
             enabled = enabled, onClickLabel = onClickLabel, role = role, onLongClickLabel = onLongClickLabel,
             onLongClick = onLongClick, onDoubleClick = onDoubleClick, hapticFeedbackEnabled = hapticFeedbackEnabled, onClick = click)

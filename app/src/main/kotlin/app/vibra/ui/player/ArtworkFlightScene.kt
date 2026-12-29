@@ -52,6 +52,7 @@ internal fun ArtworkFlightScene(
     enabled: Boolean = true,
     startCornerRounding: Float = PlayerTransitionMath.DEFAULT_FLIGHT_START_CORNER_ROUNDING,
     containerCornerPxAtHalf: Float = 96f,
+    circularTarget: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val cropState = remember(frame) { derivedStateOf(structuralEqualityPolicy()) { frame().tail } }
@@ -97,8 +98,9 @@ internal fun ArtworkFlightScene(
                         clipRing.next(
                             bounds = pose.cropInSource,
                             tail = f.tail,
-                            angle = PlayerTransitionMath.effectiveFlightAngle(f.angle, f.tail),
+                            angle = if (circularTarget) 0f else PlayerTransitionMath.effectiveFlightAngle(f.angle, f.tail),
                             startCornerPx = startCornerInSource,
+                            circularTarget = circularTarget,
                         )
                 }
             } else {
@@ -140,6 +142,7 @@ private class FlightClipRingBuffer(
         tail: Float,
         angle: Float,
         startCornerPx: Float,
+        circularTarget: Boolean,
     ): Shape {
         cursor = (cursor + 1) % slots.size
         return slots[cursor].apply {
@@ -147,13 +150,15 @@ private class FlightClipRingBuffer(
             this.tail = tail
             this.angle = angle
             this.startCornerPx = startCornerPx
+            this.circularTarget = circularTarget
         }
     }
 }
 
 /**
  * 2-stage continuous clip from container-matched hardware `Outline.Rounded` (all 4 corners equally
- * rounded, zero rotation overhang) into the rotating MD3 `Cookie12Sided` of the Miniplayer.
+ * rounded, zero rotation overhang) into either the rotating MD3 `Cookie12Sided` (Vibra) or a
+ * 100% hardware-analytic `CircleShape` (Classic) of the Miniplayer.
  * Three pre-allocated slots rotate round-robin so RenderThread never races `androidPath.rewind()`.
  */
 private class FlightClipSlot(
@@ -170,9 +175,28 @@ private class FlightClipSlot(
     var tail: Float = 0f
     var angle: Float = 0f
     var startCornerPx: Float = 0f
+    var circularTarget: Boolean = false
 
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
         if (tail <= 0f) return Outline.Rectangle(bounds)
+        if (circularTarget) {
+            val (rx, ry) =
+                PlayerTransitionMath.flightCircularCornerRadiiPx(
+                    tail = tail,
+                    boundsWidth = bounds.width,
+                    boundsHeight = bounds.height,
+                    startCornerPx = startCornerPx,
+                )
+            return Outline.Rounded(
+                RoundRect(
+                    left = bounds.left,
+                    top = bounds.top,
+                    right = bounds.right,
+                    bottom = bounds.bottom,
+                    cornerRadius = CornerRadius(rx, ry),
+                ),
+            )
+        }
         val polyT = PlayerTransitionMath.flightPolygonFraction(tail)
         if (polyT <= 0.001f) {
             val (rx, ry) =

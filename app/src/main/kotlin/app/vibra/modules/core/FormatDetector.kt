@@ -11,8 +11,10 @@ import app.vibra.modules.http.HttpAddonClient
 import app.vibra.modules.http.HttpAddonManifest
 import app.vibra.modules.mochy.MochyDexLoader
 import app.vibra.modules.mochy.MochyGitHubResolver
+import app.vibra.modules.mochy.MochyPlayerSkinParser
 import app.vibra.modules.quickjs.SpineIndexParser
 import app.vibra.modules.security.ModuleUrlGuard
+import app.vibra.ui.player.PlayerStyleSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -65,6 +67,25 @@ object FormatDetector {
             val gitHubSource: ModuleOrigin.GitHubRelease? = null,
         ) : DetectionResult
 
+        data class ReadyPlayerSkin(
+            val id: String,
+            val name: String,
+            val version: String,
+            val author: String?,
+            val description: String,
+            val manifestJson: String,
+            val skins: List<PlayerStyleSpec>,
+            val ignoredFeatures: Set<String> = emptySet(),
+            val rejectedSurfaceCount: Int = 0,
+            val iconUrl: String? = null,
+            val bannerUrl: String? = null,
+            val sourceUrl: String? = null,
+            val zipFileName: String? = null,
+            val zipUri: Uri? = null,
+            val zipRoot: String = "",
+            val gitHubSource: ModuleOrigin.GitHubRelease? = null,
+        ) : DetectionResult
+
         data class BlockedUiOnly(val name: String) : DetectionResult
         data class BlockedAudioFxOnly(val name: String) : DetectionResult
         data class Unsupported(val reason: String) : DetectionResult
@@ -81,13 +102,16 @@ object FormatDetector {
         MochyGitHubResolver.parseRepo(trimmed)?.let { repo ->
             return@withContext when (val outcome = MochyGitHubResolver.downloadLatestModule(context, baseHttpClient, repo)) {
                 is MochyGitHubResolver.DownloadOutcome.ZipFile -> {
-                    val zipResult = inspectZip(context, Uri.fromFile(outcome.file))
-                    if (zipResult is DetectionResult.ReadyMochyCode) {
-                        zipResult.copy(
-                            gitHubSource = ModuleOrigin.GitHubRelease(repo.owner, repo.repo, outcome.tag),
-                        )
-                    } else {
-                        zipResult
+                    when (val zipResult = inspectZip(context, Uri.fromFile(outcome.file))) {
+                        is DetectionResult.ReadyMochyCode ->
+                            zipResult.copy(
+                                gitHubSource = ModuleOrigin.GitHubRelease(repo.owner, repo.repo, outcome.tag),
+                            )
+                        is DetectionResult.ReadyPlayerSkin ->
+                            zipResult.copy(
+                                gitHubSource = ModuleOrigin.GitHubRelease(repo.owner, repo.repo, outcome.tag),
+                            )
+                        else -> zipResult
                     }
                 }
                 MochyGitHubResolver.DownloadOutcome.NoRelease ->
@@ -108,7 +132,14 @@ object FormatDetector {
 
         // If user pasted a direct JSON URL (e.g. QuickJS index.json or manifest.json), inspect it first.
         val directJson = if (trimmed.substringBefore('?').endsWith(".json", ignoreCase = true)) {
-            runCatching { ModuleUrlGuard.fetchCappedText(sandbox, "detect", trimmed) }.getOrNull()
+            runCatching {
+                ModuleUrlGuard.fetchCappedText(
+                    sandbox,
+                    "detect",
+                    trimmed,
+                    maxBytes = MochyPlayerSkinParser.MAX_MANIFEST_BYTES,
+                )
+            }.getOrNull()
         } else {
             null
         }
@@ -130,7 +161,12 @@ object FormatDetector {
 
         val manifestUrl = HttpAddonClient.manifestUrl(normalizedBase)
         val manifestBody = directJson ?: runCatching {
-            ModuleUrlGuard.fetchCappedText(sandbox, "detect", manifestUrl)
+            ModuleUrlGuard.fetchCappedText(
+                sandbox,
+                "detect",
+                manifestUrl,
+                maxBytes = MochyPlayerSkinParser.MAX_MANIFEST_BYTES,
+            )
         }.getOrNull()
 
         if (manifestBody != null) {
@@ -189,27 +225,95 @@ object FormatDetector {
         val parsed = HttpAddonManifest.parse(manifestJson)
             ?: return@withContext DetectionResult.Unsupported("Invalid manifest.json inside archive")
         val (manifest, rawObj) = parsed
+        val declared =
+            if (manifest.resourceNames.isEmpty() && rawObj.keys.any { it in CapabilityPolicy.UI_MANIFEST_KEYS || it == "audio" }) {
+                emptySet()
+            } else {
+                manifest.declaredCapabilities
+            }
+        val rawByteSize = manifestJson.toByteArray(Charsets.UTF_8).size
+        val zipFileName = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "skin.mochyymodule.zip"
+        val zipBaseName = zipFileName.substringBeforeLast('.')
+        val rawIdSource = manifest.resolvedId.ifBlank { manifest.name }.ifBlank { zipBaseName }
+        val manifestId = MochyPlayerSkinParser.sanitizeId(rawIdSource).ifEmpty { "mochy-skin" }
+        val manifestName = MochyPlayerSkinParser.sanitizeText(manifest.name.ifBlank { manifestId }, 40).ifEmpty { manifestId }
+        val safeAuthor = manifest.author?.let { MochyPlayerSkinParser.sanitizeText(it, 40) }?.takeIf { it.isNotEmpty() }
+        val safeDescription = MochyPlayerSkinParser.sanitizeText(manifest.description, 240)
 
-        val codePath = manifest.code?.takeIf { it.isNotBlank() }
-        if (codePath != null) {
-            val inspected = MochyDexLoader.extractAndInspectApk(context, uri, root + codePath)
-                ?: return@withContext DetectionResult.Unsupported("Missing or invalid module.apk inside archive")
-            val declared =
-                if (manifest.resourceNames.isEmpty() && rawObj.keys.any { it in CapabilityPolicy.UI_MANIFEST_KEYS || it == "audio" }) {
-                    emptySet()
-                } else {
-                    manifest.declaredCapabilities
+        val codePath = manifest.resolvedCode
+        // Mochy Code modules often omit `resources` in manifest.json and declare AudioSource/Lyrics/Metadata
+        // inside `module.apk`'s `adds` metadata. Evaluate pure-declarative policy BEFORE touching `module.apk`
+        // whenever there is no `code` entry OR `resources` explicitly lists no backend capabilities.
+        val canShortCircuitWithoutDex =
+            codePath == null || (manifest.resourceNames.isNotEmpty() && declared.none { it in CapabilityPolicy.BACKEND_CAPABILITIES })
+        if (canShortCircuitWithoutDex) {
+            val preDecision =
+                CapabilityPolicy.inspectManifest(
+                    root = rawObj,
+                    declaredCapabilities = declared,
+                    hasSurfaceBridge = false,
+                    moduleId = manifestId,
+                    moduleName = manifestName,
+                    author = safeAuthor,
+                    rawByteSize = rawByteSize,
+                )
+            when (preDecision) {
+                is CapabilityPolicy.PolicyDecision.BlockedUiOnly ->
+                    return@withContext DetectionResult.BlockedUiOnly(manifestName)
+                is CapabilityPolicy.PolicyDecision.BlockedAudioFxOnly ->
+                    return@withContext DetectionResult.BlockedAudioFxOnly(manifestName)
+                is CapabilityPolicy.PolicyDecision.Allowed -> {
+                    val hasBackend = preDecision.activeCapabilities.any { it in CapabilityPolicy.BACKEND_CAPABILITIES }
+                    val uiExt = preDecision.strippedUi
+                    if (!hasBackend && ModuleCapability.PLAYER_SKIN in preDecision.activeCapabilities && uiExt != null && uiExt.hasDeclarativePlayerSkin) {
+                        return@withContext DetectionResult.ReadyPlayerSkin(
+                            id = manifestId,
+                            name = manifestName,
+                            version = MochyPlayerSkinParser.sanitizeText(manifest.version.ifBlank { "1.0" }, 24).ifEmpty { "1.0" },
+                            author = safeAuthor,
+                            description = safeDescription,
+                            manifestJson = manifestJson,
+                            skins = uiExt.playerSkins,
+                            ignoredFeatures = uiExt.ignoredFeatures,
+                            rejectedSurfaceCount = uiExt.rejectedSurfaceCount,
+                            iconUrl = manifest.icon?.takeIf(ModuleUrlGuard::isSafeRemoteUrl),
+                            bannerUrl = manifest.banner?.takeIf(ModuleUrlGuard::isSafeRemoteUrl),
+                            zipFileName = zipFileName,
+                            zipUri = uri,
+                            zipRoot = root,
+                        )
+                    }
                 }
-            val decision = CapabilityPolicy.inspectManifest(rawObj, declared)
+            }
+        }
+
+        if (codePath != null) {
+            val inspected = MochyDexLoader.extractAndInspectApk(context, uri, root + codePath, manifest.primaryEntryClass)
+                ?: return@withContext DetectionResult.Unsupported("Missing or invalid module.apk inside archive")
+            val finalId = MochyPlayerSkinParser.sanitizeId(manifest.resolvedId.ifBlank { inspected.packageName }).ifEmpty { "mochy-code" }
+            val finalName = MochyPlayerSkinParser.sanitizeText(manifest.name.ifBlank { finalId }, 40).ifEmpty { finalId }
+            // When `resources` is omitted on a code module, backend capabilities live in the APK and are
+            // strictly re-verified against `CapabilityPolicy.BACKEND_CAPABILITIES` in `VibraModuleRegistry.installMochyCode`.
+            val codeDeclared = if (manifest.resourceNames.isEmpty()) manifest.declaredCapabilities else declared
+            val decision =
+                CapabilityPolicy.inspectManifest(
+                    root = rawObj,
+                    declaredCapabilities = codeDeclared,
+                    hasSurfaceBridge = false,
+                    moduleId = finalId,
+                    moduleName = finalName,
+                    author = safeAuthor,
+                    rawByteSize = rawByteSize,
+                )
             return@withContext when (decision) {
                 is CapabilityPolicy.PolicyDecision.BlockedUiOnly ->
-                    DetectionResult.BlockedUiOnly(manifest.name.ifBlank { manifest.id })
+                    DetectionResult.BlockedUiOnly(finalName)
                 is CapabilityPolicy.PolicyDecision.BlockedAudioFxOnly ->
-                    DetectionResult.BlockedAudioFxOnly(manifest.name.ifBlank { manifest.id })
+                    DetectionResult.BlockedAudioFxOnly(finalName)
                 is CapabilityPolicy.PolicyDecision.Allowed -> {
                     DetectionResult.ReadyMochyCode(
-                        id = manifest.id.ifBlank { inspected.packageName },
-                        name = manifest.name.ifBlank { manifest.id },
+                        id = finalId,
+                        name = finalName,
                         version = manifest.version.ifBlank { "1.0" },
                         author = manifest.author,
                         description = manifest.description,
@@ -229,19 +333,7 @@ object FormatDetector {
             return@withContext classifyHttpManifest(HttpAddonClient.normalizeBase(serviceUrl), manifestJson, manifest, rawObj)
         }
 
-        val declared = if (manifest.resourceNames.isEmpty() && rawObj.keys.any { it in CapabilityPolicy.UI_MANIFEST_KEYS || it == "audio" }) {
-            emptySet()
-        } else {
-            manifest.declaredCapabilities
-        }
-        val decision = CapabilityPolicy.inspectManifest(rawObj, declared)
-        return@withContext when (decision) {
-            is CapabilityPolicy.PolicyDecision.BlockedUiOnly ->
-                DetectionResult.BlockedUiOnly(manifest.name.ifBlank { manifest.id })
-            is CapabilityPolicy.PolicyDecision.BlockedAudioFxOnly ->
-                DetectionResult.BlockedAudioFxOnly(manifest.name.ifBlank { manifest.id })
-            else -> DetectionResult.Unsupported("Archive has no executable code or service URL")
-        }
+        return@withContext DetectionResult.Unsupported("Archive has no executable code, service URL, or player skin")
     }
 
     internal fun classifyHttpManifest(
@@ -257,18 +349,53 @@ object FormatDetector {
                 ?: return DetectionResult.Unsupported("Invalid manifest JSON")
         }
 
+        val id = HttpAddonManifest.stableId(baseUrl, manifest)
+        val name = manifest.name.ifBlank {
+            runCatching { java.net.URI(baseUrl).host }.getOrNull().orEmpty().ifBlank { id }
+        }
         val declared = if (manifest.resourceNames.isEmpty() && rawObj.keys.any { it in CapabilityPolicy.UI_MANIFEST_KEYS || it == "audio" }) {
             emptySet()
         } else {
             manifest.declaredCapabilities
         }
-        val decision = CapabilityPolicy.inspectManifest(rawObj, declared)
+        val decision =
+            CapabilityPolicy.inspectManifest(
+                root = rawObj,
+                declaredCapabilities = declared,
+                hasSurfaceBridge = false,
+                moduleId = id,
+                moduleName = name,
+                author = manifest.author,
+                rawByteSize = manifestJson.toByteArray(Charsets.UTF_8).size,
+            )
         return when (decision) {
             is CapabilityPolicy.PolicyDecision.BlockedUiOnly ->
-                DetectionResult.BlockedUiOnly(manifest.name.ifBlank { manifest.id })
+                DetectionResult.BlockedUiOnly(name)
             is CapabilityPolicy.PolicyDecision.BlockedAudioFxOnly ->
-                DetectionResult.BlockedAudioFxOnly(manifest.name.ifBlank { manifest.id })
+                DetectionResult.BlockedAudioFxOnly(name)
             is CapabilityPolicy.PolicyDecision.Allowed -> {
+                val hasBackend = decision.activeCapabilities.any { it in CapabilityPolicy.BACKEND_CAPABILITIES }
+                val uiExt = decision.strippedUi
+                if (!hasBackend && ModuleCapability.PLAYER_SKIN in decision.activeCapabilities && uiExt != null && uiExt.hasDeclarativePlayerSkin) {
+                    val safeSkinId = MochyPlayerSkinParser.sanitizeId(id).ifEmpty { "mochy-skin" }
+                    val safeName = MochyPlayerSkinParser.sanitizeText(name, 40).ifEmpty { safeSkinId }
+                    val safeAuthor = manifest.author?.let { MochyPlayerSkinParser.sanitizeText(it, 40) }?.takeIf { it.isNotEmpty() }
+                    val safeDescription = MochyPlayerSkinParser.sanitizeText(manifest.description, 240)
+                    return DetectionResult.ReadyPlayerSkin(
+                        id = safeSkinId,
+                        name = safeName,
+                        version = MochyPlayerSkinParser.sanitizeText(manifest.version.ifBlank { "1.0" }, 24).ifEmpty { "1.0" },
+                        author = safeAuthor,
+                        description = safeDescription,
+                        manifestJson = manifestJson,
+                        skins = uiExt.playerSkins,
+                        ignoredFeatures = uiExt.ignoredFeatures,
+                        rejectedSurfaceCount = uiExt.rejectedSurfaceCount,
+                        iconUrl = manifest.icon?.takeIf(ModuleUrlGuard::isSafeRemoteUrl),
+                        bannerUrl = manifest.banner?.takeIf(ModuleUrlGuard::isSafeRemoteUrl),
+                        sourceUrl = baseUrl,
+                    )
+                }
                 val ecosystem = if (
                     ModuleCapability.LYRICS in decision.activeCapabilities ||
                     ModuleCapability.METADATA in decision.activeCapabilities ||
@@ -277,10 +404,6 @@ object FormatDetector {
                     ModuleEcosystem.MOCHY_WEB
                 } else {
                     ModuleEcosystem.BITCHORD_ADDON
-                }
-                val id = HttpAddonManifest.stableId(baseUrl, manifest)
-                val name = manifest.name.ifBlank {
-                    runCatching { java.net.URI(baseUrl).host }.getOrNull().orEmpty().ifBlank { id }
                 }
                 DetectionResult.ReadyHttp(
                     id = id,

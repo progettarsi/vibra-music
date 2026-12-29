@@ -304,6 +304,23 @@
         </activity>
 
         <receiver
+            android:name="app.vibra.widget.VibraWidget4x4Provider"
+            android:exported="false"
+            android:label="@string/vibra_widget_4x4_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/vibra_widget_4x4_info" />
+        </receiver>
+
+        <service
+            android:name="app.vibra.widget.QueueWidgetService"
+            android:permission="android.permission.BIND_REMOTEVIEWS"
+            android:exported="false" />
+
+        <receiver
             android:name="app.vibra.widget.VibraWidget4x2Provider"
             android:exported="true"
             android:label="@string/vibra_widget_4x2_label">
@@ -328,6 +345,21 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/vibra_widget_2x2_info" />
+        </receiver>
+
+        <receiver
+            android:name="app.vibra.widget.VibraQuickPicksWidgetProvider"
+            android:exported="true"
+            android:label="@string/vibra_widget_quick_picks_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/vibra_widget_quick_picks_info" />
+            <meta-data
+                android:name="com.sec.android.appwidget.widgetinfo"
+                android:resource="@xml/vibra_widget_quick_picks_supported_cell_sizes" />
         </receiver>
 
         <receiver

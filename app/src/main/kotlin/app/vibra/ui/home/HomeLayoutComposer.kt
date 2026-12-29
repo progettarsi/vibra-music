@@ -56,6 +56,8 @@ data class HomeCompositionInput(
     val labels: HomeComposerLabels = HomeComposerLabels(),
     val currentYear: Int = Calendar.getInstance().get(Calendar.YEAR),
     val forYouExposure: ForYouExposureSnapshot = ForYouExposureSnapshot.EMPTY,
+    val ignoredItemCounts: Map<String, Int> = emptyMap(),
+    val ignoreCooldownThreshold: Int = 3,
     val nowMs: Long = System.currentTimeMillis(),
     val sessionSeed: Long = 0L,
 )
@@ -306,6 +308,7 @@ object HomeLayoutComposer {
 
     fun isStrictPersonalMixShelfTitle(title: String?): Boolean {
         if (title.isNullOrBlank()) return false
+        if (app.vibra.home.HomeFeedBlender.isGenericSeasonalOrHolidayPlaylist(title)) return false
         val lower = title.lowercase(Locale.ROOT)
         if ("hits" in lower || "chart" in lower || "trending" in lower || "top " in lower) return false
         return "your mix" in lower ||
@@ -328,6 +331,7 @@ object HomeLayoutComposer {
     fun isStrictPersonalMix(item: YTItem): Boolean {
         if (item !is PlaylistItem) return false
         if (isLikedSongsPlaylistId(item.id) || isLikedSongsArtworkUrl(item.thumbnail)) return false
+        if (app.vibra.home.HomeFeedBlender.isGenericSeasonalOrHolidayPlaylist(item.title)) return false
         val lower = item.title.lowercase(Locale.ROOT)
         if ("hits of " in lower || "chart" in lower || "top 50" in lower || "top 100" in lower) return false
         if (STRICT_PERSONAL_MIX_TITLES.any { it in lower }) return true
@@ -338,6 +342,7 @@ object HomeLayoutComposer {
 
     fun isStrictPersonalMix(item: SpotifyHomeFeedItem): Boolean {
         if (item !is SpotifyHomeFeedItem.Playlist) return false
+        if (app.vibra.home.HomeFeedBlender.isGenericSeasonalOrHolidayPlaylist(item.name)) return false
         val lower = item.name.lowercase(Locale.ROOT)
         if (!item.madeForUsername.isNullOrBlank()) return true
         return STRICT_PERSONAL_MIX_TITLES.any { it in lower }
@@ -347,6 +352,7 @@ object HomeLayoutComposer {
         if (item !is PlaylistItem) return false
         if (isLikedSongsPlaylistId(item.id) || isLikedSongsArtworkUrl(item.thumbnail)) return false
         if (isStrictPersonalMix(item)) return false
+        if (app.vibra.home.HomeFeedBlender.isGenericSeasonalOrHolidayPlaylist(item.title)) return true
         val lower = item.title.lowercase(Locale.ROOT)
         val authorName = item.author?.name.orEmpty()
         val isOfficialYtAuthor =
@@ -361,6 +367,7 @@ object HomeLayoutComposer {
     fun isEditorialPlaylist(item: SpotifyHomeFeedItem): Boolean {
         if (item !is SpotifyHomeFeedItem.Playlist) return false
         if (isStrictPersonalMix(item)) return false
+        if (app.vibra.home.HomeFeedBlender.isGenericSeasonalOrHolidayPlaylist(item.name)) return true
         val lower = item.name.lowercase(Locale.ROOT)
         val isSpotifyOwner = item.ownerName.equals("Spotify", ignoreCase = true)
         return isSpotifyOwner || EDITORIAL_PLAYLIST_KEYWORDS.any { it in lower }
@@ -545,18 +552,7 @@ object HomeLayoutComposer {
         val units = mutableListOf<HomeMacroUnit>()
         var usedThreeByTwoMix = false
 
-        // 1. Wide Card Tipo A + Paired GroupedTracklist (only photographic/non-hits featured cards)
-        buildCommunityFeaturedUnit(
-            input = input,
-            seenCanonicalKeys = seenCanonicalKeys,
-            seenShelfKeys = seenShelfKeys,
-            labels = labels,
-            batchPrefix = batchPrefix,
-            slot0AdjacentKeys = slot0AdjacentKeys,
-            knownSongDurations = knownSongDurations,
-        )?.let { units += it }
-
-        // 2. "Your favourites" Wide Bleed Tipo B + GroupedTracklist (STRICTLY local Room bundle with >= 3 tracks)
+        // 1. "Your favourites" Wide Bleed Tipo B + GroupedTracklist (STRICTLY local Room bundle with >= 3 tracks)
         var consumedFavorites = false
         if (allowFavorites) {
             buildFavoritesUnit(
@@ -571,7 +567,7 @@ object HomeLayoutComposer {
             }
         }
 
-        // 3. Upcoming releases from followed artists
+        // 2. Upcoming releases from followed artists
         var consumedUpcoming = false
         if (allowUpcoming && input.upcomingReleases.isNotEmpty()) {
             val block =
@@ -589,8 +585,8 @@ object HomeLayoutComposer {
             consumedUpcoming = true
         }
 
-        // 4. Blended YouTube + Spotify shelves (strict category homogeneity + top-3 taste selection)
-        var wideCoverCount = if (units.any { it.primaryFamily == HomeBlockFamily.WIDE_COVER }) 1 else 0
+        // 3. Blended YouTube + Spotify shelves (strict category homogeneity + top-3 taste selection)
+        var wideCoverCount = 0
         var mixCoupledCount = 0
         var bentoCount = 0
         var rhythmicIndex = 0
@@ -1025,7 +1021,18 @@ object HomeLayoutComposer {
             }
         }
 
-        // 7. Loose song leftovers -> GroupedTracklist
+        // 7. Community featured playlist (discovery tail — never pinned ahead of personalized shelves)
+        buildCommunityFeaturedUnit(
+            input = input,
+            seenCanonicalKeys = seenCanonicalKeys,
+            seenShelfKeys = seenShelfKeys,
+            labels = labels,
+            batchPrefix = batchPrefix,
+            slot0AdjacentKeys = slot0AdjacentKeys,
+            knownSongDurations = knownSongDurations,
+        )?.let { units += it }
+
+        // 8. Loose song leftovers -> GroupedTracklist
         if (looseSongs.size >= TRACKLIST_SIZE) {
             val picked = takeUniqueTracks(looseSongs, TRACKLIST_SIZE, seenCanonicalKeys, minRequired = TRACKLIST_SIZE)
             if (picked.size == TRACKLIST_SIZE) {
@@ -1392,35 +1399,49 @@ object HomeLayoutComposer {
         knownSongDurations: Map<String, Int> = emptyMap(),
     ): HomeMacroUnit? {
         val section = input.communitySection ?: return null
-        // Avoid picking editorial baked-text "Hits" banners for Wide Card Tipo A (cropped text risk)
-        val eligibleFeatured =
-            section.featuredCards.filter { card ->
-                !card.thumbnail.isNullOrBlank() &&
-                    EDITORIAL_PLAYLIST_KEYWORDS.none { it in card.title.lowercase(Locale.ROOT) }
-            }
-        val featured =
-            eligibleFeatured.firstOrNull { card ->
-                val canon = canonicalPlaylistKey(card.title)
-                val browseId = card.endpoint?.browseId
-                val titleNorm = normalizeKeyToken(card.title)
-                (canon == null || canon !in slot0AdjacentKeys) &&
-                    (browseId == null || "id:$browseId" !in slot0AdjacentKeys) &&
-                    "id:${card.id}" !in slot0AdjacentKeys &&
-                    (titleNorm.isEmpty() || "media:$titleNorm|" !in slot0AdjacentKeys)
-            } ?: eligibleFeatured.firstOrNull() ?: return null
-        val shelfKey = "community_${featured.id}"
-        if (!seenShelfKeys.add(shelfKey)) return null
+        val communityShelfKey = "community_featured_section"
+        if (communityShelfKey in seenShelfKeys) return null
+        val ignoreThreshold = input.ignoreCooldownThreshold.coerceAtLeast(1)
 
-        val songsById =
-            section.items
-                .filterIsInstance<SongItem>()
-                .filterNot { it.isPodcast }
-                .associateBy { it.id }
-        val cardTracks =
-            featured.itemIds
-                .mapNotNull { songsById[it] }
-                .ifEmpty { section.items.filterIsInstance<SongItem>().filterNot { it.isPodcast } }
-                .map { it.toTrackRow(knownSongDurations) }
+        fun ignoredCountFor(card: HomePage.Section.FeaturedCard): Int {
+            if (input.ignoredItemCounts.isEmpty()) return 0
+            val browseKey =
+                card.endpoint?.browseId?.removePrefix("VL")?.takeIf { it.isNotBlank() }?.let { "browse:$it" }
+            val titleKey = canonicalPlaylistKey(card.title)
+            val browseIgnored = browseKey?.let { input.ignoredItemCounts[it] } ?: 0
+            val titleIgnored = titleKey?.let { input.ignoredItemCounts[it] } ?: 0
+            return maxOf(browseIgnored, titleIgnored)
+        }
+
+        // Exclude baked-text editorial "Hits" banners, generic seasonal/holiday compilations,
+        // and cards the listener has repeatedly scrolled past without opening.
+        val eligibleFeatured =
+            section.featuredCards
+                .filter { card ->
+                    !card.thumbnail.isNullOrBlank() &&
+                        EDITORIAL_PLAYLIST_KEYWORDS.none { it in card.title.lowercase(Locale.ROOT) } &&
+                        !app.vibra.home.HomeFeedBlender.isGenericSeasonalOrHolidayPlaylist(card.title) &&
+                        ignoredCountFor(card) < ignoreThreshold
+                }.sortedWith(
+                    compareBy<HomePage.Section.FeaturedCard>(
+                        { card -> ignoredCountFor(card) },
+                        { card ->
+                            val canon = canonicalPlaylistKey(card.title)
+                            val browseId = card.endpoint?.browseId
+                            val titleNorm = normalizeKeyToken(card.title)
+                            val collidesSlot0 =
+                                (canon != null && canon in slot0AdjacentKeys) ||
+                                    (browseId != null && "id:$browseId" in slot0AdjacentKeys) ||
+                                    "id:${card.id}" in slot0AdjacentKeys ||
+                                    (titleNorm.isNotEmpty() && "media:$titleNorm|" in slot0AdjacentKeys)
+                            if (collidesSlot0) 1 else 0
+                        },
+                        { card ->
+                            if (input.sessionSeed == 0L) 0 else ((card.id.hashCode().toLong() xor input.sessionSeed).hashCode())
+                        },
+                    ),
+                )
+        val featured = eligibleFeatured.firstOrNull() ?: return null
         val target =
             featured.endpoint?.browseId?.let { browseId ->
                 HomeItemTarget.Browse(browseId = browseId, playEndpoint = featured.playEndpoint)
@@ -1439,6 +1460,18 @@ object HomeLayoutComposer {
             )
         val canon = leadCard.canonicalKey
         if (canon != null && !seenCanonicalKeys.add(canon)) return null
+        seenShelfKeys.add(communityShelfKey)
+
+        val songsById =
+            section.items
+                .filterIsInstance<SongItem>()
+                .filterNot { it.isPodcast }
+                .associateBy { it.id }
+        val cardTracks =
+            featured.itemIds
+                .mapNotNull { songsById[it] }
+                .ifEmpty { section.items.filterIsInstance<SongItem>().filterNot { it.isPodcast } }
+                .map { it.toTrackRow(knownSongDurations) }
 
         val header = section.title.takeIf { it.isNotBlank() }?.let { HomeSectionHeaderMeta(it, section.endpoint?.browseId) }
         val metaLine = buildWideCoverMetadata(leadCard, labels)

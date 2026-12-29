@@ -34,7 +34,19 @@ import app.vibra.backup.ExternalBackupSource
 import app.vibra.backup.ExternalLibraryMerger
 import app.vibra.backup.InvalidBackupReason
 import app.vibra.backup.RestoreTransaction
+import app.vibra.backup.VibraBackupManifest
+import app.vibra.library.migrateLegacyPinnedPlaylists
+import app.vibra.playback.QueuePersistenceDisk
+import app.vibra.playback.QueuePersistenceWriter
+import java.io.IOException
+import java.io.InputStream
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.ZipException
+import java.util.zip.ZipFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -65,6 +77,7 @@ import moe.rukamori.archivetune.backup.CreateBackupUseCase
 import moe.rukamori.archivetune.backup.ObserveScheduledBackupSettingsUseCase
 import moe.rukamori.archivetune.backup.ScheduledBackupFrequency
 import moe.rukamori.archivetune.backup.ScheduledBackupRepository
+import moe.rukamori.archivetune.backup.ScheduledBackupRunStatus
 import moe.rukamori.archivetune.backup.ScheduledBackupSettings
 import moe.rukamori.archivetune.backup.UpdateScheduledBackupUseCase
 import moe.rukamori.archivetune.db.InternalDatabase
@@ -74,18 +87,17 @@ import moe.rukamori.archivetune.db.entities.Song
 import moe.rukamori.archivetune.db.entities.SongEntity
 import moe.rukamori.archivetune.extensions.zipInputStream
 import moe.rukamori.archivetune.playback.MusicService
-import moe.rukamori.archivetune.playback.MusicService.Companion.PERSISTENT_QUEUE_FILE
 import moe.rukamori.archivetune.playlistexport.ExportPlaylistAsCsvUseCase
 import moe.rukamori.archivetune.playlistexport.ExportablePlaylist
 import moe.rukamori.archivetune.playlistexport.ObserveExportablePlaylistsUseCase
 import moe.rukamori.archivetune.utils.dataStore
 import moe.rukamori.archivetune.utils.reportException
 import org.xmlpull.v1.XmlPullParser
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.InputStreamReader
 import java.io.PushbackReader
 import java.io.Reader
-import java.io.StringReader
 import java.time.LocalDate
 import java.time.format.FormatStyle
 import java.util.Locale
@@ -113,6 +125,7 @@ data class BackupValidationResult(
     val errorMessage: String?,
     val externalSource: ExternalBackupSource? = null,
     val externalPreview: ExternalBackupPreview? = null,
+    val nativeManifest: VibraBackupManifest? = null,
 ) {
     val isExternalImport: Boolean
         get() = externalSource != null
@@ -141,6 +154,11 @@ data class ScheduledBackupUiData(
     val customDateLabel: String?,
     val directoryName: String?,
     val overwriteExisting: Boolean,
+    val includeAccount: Boolean = false,
+    val maxBackupsToKeep: Int = ScheduledBackupSettings.DEFAULT_MAX_BACKUPS_TO_KEEP,
+    val lastRunStatus: ScheduledBackupRunStatus? = null,
+    val lastRunTimeLabel: String? = null,
+    val lastErrorMessage: String? = null,
     val showCustomDatePicker: Boolean,
 )
 
@@ -282,6 +300,9 @@ class BackupRestoreViewModel
         private val _backupEvent = MutableSharedFlow<String>(extraBufferCapacity = 1)
         val backupEvent: SharedFlow<String> = _backupEvent.asSharedFlow()
 
+        private val _restoreTerminalEvent = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        val restoreTerminalEvent: SharedFlow<Unit> = _restoreTerminalEvent.asSharedFlow()
+
         private val _scheduledBackupState = MutableStateFlow<ScheduledBackupScreenState>(ScheduledBackupScreenState.Loading)
         val scheduledBackupState: StateFlow<ScheduledBackupScreenState> = _scheduledBackupState.asStateFlow()
 
@@ -294,6 +315,13 @@ class BackupRestoreViewModel
         private val _exportPlaylistEvent = MutableSharedFlow<ExportPlaylistEvent>(extraBufferCapacity = 1)
         val exportPlaylistEvent: SharedFlow<ExportPlaylistEvent> = _exportPlaylistEvent.asSharedFlow()
 
+        private data class StagedValidatedBackup(
+            val uri: Uri,
+            val file: File,
+            val dir: File,
+        )
+
+        private val stagedValidatedBackup = AtomicReference<StagedValidatedBackup?>(null)
         private var scheduledBackupSettings: ScheduledBackupSettings? = null
         private var showCustomDatePicker = false
         private var scheduledBackupUpdateJob: Job? = null
@@ -533,6 +561,14 @@ class BackupRestoreViewModel
             updateScheduledBackup { updateScheduledBackup.setOverwrite(overwriteExisting) }
         }
 
+        fun onScheduledBackupIncludeAccountChanged(includeAccount: Boolean) {
+            updateScheduledBackup { updateScheduledBackup.setIncludeAccount(includeAccount) }
+        }
+
+        fun onScheduledBackupRetentionSelected(maxBackupsToKeep: Int) {
+            updateScheduledBackup { updateScheduledBackup.setMaxBackupsToKeep(maxBackupsToKeep) }
+        }
+
         private fun updateScheduledBackup(
             @StringRes successMessageRes: Int? = null,
             update: suspend () -> ScheduledBackupSettings,
@@ -572,6 +608,19 @@ class BackupRestoreViewModel
                                 .withLocale(Locale.getDefault()),
                         )
                 }
+            val formattedLastRunTime =
+                resolved.lastRunEpochMs?.let { epochMs ->
+                    runCatching {
+                        Instant
+                            .ofEpochMilli(epochMs)
+                            .atZone(ZoneId.systemDefault())
+                            .format(
+                                DateTimeFormatter
+                                    .ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
+                                    .withLocale(Locale.getDefault()),
+                            )
+                    }.getOrNull()
+                }
             _scheduledBackupState.value =
                 ScheduledBackupScreenState.Success(
                     ScheduledBackupUiData(
@@ -581,29 +630,74 @@ class BackupRestoreViewModel
                         customDateLabel = formattedCustomDate,
                         directoryName = resolved.directoryName,
                         overwriteExisting = resolved.overwriteExisting,
+                        includeAccount = resolved.includeAccount,
+                        maxBackupsToKeep = resolved.maxBackupsToKeep,
+                        lastRunStatus = resolved.lastRunStatus,
+                        lastRunTimeLabel = formattedLastRunTime,
+                        lastErrorMessage = resolved.lastErrorMessage,
                         showCustomDatePicker = showCustomDatePicker,
                     ),
                 )
+        }
+
+        fun clearStagedBackup() {
+            val previous = stagedValidatedBackup.getAndSet(null) ?: return
+            cleanupScope.launch {
+                runCatching { previous.dir.deleteRecursively() }
+            }
+        }
+
+        override fun onCleared() {
+            super.onCleared()
+            clearStagedBackup()
+        }
+
+        private fun takeStagedBackup(uri: Uri): StagedValidatedBackup? {
+            while (true) {
+                val current = stagedValidatedBackup.get() ?: return null
+                if (current.uri != uri) return null
+                if (stagedValidatedBackup.compareAndSet(current, null)) {
+                    return if (current.file.isFile) {
+                        current
+                    } else {
+                        runCatching { current.dir.deleteRecursively() }
+                        null
+                    }
+                }
+            }
+        }
+
+        private fun cleanupOrphanValidatedDirs(cacheDir: File) {
+            val cutoff = System.currentTimeMillis() - ORPHAN_STAGED_MAX_AGE_MS
+            cacheDir
+                .listFiles { file -> file.isDirectory && file.name.startsWith(VALIDATED_DIR_PREFIX) }
+                ?.forEach { dir ->
+                    if (dir.lastModified() in 1L until cutoff) {
+                        runCatching { dir.deleteRecursively() }
+                    }
+                }
         }
 
         fun restore(
             context: Context,
             uri: Uri,
             categories: Set<BackupCategory>,
+            onFailed: (() -> Unit)? = null,
         ) {
             if (restoreJob?.isActive == true || manualBackupJob?.isActive == true) return
             restoreJob = viewModelScope.launch(Dispatchers.IO) {
                 backupOperationCoordinator.withLock {
                     val title = context.getString(R.string.restore_in_progress)
                     val transaction = RestoreTransaction.forApp(context, InternalDatabase.DB_NAME)
+                    val claimedStaged = takeStagedBackup(uri)
                     // Vibra: once the database is closed this process cannot use it again.
                     var databaseClosed = false
                     try {
                         val includeSettings = BackupCategory.SETTINGS in categories
                         val includeAccount = BackupCategory.ACCOUNT in categories
+                        val includePreferences = includeSettings || includeAccount
                         val includeLibrary = BackupCategory.LIBRARY in categories
                         val includeDownloads = BackupCategory.DOWNLOADS in categories
-                        val settingsExcludedKeys = if (includeAccount) emptySet() else ACCOUNT_PREF_KEYS
                         emitProgress(
                             title = title,
                             step = context.getString(R.string.restore_step_verifying),
@@ -611,77 +705,72 @@ class BackupRestoreViewModel
                             indeterminate = true,
                         )
 
-                        val entryNames = ArrayList<String>()
-                        var hasDb = false
-                        val openBackup = {
-                            context.applicationContext.contentResolver.openInputStream(uri)
-                                ?: throw IllegalStateException(context.getString(R.string.restore_file_not_found))
-                        }
-                        openBackup().use { stream ->
-                            stream.zipInputStream().use { zip ->
-                                var entry = zip.nextEntry
-                                while (entry != null) {
-                                    entryNames.add(entry.name)
-                                    if (entry.name == InternalDatabase.DB_NAME) hasDb = true
-                                    entry = zip.nextEntry
-                                }
-                            }
-                        }
-                        if (includeLibrary && !hasDb) throw IllegalStateException("Backup missing database")
-
-                        val restoreEntries =
-                            entryNames.filter { name ->
-                                (includeSettings && (name == SETTINGS_XML_FILENAME || name == SETTINGS_FILENAME)) ||
-                                    (
-                                        includeLibrary && (
-                                            name == InternalDatabase.DB_NAME ||
-                                                name == "${InternalDatabase.DB_NAME}-wal" ||
-                                                name == "${InternalDatabase.DB_NAME}-journal"
-                                        )
-                                    )
-                            }
-
-                        val totalUnits = 1 + (if (includeLibrary) 1 else 0) + restoreEntries.size
-                        val unitSpan = 100f / totalUnits.coerceAtLeast(1)
-                        var completedUnits = 0
-
-                        fun emit(
-                            step: String,
-                            indeterminate: Boolean,
-                        ) {
-                            val p = (completedUnits * unitSpan).roundToInt().coerceIn(0, 100)
-                            emitProgress(title = title, step = step, percent = p, indeterminate = indeterminate)
-                        }
-
                         // Vibra: everything is copied aside and checked first. Until the swap below,
                         // any failure leaves the library and the settings exactly as they were.
-                        transaction.begin()
-                        openBackup().use { stream ->
-                            stream.zipInputStream().use { zip ->
-                                var entry = zip.nextEntry
-                                while (entry != null) {
-                                    val name = entry.name
-                                    if (name in restoreEntries) {
-                                        currentCoroutineContext().ensureActive()
-                                        emit(context.getString(R.string.restore_step_restoring_file, name), indeterminate = true)
-                                        transaction.stage(name, zip)
-                                        completedUnits++
-                                    }
-                                    entry = zip.nextEntry
+                        val stagedNames: Set<String> =
+                            if (claimedStaged != null) {
+                                stageFromLocalFileWithFallback(
+                                    file = claimedStaged.file,
+                                    transaction = transaction,
+                                    includePreferences = includePreferences,
+                                    includeLibrary = includeLibrary,
+                                    onEntry = { name, percent ->
+                                        emitProgress(
+                                            title = title,
+                                            step = context.getString(R.string.restore_step_restoring_file, name),
+                                            percent = percent,
+                                            indeterminate = percent == 0,
+                                        )
+                                    },
+                                )
+                            } else {
+                                transaction.begin()
+                                val stream =
+                                    context.applicationContext.contentResolver.openInputStream(uri)
+                                        ?: throw IllegalStateException(context.getString(R.string.restore_file_not_found))
+                                stream.use { input ->
+                                    stageRestoreEntriesSinglePass(
+                                        input = input,
+                                        transaction = transaction,
+                                        includePreferences = includePreferences,
+                                        includeLibrary = includeLibrary,
+                                        onEntry = { name ->
+                                            emitProgress(
+                                                title = title,
+                                                step = context.getString(R.string.restore_step_restoring_file, name),
+                                                percent = 40,
+                                                indeterminate = true,
+                                            )
+                                        },
+                                    )
                                 }
                             }
+
+                        // Release the validated archive copy right after staging: it is no longer needed
+                        // and exitProcess(0) below bypasses finally blocks.
+                        runCatching { claimedStaged?.dir?.deleteRecursively() }
+
+                        if (includeLibrary && InternalDatabase.DB_NAME !in stagedNames) {
+                            throw IllegalStateException("Backup missing database")
                         }
 
-                        emit(context.getString(R.string.restore_step_verifying), indeterminate = true)
+                        emitProgress(
+                            title = title,
+                            step = context.getString(R.string.restore_step_verifying),
+                            percent = 75,
+                            indeterminate = true,
+                        )
                         var restoredSettings: Preferences? = null
-                        if (SETTINGS_XML_FILENAME in restoreEntries) {
+                        val stagedXml = File(transaction.staging, SETTINGS_XML_FILENAME)
+                        val stagedLegacy = File(transaction.staging, SETTINGS_FILENAME)
+                        if (includePreferences && stagedXml.isFile) {
                             restoredSettings =
-                                File(transaction.staging, SETTINGS_XML_FILENAME).inputStream().use {
-                                    readSettingsFromXml(it, settingsExcludedKeys)
+                                stagedXml.inputStream().use {
+                                    readSettingsFromXml(it, includeSettings = includeSettings, includeAccount = includeAccount)
                                 }
-                        } else if (SETTINGS_FILENAME in restoreEntries) {
+                        } else if (includePreferences && stagedLegacy.isFile) {
                             restoredSettings =
-                                readLegacySettings(File(transaction.staging, SETTINGS_FILENAME), settingsExcludedKeys)
+                                readLegacySettings(stagedLegacy, includeSettings = includeSettings, includeAccount = includeAccount)
                         }
                         if (includeLibrary) {
                             check(transaction.stagedDatabaseHasSqliteHeader()) { "Backup database is not valid" }
@@ -690,9 +779,13 @@ class BackupRestoreViewModel
 
                         currentCoroutineContext().ensureActive()
                         withContext(NonCancellable) {
-                            completedUnits++
                             if (includeLibrary) {
-                                emit(context.getString(R.string.restore_step_stopping_playback), indeterminate = true)
+                                emitProgress(
+                                    title = title,
+                                    step = context.getString(R.string.restore_step_stopping_playback),
+                                    percent = 85,
+                                    indeterminate = true,
+                                )
                                 context.stopService(Intent(context, MusicService::class.java))
                                 database.awaitIdle()
                                 database.checkpoint()
@@ -704,13 +797,22 @@ class BackupRestoreViewModel
                                 withContext(Dispatchers.Main) {}
                                 database.close()
                                 transaction.commit()
-                                completedUnits++
                             }
 
                             if (restoredSettings != null || includeDownloads) {
-                                emit(context.getString(R.string.restore_step_restoring_settings), indeterminate = true)
+                                emitProgress(
+                                    title = title,
+                                    step = context.getString(R.string.restore_step_restoring_settings),
+                                    percent = 95,
+                                    indeterminate = true,
+                                )
+                                // Vibra: migrate legacy pinned playlists from restored backups even if this device already ran the one-time migration.
+                                val normalizedSettings =
+                                    restoredSettings?.let { settings ->
+                                        if (includeSettings) migrateLegacyPinnedPlaylists(settings) else settings
+                                    }
                                 context.dataStore.edit { prefs ->
-                                    restoredSettings?.let { prefs += it }
+                                    normalizedSettings?.let { prefs += it }
                                     if (includeDownloads) {
                                         prefs[RedownloadOnRestoreKey] = true
                                     }
@@ -729,9 +831,10 @@ class BackupRestoreViewModel
                                 Toast.makeText(context, R.string.restore_success, Toast.LENGTH_SHORT).show()
                             }
 
-                            try {
-                                context.filesDir.resolve(PERSISTENT_QUEUE_FILE).delete()
-                            } catch (_: Exception) {
+                            // Vibra: clear both v2 queue checkpoints/content and legacy files via the singleton writer
+                            // so a late MusicService.onDestroy() checkpoint cannot resurrect the pre-restore queue.
+                            runCatching {
+                                clearPersistedQueueForRestore(context.filesDir)
                             }
 
                             if (!databaseClosed) {
@@ -755,6 +858,10 @@ class BackupRestoreViewModel
                             }
                             withContext(Dispatchers.Main) {
                                 Toast.makeText(context, context.getString(R.string.restore_failed), Toast.LENGTH_LONG).show()
+                                if (!databaseClosed) {
+                                    _restoreTerminalEvent.tryEmit(Unit)
+                                    onFailed?.invoke()
+                                }
                             }
                             if (databaseClosed) {
                                 val appContext = context.applicationContext
@@ -770,7 +877,43 @@ class BackupRestoreViewModel
                             _backupRestoreProgress.value = null
                         }
                         runCatching { transaction.discardStaging() }
+                        runCatching { claimedStaged?.dir?.deleteRecursively() }
                     }
+                }
+            }
+        }
+
+        private suspend fun stageFromLocalFileWithFallback(
+            file: File,
+            transaction: RestoreTransaction,
+            includePreferences: Boolean,
+            includeLibrary: Boolean,
+            onEntry: (name: String, percent: Int) -> Unit,
+        ): Set<String> {
+            return try {
+                transaction.begin()
+                stageRestoreEntriesFromZipFile(
+                    file = file,
+                    transaction = transaction,
+                    includePreferences = includePreferences,
+                    includeLibrary = includeLibrary,
+                    onEntry = onEntry,
+                )
+            } catch (e: IOException) {
+                // Non-standard ZIP central directory: reset staging and fall back to single-pass stream.
+                if (e is ZipException || e.cause is ZipException) {
+                    transaction.begin()
+                    file.inputStream().buffered().use { input ->
+                        stageRestoreEntriesSinglePass(
+                            input = input,
+                            transaction = transaction,
+                            includePreferences = includePreferences,
+                            includeLibrary = includeLibrary,
+                            onEntry = { name -> onEntry(name, 0) },
+                        )
+                    }
+                } else {
+                    throw e
                 }
             }
         }
@@ -778,7 +921,8 @@ class BackupRestoreViewModel
         /** Vibra: the old raw format gets the same exclusions as settings.xml instead of replacing the file. */
         private suspend fun readLegacySettings(
             file: File,
-            excludedKeyNames: Set<String>,
+            includeSettings: Boolean,
+            includeAccount: Boolean,
         ): Preferences {
             val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
             try {
@@ -790,8 +934,11 @@ class BackupRestoreViewModel
                 val filtered = mutablePreferencesOf()
                 stored.asMap().forEach { (key, value) ->
                     if (
-                        !BackupArchiveRepository.isExcludedPreference(key.name, excludedKeyNames) &&
-                        key.name !in ScheduledBackupRepository.NON_PORTABLE_PREFERENCE_KEYS
+                        BackupArchiveRepository.shouldIncludePreference(
+                            name = key.name,
+                            includeSettings = includeSettings,
+                            includeAccount = includeAccount,
+                        )
                     ) {
                         @Suppress("UNCHECKED_CAST")
                         filtered[key as Preferences.Key<Any>] = value
@@ -803,15 +950,24 @@ class BackupRestoreViewModel
             }
         }
 
+        // Vibra: stream XML with a hard byte bound instead of loading the entire file into heap.
+        private fun openBoundedXmlStream(inputStream: InputStream): BufferedInputStream? {
+            val bounded = BufferedInputStream(BoundedInputStream(inputStream, RestoreTransaction.MAX_METADATA_ENTRY_BYTES))
+            bounded.mark(1)
+            if (bounded.read() == -1) return null
+            bounded.reset()
+            return bounded
+        }
+
         private fun readSettingsFromXml(
             inputStream: java.io.InputStream,
-            excludedKeyNames: Set<String> = emptySet(),
+            includeSettings: Boolean,
+            includeAccount: Boolean,
         ): Preferences? {
-            val content = inputStream.readBytes().toString(Charsets.UTF_8)
-            if (content.isBlank()) return null
+            val bounded = openBoundedXmlStream(inputStream) ?: return null
 
             val parser = android.util.Xml.newPullParser()
-            parser.setInput(StringReader(content))
+            parser.setInput(bounded, "UTF-8")
 
             var eventType = parser.eventType
             val booleans = LinkedHashMap<String, Boolean>()
@@ -826,7 +982,14 @@ class BackupRestoreViewModel
                     val name = parser.name
                     val keyName = parser.getAttributeValue(null, "name")
 
-                    if (keyName != null && !BackupArchiveRepository.isExcludedPreference(keyName, excludedKeyNames)) {
+                    if (
+                        keyName != null &&
+                        BackupArchiveRepository.shouldIncludePreference(
+                            name = keyName,
+                            includeSettings = includeSettings,
+                            includeAccount = includeAccount,
+                        )
+                    ) {
                         when (name) {
                             "boolean" -> {
                                 val value = parser.getAttributeValue(null, "value")?.toBoolean()
@@ -1058,6 +1221,7 @@ class BackupRestoreViewModel
                     backupOperationCoordinator.withLock {
                         val title = context.getString(R.string.vibra_external_import_in_progress)
                         val workDir = File(context.cacheDir, "vibra-external-import-${UUID.randomUUID()}")
+                        val claimedStaged = takeStagedBackup(uri)
                         try {
                             emitProgress(
                                 title = title,
@@ -1065,8 +1229,10 @@ class BackupRestoreViewModel
                                 percent = 15,
                                 indeterminate = true,
                             )
-                            val stagedFile = copyUriToTempFile(context, uri, workDir)
-                                ?: throw IllegalStateException(context.getString(R.string.restore_file_not_found))
+                            val stagedFile =
+                                claimedStaged?.file
+                                    ?: copyUriToTempFile(context, uri, workDir)
+                                    ?: throw IllegalStateException(context.getString(R.string.restore_file_not_found))
 
                             val snapshot = ExternalBackupReader.readExternalSnapshot(stagedFile, workDir)
 
@@ -1104,6 +1270,7 @@ class BackupRestoreViewModel
                                     )
                                 }
                             _backupEvent.tryEmit(msg)
+                            _restoreTerminalEvent.tryEmit(Unit)
                             withContext(Dispatchers.Main) {
                                 Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                 onFinished?.invoke(true)
@@ -1114,6 +1281,7 @@ class BackupRestoreViewModel
                             reportException(e)
                             val msg = context.getString(R.string.vibra_external_import_failed)
                             _backupEvent.tryEmit(msg)
+                            _restoreTerminalEvent.tryEmit(Unit)
                             withContext(Dispatchers.Main) {
                                 Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                 onFinished?.invoke(false)
@@ -1121,12 +1289,13 @@ class BackupRestoreViewModel
                         } finally {
                             _backupRestoreProgress.value = null
                             workDir.deleteRecursively()
+                            runCatching { claimedStaged?.dir?.deleteRecursively() }
                         }
                     }
                 }
         }
 
-        private fun copyUriToTempFile(
+        private suspend fun copyUriToTempFile(
             context: Context,
             uri: Uri,
             workDir: File,
@@ -1139,6 +1308,7 @@ class BackupRestoreViewModel
             stream.use { input ->
                 target.outputStream().buffered().use { out ->
                     while (true) {
+                        currentCoroutineContext().ensureActive()
                         val read = input.read(buffer)
                         if (read <= 0) break
                         total += read
@@ -1157,28 +1327,41 @@ class BackupRestoreViewModel
             uri: Uri,
         ): BackupValidationResult =
             withContext(Dispatchers.IO) {
-                val workDir = File(context.cacheDir, "vibra-backup-inspect-${UUID.randomUUID()}")
+                clearStagedBackup()
+                cleanupOrphanValidatedDirs(context.cacheDir)
+                val validatedDir = File(context.cacheDir, "$VALIDATED_DIR_PREFIX${UUID.randomUUID()}")
+                val inspectDir = File(context.cacheDir, "vibra-backup-inspect-${UUID.randomUUID()}")
+                var keepValidatedDir = false
                 try {
                     val stagedFile =
-                        copyUriToTempFile(context, uri, workDir)
+                        copyUriToTempFile(context, uri, validatedDir)
                             ?: return@withContext BackupValidationResult(
                                 isValid = false,
                                 availableCategories = emptySet(),
                                 errorMessage = context.getString(R.string.restore_file_not_found),
                             )
 
-                    when (val detected = ExternalBackupReader.inspect(stagedFile, workDir)) {
+                    when (val detected = ExternalBackupReader.inspect(stagedFile, inspectDir)) {
                         is DetectedBackup.NativeVibra -> {
+                            currentCoroutineContext().ensureActive()
+                            stagedValidatedBackup.getAndSet(StagedValidatedBackup(uri, stagedFile, validatedDir))
+                                ?.let { old -> runCatching { old.dir.deleteRecursively() } }
+                            keepValidatedDir = true
                             BackupValidationResult(
                                 isValid = true,
                                 availableCategories =
                                     detected.availableCategories
                                         .mapTo(linkedSetOf()) { BackupCategory.valueOf(it.name) },
                                 errorMessage = null,
+                                nativeManifest = detected.manifest,
                             )
                         }
 
                         is DetectedBackup.External -> {
+                            currentCoroutineContext().ensureActive()
+                            stagedValidatedBackup.getAndSet(StagedValidatedBackup(uri, stagedFile, validatedDir))
+                                ?.let { old -> runCatching { old.dir.deleteRecursively() } }
+                            keepValidatedDir = true
                             BackupValidationResult(
                                 isValid = true,
                                 availableCategories = setOf(BackupCategory.LIBRARY),
@@ -1204,6 +1387,8 @@ class BackupRestoreViewModel
                             )
                         }
                     }
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
                 } catch (e: Exception) {
                     reportException(e)
                     BackupValidationResult(
@@ -1212,15 +1397,176 @@ class BackupRestoreViewModel
                         errorMessage = e.message ?: context.getString(R.string.restore_corrupted),
                     )
                 } finally {
-                    workDir.deleteRecursively()
+                    inspectDir.deleteRecursively()
+                    if (!keepValidatedDir) {
+                        validatedDir.deleteRecursively()
+                    }
                 }
             }
+
+        private class BoundedInputStream(
+            private val delegate: InputStream,
+            private val maxBytes: Long,
+        ) : InputStream() {
+            private var totalRead = 0L
+
+            override fun read(): Int {
+                val value = delegate.read()
+                if (value != -1) {
+                    totalRead++
+                    if (totalRead > maxBytes) {
+                        throw IOException("Backup entry exceeds size limit")
+                    }
+                }
+                return value
+            }
+
+            override fun read(
+                b: ByteArray,
+                off: Int,
+                len: Int,
+            ): Int {
+                val count = delegate.read(b, off, len)
+                if (count > 0) {
+                    totalRead += count
+                    if (totalRead > maxBytes) {
+                        throw IOException("Backup entry exceeds size limit")
+                    }
+                }
+                return count
+            }
+        }
 
         companion object {
             const val SETTINGS_FILENAME = "settings.preferences_pb"
             const val SETTINGS_XML_FILENAME = BackupArchiveRepository.SETTINGS_XML_FILENAME
             private const val MAX_IMPORT_FILE_BYTES = 600L * 1024L * 1024L
+            private const val VALIDATED_DIR_PREFIX = "vibra-backup-validated-"
+            private const val ORPHAN_STAGED_MAX_AGE_MS = 60L * 60L * 1000L
+            private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
             val ACCOUNT_PREF_KEYS: Set<String> = BackupArchiveRepository.ACCOUNT_PREFERENCE_KEYS
+
+            // Vibra: normalize leading '/' while rejecting zip-slip, backslashes, or nested paths.
+            internal fun normalizeRestoreEntryName(rawName: String): String? {
+                if (rawName.contains('\\')) return null
+                val normalized = ExternalBackupReader.normalizeZipEntryName(rawName) ?: return null
+                if (normalized.contains('/')) return null
+                return normalized
+            }
+
+            internal fun maxBytesForRestoreEntry(normalizedName: String): Long =
+                when (normalizedName) {
+                    SETTINGS_XML_FILENAME,
+                    SETTINGS_FILENAME,
+                    VibraBackupManifest.FILENAME,
+                    -> RestoreTransaction.MAX_METADATA_ENTRY_BYTES
+                    else -> RestoreTransaction.DEFAULT_MAX_ENTRY_BYTES
+                }
+
+            internal fun isWantedRestoreEntry(
+                name: String,
+                includePreferences: Boolean,
+                includeLibrary: Boolean,
+            ): Boolean {
+                val normalized = normalizeRestoreEntryName(name) ?: return false
+                return (includePreferences && (normalized == SETTINGS_XML_FILENAME || normalized == SETTINGS_FILENAME)) ||
+                    (
+                        includeLibrary && (
+                            normalized == InternalDatabase.DB_NAME ||
+                                normalized == "${InternalDatabase.DB_NAME}-wal" ||
+                                normalized == "${InternalDatabase.DB_NAME}-journal"
+                        )
+                    )
+            }
+
+            internal suspend fun stageRestoreEntriesFromZipFile(
+                file: File,
+                transaction: RestoreTransaction,
+                includePreferences: Boolean,
+                includeLibrary: Boolean,
+                onEntry: (name: String, percent: Int) -> Unit = { _, _ -> },
+            ): Set<String> {
+                val staged = LinkedHashSet<String>()
+                ZipFile(file).use { zipFile ->
+                    val matchingEntries =
+                        zipFile
+                            .entries()
+                            .asSequence()
+                            .mapNotNull { entry ->
+                                if (entry.isDirectory) return@mapNotNull null
+                                val normalizedName = normalizeRestoreEntryName(entry.name) ?: return@mapNotNull null
+                                if (
+                                    !isWantedRestoreEntry(
+                                        name = normalizedName,
+                                        includePreferences = includePreferences,
+                                        includeLibrary = includeLibrary,
+                                    )
+                                ) {
+                                    return@mapNotNull null
+                                }
+                                entry to normalizedName
+                            }.toList()
+                    val total = matchingEntries.size.coerceAtLeast(1)
+                    matchingEntries.forEachIndexed { index, (entry, normalizedName) ->
+                        currentCoroutineContext().ensureActive()
+                        val percent = (((index + 1).toFloat() / total.toFloat()) * 70f).roundToInt().coerceIn(5, 70)
+                        onEntry(normalizedName, percent)
+                        zipFile.getInputStream(entry).use { entryStream ->
+                            transaction.stage(
+                                name = normalizedName,
+                                input = entryStream,
+                                maxBytes = maxBytesForRestoreEntry(normalizedName),
+                            )
+                        }
+                        staged.add(normalizedName)
+                    }
+                }
+                return staged
+            }
+
+            internal suspend fun stageRestoreEntriesSinglePass(
+                input: InputStream,
+                transaction: RestoreTransaction,
+                includePreferences: Boolean,
+                includeLibrary: Boolean,
+                onEntry: (name: String) -> Unit = {},
+            ): Set<String> {
+                val staged = LinkedHashSet<String>()
+                input.zipInputStream().use { zip ->
+                    var entry = zip.nextEntry
+                    while (entry != null) {
+                        val normalizedName = if (entry.isDirectory) null else normalizeRestoreEntryName(entry.name)
+                        if (
+                            normalizedName != null &&
+                            isWantedRestoreEntry(
+                                name = normalizedName,
+                                includePreferences = includePreferences,
+                                includeLibrary = includeLibrary,
+                            )
+                        ) {
+                            currentCoroutineContext().ensureActive()
+                            onEntry(normalizedName)
+                            transaction.stage(
+                                name = normalizedName,
+                                input = zip,
+                                maxBytes = maxBytesForRestoreEntry(normalizedName),
+                            )
+                            staged.add(normalizedName)
+                        }
+                        entry = zip.nextEntry
+                    }
+                }
+                return staged
+            }
+
+            // Vibra: serialize queue wipe with QueuePersistenceWriter and seal against late onDestroy() writes.
+            internal suspend fun clearPersistedQueueForRestore(filesDir: File) {
+                val writer = QueuePersistenceWriter.get(filesDir)
+                writer.clearAndSeal()
+                if (!writer.flush()) {
+                    QueuePersistenceDisk(filesDir).clear()
+                }
+            }
         }
     }

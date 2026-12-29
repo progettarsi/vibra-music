@@ -39,3 +39,12 @@ fun reorderedPinned(
     val shown = visibleOrder.filter { it in pinned }
     return shown + pinned.filter { it !in shown }
 }
+
+/** Remaps duplicate playlist IDs to their surviving ID according to [idMap], preserving order and uniqueness. */
+fun remapPinnedPlaylistIds(
+    pinned: List<String>,
+    idMap: Map<String, String>,
+): List<String> {
+    if (pinned.isEmpty() || idMap.isEmpty()) return pinned
+    return pinned.map { id -> idMap[id] ?: id }.distinct()
+}

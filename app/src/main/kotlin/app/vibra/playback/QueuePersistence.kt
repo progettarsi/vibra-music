@@ -4,6 +4,7 @@ package app.vibra.playback
 import java.io.*
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -124,6 +125,7 @@ class QueuePersistenceDisk(private val directory: File) {
         durableContent.clear()
         directory.mkdirs()
         atomicWrite(checkpoint, QueueCheckpointV2(file = null, currentUid = null, player = null))
+        previous.delete()
         listOf("persistent_queue.data", "persistent_player_state.data", "persistent_automix.data")
             .forEach { File(directory, it).delete() }
         directory
@@ -161,6 +163,7 @@ class QueuePersistenceDisk(private val directory: File) {
 /** Survives a service instance, not the application process; never retains a Player or Context. */
 class QueuePersistenceWriter private constructor(directory: File) {
     private val disk = QueuePersistenceDisk(directory)
+    private val sealed = AtomicBoolean(false)
     private val epoch = AtomicLong()
     private val submitted = AtomicLong()
     private var clearedEpoch = 0L
@@ -184,7 +187,7 @@ class QueuePersistenceWriter private constructor(directory: File) {
         scope.launch {
             for (first in requests) {
                 var latest = first
-                if (latest.content != null) {
+                if (latest.content != null && !sealed.get()) {
                     delay(250)
                     while (true) latest = requests.tryReceive().getOrNull() ?: break
                 }
@@ -194,9 +197,9 @@ class QueuePersistenceWriter private constructor(directory: File) {
                             disk.clear()
                             clearedEpoch = latest.epoch
                         }
-                        if (latest.content != null)
+                        if (latest.content != null && !sealed.get())
                             disk.write(latest.content, latest.uid, latest.state!!) {
-                                latest.epoch == epoch.get()
+                                latest.epoch == epoch.get() && !sealed.get()
                             }
                     }
                     lastFailure = null
@@ -209,10 +212,18 @@ class QueuePersistenceWriter private constructor(directory: File) {
     }
 
     fun submit(content: QueueContentV2, uid: Long?, state: PersistPlayerState) {
+        if (sealed.get()) return
         requests.trySend(Request(submitted.incrementAndGet(), epoch.get(), content, uid, state))
     }
 
     fun clear() {
+        val next = epoch.incrementAndGet()
+        requests.trySend(Request(submitted.incrementAndGet(), next, null, null, null))
+    }
+
+    /** Clears persisted queue files and rejects further writes until process restart (e.g. backup restore). */
+    fun clearAndSeal() {
+        sealed.set(true)
         val next = epoch.incrementAndGet()
         requests.trySend(Request(submitted.incrementAndGet(), next, null, null, null))
     }

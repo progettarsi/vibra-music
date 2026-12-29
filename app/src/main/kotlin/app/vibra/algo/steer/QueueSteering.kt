@@ -99,6 +99,7 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
                 val features = engine.features.loadFor(songs + extras.map { it.first } + listOfNotNull(seed))
                 val session = sessionFor(engine.session, seed, seed?.id?.let(features::get))
                 val appetite = engine.profile.repeatAppetite(bucket)
+                val mode = engine.currentMode
                 val context =
                     ScoreContext(
                         bucket = bucket,
@@ -106,6 +107,7 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
                         repeatAppetite = appetite,
                         targetEnergy = engine.profile.preferredEnergy(bucket),
                         targetBpm = engine.profile.preferredBpm(bucket),
+                        mode = mode,
                     )
                 val page = scoreAll(songs, features, engine.profile, session, context)
                 val own =
@@ -117,10 +119,11 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
                     curate(
                         page = page,
                         extras = own,
-                        discoveryShare = dynamicDiscoveryShare(explore, session, appetite, random),
+                        discoveryShare = dynamicDiscoveryShare(explore, session, appetite, random, mode = mode),
                         confidence = engine.profile.confidence(),
                         session = session,
                         freshShare = freshShare(appetite),
+                        mode = mode,
                     )
                 engine.pool.markServed(result.filter { it.candidate.extra }.map { it.id }, now)
                 engine.profile.noteServed(result.map { it.id }, now)
@@ -185,6 +188,7 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
                         repeatAppetite = engine.profile.repeatAppetite(bucket),
                         targetEnergy = engine.profile.preferredEnergy(bucket),
                         targetBpm = engine.profile.preferredBpm(bucket),
+                        mode = engine.currentMode,
                     )
                 val djBonuses =
                     if (anchorId != null) {
@@ -239,6 +243,8 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
             val features = engine.features.loadFor(all.map { it.first })
             val session = engine.session
             val appetite = engine.profile.repeatAppetite(bucket)
+            val mode = engine.currentMode
+            val preset = mode.profile()
             val context =
                 ScoreContext(
                     bucket = bucket,
@@ -246,13 +252,14 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
                     repeatAppetite = appetite,
                     targetEnergy = engine.profile.preferredEnergy(bucket),
                     targetBpm = engine.profile.preferredBpm(bucket),
+                    mode = mode,
                 )
             val scored =
                 all.map { (song, prior) ->
                     score(
                         Candidate(
                             song,
-                            prior + random.nextDouble() * AlgoTuning.FOR_YOU_JITTER,
+                            prior + random.nextDouble() * preset.forYouJitter,
                             features[song.id] ?: SongFeatures.NONE,
                             extra = true,
                         ),
@@ -266,11 +273,12 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
                 mix(
                     candidates = scored,
                     size = size,
-                    discoveryShare = dynamicDiscoveryShare(explore, session, appetite, random),
+                    discoveryShare = dynamicDiscoveryShare(explore, session, appetite, random, mode = mode),
                     confidence = engine.profile.confidence(),
                     session = session,
                     previousArtists = session.recentArtists.takeLast(2),
                     freshShare = freshShare(appetite),
+                    mode = mode,
                 )
             if (markServed) {
                 engine.pool.markServed(picked.map { it.id }, now)

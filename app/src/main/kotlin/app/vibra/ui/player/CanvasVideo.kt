@@ -6,17 +6,19 @@
 package app.vibra.ui.player
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.view.TextureView
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.Animatable
-import app.vibra.ui.motion.VibraMotion
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -26,56 +28,61 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TileMode
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.unit.IntSize
-import app.vibra.ui.components.rememberRealBlurEnabled
-import app.vibra.ui.detail.cachedClampedBlurEffect
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.getSystemService
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import app.vibra.canvas.CanvasArtwork
+import app.vibra.canvas.CanvasCacheStatus
 import app.vibra.canvas.CanvasClipCache
+import app.vibra.canvas.CanvasDiagnosticsStore
 import app.vibra.canvas.CanvasEnabledKey
+import app.vibra.canvas.CanvasFormatPriority
+import app.vibra.canvas.CanvasFormatPriorityKey
 import app.vibra.canvas.CanvasRepository
 import app.vibra.canvas.toCanvasQuery
+import app.vibra.domain.settings.rememberVibraSetting
+import app.vibra.ui.components.rememberRealBlurEnabled
+import app.vibra.ui.detail.cachedClampedBlurEffect
+import app.vibra.ui.motion.VibraMotion
+import app.vibra.ui.motion.rememberReducedMotion
+import com.google.common.collect.ImmutableList
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
-import androidx.compose.runtime.Immutable
-import com.google.common.collect.ImmutableList
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import app.vibra.domain.settings.rememberVibraSetting
-import app.vibra.ui.motion.rememberReducedMotion
+import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.models.MediaMetadata
+import moe.rukamori.archivetune.utils.isLowDataModeActive
 
 /*
  * ─────────────────────────────────────────────────────────────────────────────────────
@@ -83,16 +90,133 @@ import moe.rukamori.archivetune.models.MediaMetadata
  * ─────────────────────────────────────────────────────────────────────────────────────
  *
  *  Three independent layers (see app.vibra.canvas): discovery finds a clip for the track,
- *  this file plays it, and the cover (FlyingCover) only hosts the surface. The still cover
- *  is always underneath and is the permanent fallback.
+ *  this file plays it via a single reused ExoPlayer pool (CanvasVideoPool) that releases on
+ *  ON_STOP / background / park, and the cover (FlyingCover) only hosts the surface. The still
+ *  cover is always underneath and is the permanent fallback.
  *
  *  Unlike ArtworkVideo (a music video that follows the audio) a Canvas is a decorative loop:
- *  silent, no audio focus, no sync with the playback position. Its player is built only while
- *  the player sheet is open, pauses while the queue/lyrics/another app cover it, and is
- *  released a little after the sheet closes. The cover dissolves into it only after the
- *  decoder has really rendered a frame; any failure leaves the cover exactly as it was.
+ *  silent, no audio focus, no sync with the playback position. HLS/video renditions obey
+ *  mobile/low-data bitrate & resolution caps without touching ArtworkVideo's adaptive ladder.
  * ─────────────────────────────────────────────────────────────────────────────────────
  */
+
+/** Network-aware bitrate and resolution cap applied to Canvas / album motion HLS tracks. */
+internal enum class CanvasBandwidthPolicy(
+    val maxWidth: Int,
+    val maxHeight: Int,
+    val maxBitrateBps: Int,
+    val isCapped: Boolean,
+) {
+    UNRESTRICTED(maxWidth = 1440, maxHeight = 1920, maxBitrateBps = 8_000_000, isCapped = false),
+    MOBILE_METERED(maxWidth = 720, maxHeight = 960, maxBitrateBps = 2_500_000, isCapped = true),
+    LOW_DATA(maxWidth = 540, maxHeight = 720, maxBitrateBps = 1_200_000, isCapped = true),
+}
+
+internal fun resolveCanvasBandwidthPolicy(context: Context): CanvasBandwidthPolicy {
+    if (context.isLowDataModeActive()) return CanvasBandwidthPolicy.LOW_DATA
+    val cm = context.getSystemService<ConnectivityManager>() ?: return CanvasBandwidthPolicy.UNRESTRICTED
+    val active = cm.activeNetwork ?: return CanvasBandwidthPolicy.UNRESTRICTED
+    val caps = cm.getNetworkCapabilities(active)
+    val meteredOrCell =
+        cm.isActiveNetworkMetered || caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+    return if (meteredOrCell) CanvasBandwidthPolicy.MOBILE_METERED else CanvasBandwidthPolicy.UNRESTRICTED
+}
+
+/**
+ * Single reused ExoPlayer pool for Now Playing Canvas playback.
+ * Reuses one dedicated hardware decoder across rapid track skips and guarantees full release on
+ * ON_STOP / app background / trimMemory / sheet park. Main-thread confined (ExoPlayer contract).
+ */
+@OptIn(UnstableApi::class)
+object CanvasVideoPool {
+    private var sharedPlayer: ExoPlayer? = null
+    private var currentOwner: Any? = null
+    private var currentListener: Player.Listener? = null
+    private var currentOnEvicted: (() -> Unit)? = null
+
+    internal fun acquire(
+        context: Context,
+        owner: Any,
+        listener: Player.Listener,
+        policy: CanvasBandwidthPolicy,
+        onEvicted: () -> Unit = {},
+    ): ExoPlayer {
+        val previousEvicted = if (currentOwner != null && currentOwner !== owner) currentOnEvicted else null
+        val existing = sharedPlayer
+        val player =
+            if (existing != null) {
+                currentListener?.let { existing.removeListener(it) }
+                existing.playWhenReady = false
+                existing.stop()
+                existing.clearMediaItems()
+                existing.clearVideoSurface()
+                existing
+            } else {
+                ExoPlayer
+                    .Builder(context.applicationContext)
+                    .setMediaSourceFactory(DefaultMediaSourceFactory(CanvasClipCache.dataSourceFactory(context)))
+                    .setLoadControl(
+                        DefaultLoadControl
+                            .Builder()
+                            .setBufferDurationsMs(MinBufferMillis, MaxBufferMillis, StartBufferMillis, StartBufferMillis)
+                            .build(),
+                    ).build()
+                    .apply {
+                        volume = 0f
+                        videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
+                        repeatMode = Player.REPEAT_MODE_ONE
+                        playWhenReady = false
+                    }.also { sharedPlayer = it }
+            }
+        player.trackSelectionParameters =
+            player.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                .setMaxVideoSize(policy.maxWidth, policy.maxHeight)
+                .setMaxVideoBitrate(policy.maxBitrateBps)
+                .build()
+        currentOwner = owner
+        currentListener = listener
+        currentOnEvicted = onEvicted
+        previousEvicted?.invoke()
+        player.addListener(listener)
+        return player
+    }
+
+    internal fun detach(owner: Any, releaseNow: Boolean) {
+        if (currentOwner !== owner) return
+        val player = sharedPlayer
+        currentListener?.let { player?.removeListener(it) }
+        currentListener = null
+        currentOwner = null
+        currentOnEvicted = null
+        if (player != null) {
+            player.playWhenReady = false
+            player.stop()
+            player.clearMediaItems()
+            player.clearVideoSurface()
+            if (releaseNow) {
+                sharedPlayer = null
+                player.release()
+            }
+        }
+    }
+
+    /** Releases the pooled Canvas decoder immediately (called on process ON_STOP / trimMemory). */
+    fun releaseAll() {
+        val player = sharedPlayer ?: return
+        val evicted = currentOnEvicted
+        currentListener?.let { player.removeListener(it) }
+        currentListener = null
+        currentOwner = null
+        currentOnEvicted = null
+        sharedPlayer = null
+        player.playWhenReady = false
+        player.clearVideoSurface()
+        player.release()
+        evicted?.invoke()
+    }
+}
 
 /** A track's Canvas lookup: the clip (if any) and whether the lookup is over (or waited on long enough). */
 @Immutable
@@ -113,17 +237,37 @@ fun rememberCanvasLookup(
     enabled: Boolean,
     repository: CanvasRepository = CanvasRepository.shared,
 ): CanvasLookup {
+    val context = LocalContext.current.applicationContext
+    LaunchedEffect(context) {
+        CanvasRepository.ensureDiskCache(context.cacheDir)
+    }
     val query =
-        remember(metadata.id, metadata.title, metadata.artists, metadata.album?.title, metadata.isPodcast, metadata.isMusicVideo) {
+        remember(
+            metadata.id,
+            metadata.title,
+            metadata.artists,
+            metadata.album?.title,
+            metadata.duration,
+            metadata.spotifyTrackId,
+            metadata.isPodcast,
+            metadata.isMusicVideo,
+        ) {
             metadata.toCanvasQuery()
         }
-    // The Advanced-settings switch: off means no lookup and no request at all.
+    // The Appearance-settings switch: off means no lookup and no request at all.
     val allowed by rememberVibraSetting(CanvasEnabledKey, defaultValue = true)
+    val priorityRaw by rememberVibraSetting(CanvasFormatPriorityKey, defaultValue = CanvasFormatPriority.AUTO.storedValue)
+    val priority = remember(priorityRaw) { CanvasFormatPriority.fromStoredValue(priorityRaw) }
     val identified = allowed && query != null
-    var found by remember(metadata.id) { mutableStateOf(query?.let { repository.cached(it)?.artwork }) }
-    var settled by remember(metadata.id) { mutableStateOf(query?.let { repository.cached(it) } != null) }
-    LaunchedEffect(query, identified, enabled) {
-        if (!identified || query == null) {
+    var found by remember(metadata.id, priority) { mutableStateOf(query?.let { repository.cached(it, priority)?.artwork }) }
+    var settled by remember(metadata.id, priority) { mutableStateOf(query?.let { repository.cached(it, priority) } != null) }
+    LaunchedEffect(query, identified, enabled, priority) {
+        if (!allowed) {
+            found = null
+            CanvasDiagnosticsStore.recordLookup(metadata.id, null, CanvasCacheStatus.DISABLED, 0L)
+            return@LaunchedEffect
+        }
+        if (query == null) {
             found = null
             return@LaunchedEffect
         }
@@ -135,8 +279,8 @@ fun rememberCanvasLookup(
             settled = true
         }
         // Skipping through tracks must not fire a lookup per track.
-        if (repository.cached(query) == null) delay(LookupDebounceMillis)
-        found = repository.canvasFor(query)
+        if (repository.cached(query, priority) == null) delay(LookupDebounceMillis)
+        found = repository.canvasFor(query, priority)
         settled = true
         patience.cancel()
     }
@@ -229,14 +373,15 @@ internal class CanvasPresentation(urls: List<String>) {
 internal fun revealSnaps(animationsDisabled: Boolean, target: Float, surfaceVisibility: Float): Boolean =
     animationsDisabled || (target > 0f && surfaceVisibility <= 0.001f)
 
-/** One Canvas clip played into one surface (see the file header). */
+/** One Canvas clip played into one surface via the shared [CanvasVideoPool]. */
 @Stable
 internal class CanvasPlayback(
     private val context: Context,
-    canvas: CanvasArtwork,
+    private val canvas: CanvasArtwork,
     portrait: Boolean = false,
 ) {
     private val presentation = CanvasPresentation(canvas.playbackUrls(portrait))
+    private var activePolicy: CanvasBandwidthPolicy = CanvasBandwidthPolicy.UNRESTRICTED
 
     var player by mutableStateOf<ExoPlayer?>(null)
         private set
@@ -251,7 +396,23 @@ internal class CanvasPlayback(
     fun prepare(requested: Boolean) {
         if (!presentation.prepare(requested)) return
         stage = presentation.stage
-        player = build()
+        activePolicy = resolveCanvasBandwidthPolicy(context)
+        val listener = listenerFor()
+        val pooled =
+            CanvasVideoPool.acquire(
+                context = context,
+                owner = this,
+                listener = listener,
+                policy = activePolicy,
+                onEvicted = {
+                    player = null
+                    presentation.park()
+                    stage = presentation.stage
+                },
+            )
+        player = pooled
+        pooled.setMediaItem(MediaItem.fromUri(presentation.url))
+        pooled.prepare()
     }
 
     fun revealed() {
@@ -259,35 +420,64 @@ internal class CanvasPlayback(
         stage = presentation.stage
     }
 
-    /** The sheet has been closed for a while: free the decoder; the cover is all that shows. */
+    /** The sheet has been closed or backgrounded: release the decoder; the cover is all that shows. */
     fun park() {
-        release()
+        release(releaseUnderlying = true)
         presentation.park()
         stage = presentation.stage
     }
 
-    fun release() {
-        val video = player ?: return
+    fun release(releaseUnderlying: Boolean = false) {
+        if (player == null) return
         player = null
-        video.release()
+        CanvasVideoPool.detach(this, releaseNow = releaseUnderlying)
     }
 
-    private fun listenerFor(owner: ExoPlayer) =
+    private fun listenerFor() =
         object : Player.Listener {
             override fun onRenderedFirstFrame() {
-                if (player !== owner) return
+                if (player == null) return
                 if (presentation.firstFrame()) stage = presentation.stage
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
-                if (player !== owner) return
+                if (player == null) return
                 if (videoSize.width > 0 && videoSize.height > 0) {
                     aspectRatio = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                    CanvasDiagnosticsStore.recordPlaybackTelemetry(
+                        mediaId = canvas.mediaId,
+                        streamUrl = presentation.url,
+                        width = videoSize.width,
+                        height = videoSize.height,
+                        codec = null,
+                        meteredCapped = activePolicy.isCapped,
+                    )
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                if (player == null) return
+                val selectedVideoFormat =
+                    tracks.groups
+                        .asSequence()
+                        .filter { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+                        .flatMap { group ->
+                            (0 until group.length).asSequence().filter { group.isTrackSelected(it) }.map { group.getTrackFormat(it) }
+                        }.firstOrNull()
+                if (selectedVideoFormat != null) {
+                    val codec = selectedVideoFormat.codecs ?: selectedVideoFormat.sampleMimeType?.substringAfter('/')
+                    CanvasDiagnosticsStore.recordPlaybackTelemetry(
+                        mediaId = canvas.mediaId,
+                        streamUrl = presentation.url,
+                        width = selectedVideoFormat.width.coerceAtLeast(0),
+                        height = selectedVideoFormat.height.coerceAtLeast(0),
+                        codec = codec,
+                        meteredCapped = activePolicy.isCapped,
+                    )
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                if (player !== owner) return
                 val video = player ?: return
                 if (presentation.failed()) {
                     stage = presentation.stage
@@ -295,34 +485,10 @@ internal class CanvasPlayback(
                     video.prepare()
                 } else {
                     stage = presentation.stage
-                    release()
+                    release(releaseUnderlying = false)
                 }
             }
         }
-
-    @OptIn(UnstableApi::class)
-    private fun build(): ExoPlayer =
-        ExoPlayer
-            .Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(CanvasClipCache.dataSourceFactory(context)))
-            .setLoadControl(
-                DefaultLoadControl
-                    .Builder()
-                    .setBufferDurationsMs(MinBufferMillis, MaxBufferMillis, StartBufferMillis, StartBufferMillis)
-                    .build(),
-            ).build()
-            .apply {
-                // Decoration only: no sound, no audio track, no audio focus (the default).
-                volume = 0f
-                videoChangeFrameRateStrategy = C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
-                trackSelectionParameters =
-                    trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build()
-                repeatMode = Player.REPEAT_MODE_ONE
-                playWhenReady = false
-                addListener(listenerFor(this))
-                setMediaItem(MediaItem.fromUri(presentation.url))
-                prepare()
-            }
 }
 
 /**
@@ -358,7 +524,8 @@ internal fun CanvasSurface(
     val latestOnParked by rememberUpdatedState(onParked)
     DisposableEffect(playback) {
         onDispose {
-            playback.release()
+            // Detach without destroying the pooled player on track swap; ON_STOP/park releases it.
+            playback.release(releaseUnderlying = false)
             latestOnParked()
         }
     }
@@ -415,7 +582,7 @@ internal fun CanvasSurface(
     }
     val video = playback.player ?: return
     val realBlurEnabled = rememberRealBlurEnabled()
-    key(video) {
+    key(playback, video) {
         // The video, recorded once so both the lower-half portrait blur and the unified Queue/Lyrics
         // 1/4-res live overlay blur draw the very same TextureView frames (0 extra decoding).
         val frames = rememberGraphicsLayer()

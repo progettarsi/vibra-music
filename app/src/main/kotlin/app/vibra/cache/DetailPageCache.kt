@@ -61,6 +61,7 @@ data class CachedOnlinePlaylistDetail(
     val playlistId: String,
     val playlist: PlaylistItem,
     val songs: List<SongItem>,
+    val rawSongs: List<SongItem> = songs,
     val continuation: String? = null,
     val viewCounts: Map<String, Int> = emptyMap(),
     val hideVideoSnapshot: Boolean = false,

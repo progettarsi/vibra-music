@@ -75,10 +75,18 @@ internal object VibraWidgetRenderer {
         config: VibraWidgetConfig,
         artworkBitmap: Bitmap?,
         options: Bundle?,
+        queueWidgetId: Int? = null,
+        queue: WidgetQueue = WidgetQueue(),
     ): RemoteViews {
         val (widthDp, heightDp) = resolveWidgetBoundsDp(context, options)
-        val spec = VibraWidgetLayoutSpec.resolve4x2(widthDp, heightDp)
-        val layoutRes = if (spec.isCompact) R.layout.vibra_widget_4x2_compact else R.layout.vibra_widget_4x2
+        val spec = if (queueWidgetId != null) QueueWidget.spec(widthDp, heightDp)
+            else VibraWidgetLayoutSpec.resolve4x2(widthDp, heightDp)
+        val layoutRes = when {
+            queueWidgetId == null -> if (spec.isCompact) R.layout.vibra_widget_4x2_compact else R.layout.vibra_widget_4x2
+            spec.widthDp >= 510 -> R.layout.vibra_widget_4x4_wide
+            spec.isCompact -> R.layout.vibra_widget_4x4_compact
+            else -> R.layout.vibra_widget_4x4
+        }
 
         val views = RemoteViews(context.packageName, layoutRes)
 
@@ -121,11 +129,12 @@ internal object VibraWidgetRenderer {
             // on non-One UI launchers so our true iOS 60% squircle bitmap defines the card silhouette.
             views.setInt(android.R.id.background, "setBackgroundColor", Color.TRANSPARENT)
             val cardBitmap =
-                render4x2CardSurfaceBitmap(
+                renderCardSurfaceBitmap(
                     widthDp = spec.widthDp,
                     heightDp = spec.heightDp,
                     outerRadiusDp = spec.outerRadiusDp,
                     surface = surface,
+                    maxSidePx = CARD_SURFACE_MAX_PX,
                 )
             views.setImageViewBitmap(R.id.widget_bg_fill, cardBitmap)
             views.setViewVisibility(R.id.widget_bg_fill, View.VISIBLE)
@@ -163,6 +172,7 @@ internal object VibraWidgetRenderer {
             views.setOnClickPendingIntent(R.id.widget_btn_next, openAppIntent)
         }
 
+        if (queueWidgetId != null) QueueWidget.bind(context, views, queueWidgetId, queue)
         return views
     }
 
@@ -207,7 +217,7 @@ internal object VibraWidgetRenderer {
         return views
     }
 
-    private fun resolveWidgetBoundsDp(
+    internal fun resolveWidgetBoundsDp(
         context: Context,
         options: Bundle?,
     ): Pair<Int, Int> {
@@ -231,7 +241,7 @@ internal object VibraWidgetRenderer {
         return widthDp to heightDp
     }
 
-    private fun isHostedByOneUiHome(
+    internal fun isHostedByOneUiHome(
         context: Context,
         options: Bundle?,
     ): Boolean {
@@ -260,7 +270,7 @@ internal object VibraWidgetRenderer {
         spec: Widget4x2LayoutSpec,
     ) {
         if (hasTrack && artworkBitmap != null && !artworkBitmap.isRecycled) {
-            val clipped = render4x2CoverBitmap(artworkBitmap, spec.coverSizeDp, spec.coverRadiusDp)
+            val clipped = renderCoverBitmap(artworkBitmap, spec.coverSizeDp, spec.coverRadiusDp)
             views.setImageViewBitmap(R.id.widget_cover_art, clipped)
             views.setViewVisibility(R.id.widget_cover_art, View.VISIBLE)
             views.setViewVisibility(R.id.widget_cover_placeholder, View.GONE)
@@ -336,22 +346,47 @@ internal object VibraWidgetRenderer {
         views.setInt(R.id.widget_icon_play_pause, "setImageAlpha", 255)
     }
 
+    internal data class BitmapRenderMetrics(
+        val widthPx: Int,
+        val heightPx: Int,
+        val scale: Float,
+        val strokePx: Float,
+    )
+
+    internal fun computeCardSurfaceBitmapMetrics(
+        widthDp: Int,
+        heightDp: Int,
+        maxSidePx: Float = CARD_SURFACE_MAX_PX,
+    ): BitmapRenderMetrics {
+        val longSide = maxOf(widthDp, heightDp).coerceAtLeast(1).toFloat()
+        val scale = (maxSidePx / longSide).coerceIn(0.25f, 2.5f)
+        val bmpW = (widthDp * scale).roundToInt().coerceAtLeast(16)
+        val bmpH = (heightDp * scale).roundToInt().coerceAtLeast(16)
+        val strokePx = (1f * scale).coerceAtLeast(0.75f)
+        return BitmapRenderMetrics(
+            widthPx = bmpW,
+            heightPx = bmpH,
+            scale = scale,
+            strokePx = strokePx,
+        )
+    }
+
     /**
      * Renders an aspect-exact iOS 60% corner-smoothing squircle card surface (fill + 1dp hairline border)
      * for non-One UI launchers and solid surface modes.
      */
-    private fun render4x2CardSurfaceBitmap(
+    internal fun renderCardSurfaceBitmap(
         widthDp: Int,
         heightDp: Int,
         outerRadiusDp: Int,
         surface: ResolvedWidgetSurface,
+        maxSidePx: Float = CARD_SURFACE_MAX_PX,
     ): Bitmap {
-        val longSide = maxOf(widthDp, heightDp).coerceAtLeast(1).toFloat()
-        val scale = (CARD_SURFACE_MAX_PX / longSide).coerceIn(1.2f, 2.5f)
-        val bmpW = (widthDp * scale).roundToInt().coerceAtLeast(16)
-        val bmpH = (heightDp * scale).roundToInt().coerceAtLeast(16)
-        val radiusPx = outerRadiusDp * scale
-        val strokePx = (1f * scale).coerceAtLeast(1f)
+        val metrics = computeCardSurfaceBitmapMetrics(widthDp, heightDp, maxSidePx)
+        val bmpW = metrics.widthPx
+        val bmpH = metrics.heightPx
+        val radiusPx = outerRadiusDp * metrics.scale
+        val strokePx = metrics.strokePx
 
         val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -397,12 +432,12 @@ internal object VibraWidgetRenderer {
     }
 
     /** Clips album artwork into a 1:1 iOS 60% corner-smoothing squircle with centerCrop scaling. */
-    private fun render4x2CoverBitmap(
+    internal fun renderCoverBitmap(
         artworkBitmap: Bitmap,
         coverSizeDp: Int,
         coverRadiusDp: Int,
+        sizePx: Int = COVER_4X2_PX,
     ): Bitmap {
-        val sizePx = COVER_4X2_PX
         val radiusPx = sizePx * (coverRadiusDp.toFloat() / coverSizeDp.coerceAtLeast(1).toFloat())
         val output = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(output)

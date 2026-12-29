@@ -66,7 +66,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import app.vibra.modules.security.SecretGuard
-import moe.rukamori.archivetune.ui.theme.ArchiveTuneTheme
+import app.vibra.ui.theme.VibraTheme
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -97,7 +97,7 @@ class DebugActivity : ComponentActivity() {
         val deviceInfo = buildDeviceInfo(this)
 
         setContent {
-            ArchiveTuneTheme {
+            VibraTheme {
                 CrashReportScreen(
                     previewText = previewText,
                     timestampText = timestampText,

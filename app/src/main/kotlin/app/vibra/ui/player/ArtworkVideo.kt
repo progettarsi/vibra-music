@@ -214,7 +214,7 @@ internal class ArtworkVideoPlayback(
 
     /** Builds the player while [prepareWhen] holds (releasing after parking), keeping it synced while [active] holds. */
     suspend fun follow(
-        master: Player,
+        masterProvider: () -> Player?,
         active: () -> Boolean,
         prepareWhen: () -> Boolean = active,
         allowUpgrades: () -> Boolean = { true },
@@ -240,7 +240,7 @@ internal class ArtworkVideoPlayback(
                     }
                 }
             }
-        snapshotFlow(prepareWhen).collectLatest { wanted ->
+        snapshotFlow { prepareWhen() && masterProvider() != null }.collectLatest { wanted ->
             if (!wanted) {
                 cancelSwapAndStandby()
                 isSmoothlyVisible = false
@@ -257,8 +257,9 @@ internal class ArtworkVideoPlayback(
                 return@collectLatest
             }
             if (failed) return@collectLatest
+            val master = masterProvider() ?: return@collectLatest
             ensureActiveSlot(master)
-            snapshotFlow(active).collectLatest { activeNow ->
+            snapshotFlow { active() && masterProvider() === master }.collectLatest { activeNow ->
                 if (!activeNow || failed) {
                     cancelSwapAndStandby()
                     isSmoothlyVisible = false
@@ -841,7 +842,8 @@ internal class ArtworkVideoSyncController {
 @Composable
 internal fun ArtworkVideoSurface(
     stream: ArtworkVideoStream,
-    master: Player,
+    masterKey: Any?,
+    masterProvider: () -> Player?,
     active: () -> Boolean,
     visibility: () -> Float,
     current: CurrentArtworkVideo?,
@@ -868,6 +870,7 @@ internal fun ArtworkVideoSurface(
         }
     }
     // The layer stays the same while it turns from current to fading: read the latest rule.
+    val currentMaster by rememberUpdatedState(masterProvider)
     val currentActive by rememberUpdatedState(active)
     val currentPrepare by rememberUpdatedState(prepareWhen)
     val currentVisibility by rememberUpdatedState(visibility)
@@ -875,9 +878,9 @@ internal fun ArtworkVideoSurface(
     val animationsDisabled = rememberReducedMotion()
     val upgradesAllowed by rememberUpdatedState(renderMode != VibraRenderMode.LITE && !animationsDisabled)
 
-    LaunchedEffect(playback, master) {
+    LaunchedEffect(playback, masterKey) {
         playback.follow(
-            master = master,
+            masterProvider = { currentMaster() },
             active = { currentActive() },
             prepareWhen = { currentPrepare() },
             allowUpgrades = { upgradesAllowed },

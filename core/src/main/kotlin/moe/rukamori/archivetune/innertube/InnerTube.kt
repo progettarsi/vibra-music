@@ -140,6 +140,10 @@ class InnerTube {
         const val CALL_TIMEOUT_SECONDS = 20L
         const val AUTO_EVICT_ERROR_THRESHOLD = 2
         const val AUTO_EVICT_COOLDOWN_MS = 5_000L
+        // Vibra: bounded retry budget for HTTP 429 responses (separate from transport error eviction).
+        const val RATE_LIMIT_INITIAL_DELAY_MS = 1_000L
+        const val RATE_LIMIT_MAX_ATTEMPTS = 3
+        val SEARCH_AUTH_FALLBACK_STATUSES = setOf(400, 401, 403, 429)
     }
 
     var locale =
@@ -385,6 +389,24 @@ class InnerTube {
         initialDelay: Long = 500L,
         factor: Double = 2.0,
         block: suspend () -> T,
+    ): T =
+        executeWithRetry(
+            maxAttempts = maxAttempts,
+            initialDelay = initialDelay,
+            factor = factor,
+            block = block,
+        )
+
+    // Vibra: internal testable retry loop supporting both transient transport errors and HTTP 429 Retry-After backoff.
+    internal suspend fun <T> executeWithRetry(
+        maxAttempts: Int = 3,
+        initialDelay: Long = 500L,
+        factor: Double = 2.0,
+        rateLimitMaxAttempts: Int = RATE_LIMIT_MAX_ATTEMPTS,
+        rateLimitInitialDelay: Long = RATE_LIMIT_INITIAL_DELAY_MS,
+        clockMs: () -> Long = System::currentTimeMillis,
+        delayFn: suspend (Long) -> Unit = ::delay,
+        block: suspend () -> T,
     ): T {
         if (hasLibraryAuth()) {
             // Preserve zero automatic retries on non-idempotent library mutations; only evict stale sockets on I/O failure.
@@ -400,25 +422,43 @@ class InnerTube {
             }
         }
         var currentDelay = initialDelay
-        var attempt = 0
+        var currentRateLimitDelay = rateLimitInitialDelay
+        var transportAttempt = 0
+        var rateLimitAttempt = 0
         while (true) {
             try {
                 val result = block()
                 consecutiveTransportErrors.set(0)
                 return result
             } catch (e: Throwable) {
-                if (e is CancellationException || !e.isTransientNetworkFailure()) throw e
+                if (e is CancellationException) throw e
+                val classified = e.classifyInnerTubeError(clockMs = clockMs)
+                if (classified.category == InnerTubeErrorCategory.RATE_LIMITED_429) {
+                    rateLimitAttempt++
+                    if (rateLimitAttempt >= rateLimitMaxAttempts) throw e
+                    val waitMs =
+                        (classified.retryAfterMs ?: currentRateLimitDelay)
+                            .coerceIn(0L, MAX_RETRY_AFTER_DELAY_MS)
+                    healthLogger?.invoke(
+                        "INNERTUBE",
+                        "HTTP 429 rate-limited; retry $rateLimitAttempt/${rateLimitMaxAttempts - 1} in ${waitMs}ms (retryAfter=${classified.retryAfterMs?.let { "${it}ms" } ?: "none"})",
+                    )
+                    delayFn(waitMs)
+                    currentRateLimitDelay = (currentRateLimitDelay * factor).toLong().coerceAtMost(MAX_RETRY_AFTER_DELAY_MS)
+                    continue
+                }
+                if (!e.isTransientNetworkFailure()) throw e
                 val errorCount = consecutiveTransportErrors.incrementAndGet()
                 if (errorCount >= AUTO_EVICT_ERROR_THRESHOLD) {
-                    val now = System.currentTimeMillis()
+                    val now = clockMs()
                     val previousEvict = lastAutoEvictAtMs.get()
                     if (now - previousEvict >= AUTO_EVICT_COOLDOWN_MS && lastAutoEvictAtMs.compareAndSet(previousEvict, now)) {
                         evictConnections("consecutive_transport_errors_$errorCount")
                     }
                 }
-                attempt++
-                if (attempt >= maxAttempts) throw e
-                delay(currentDelay)
+                transportAttempt++
+                if (transportAttempt >= maxAttempts) throw e
+                delayFn(currentDelay)
                 currentDelay = (currentDelay * factor).toLong()
             }
         }
@@ -448,9 +488,9 @@ class InnerTube {
         continuation: String? = null,
     ) {
         // YouTube's /youtubei/v1/search records any authenticated query in the user's Google/YouTube
-        // Search History (app & web). Keep all InnerTube search requests strictly anonymous
-        // (no cookies, SAPISIDHASH, dataSyncId, or signed-in visitorData) so neither Vibra searches
-        // nor background playback/home/metadata lookups pollute YouTube recent searches.
+        // Search History (app & web). Keep primary InnerTube search requests strictly anonymous
+        // (no cookies, SAPISIDHASH, dataSyncId, or signed-in visitorData) so normal searches
+        // never pollute YouTube recent searches unless anonymous search is rejected (403/429).
         ytClient(
             client = client,
             setLogin = false,
@@ -472,23 +512,140 @@ class InnerTube {
         parameter("ctoken", continuation)
     }
 
-    @Suppress("UNUSED_PARAMETER")
+    // Vibra: authenticated fallback request builder used only when anonymous search is blocked/throttled.
+    internal fun HttpRequestBuilder.configureAuthenticatedSearchRequest(
+        client: YouTubeClient,
+        query: String? = null,
+        params: String? = null,
+        continuation: String? = null,
+        authState: PlaybackAuthState = currentAuthState(),
+        includeDataSyncId: Boolean = true,
+    ) {
+        val effectiveAuth = if (includeDataSyncId) authState else authState.copy(dataSyncId = null)
+        ytClient(
+            client = client,
+            setLogin = true,
+            authState = effectiveAuth,
+            includeVisitorData = true,
+        )
+        setBody(
+            SearchBody(
+                context =
+                    client.toContext(
+                        locale,
+                        effectiveAuth.visitorData,
+                        if (includeDataSyncId) effectiveAuth.dataSyncId else null,
+                    ),
+                query = query,
+                params = params,
+            ),
+        )
+        parameter("continuation", continuation)
+        parameter("ctoken", continuation)
+    }
+
+    // Vibra: keep search typeahead/suggestions strictly anonymous at all times.
+    internal fun HttpRequestBuilder.configureAnonymousSearchSuggestionsRequest(
+        client: YouTubeClient,
+        input: String,
+    ) {
+        ytClient(
+            client = client,
+            setLogin = false,
+            includeVisitorData = false,
+        )
+        setBody(
+            GetSearchSuggestionsBody(
+                context = client.toContext(locale, null, null),
+                input = input,
+            ),
+        )
+    }
+
+    // Vibra: runs strictly anonymous search first; falls back to authenticated context only on eligible HTTP rejections.
+    internal suspend fun <T> executeSearchWithAuthFallback(
+        useAccountContext: Boolean,
+        client: YouTubeClient,
+        authState: PlaybackAuthState = currentAuthState(),
+        runAnonymous: suspend () -> T,
+        runAuthenticated: suspend (PlaybackAuthState) -> T,
+    ): T {
+        return try {
+            runAnonymous()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (anonymousError: Throwable) {
+            val classified = anonymousError.classifyInnerTubeError()
+            val canFallback =
+                useAccountContext &&
+                    client.supportsCookieAuthentication &&
+                    authState.hasLoginCookie &&
+                    classified.httpStatus in SEARCH_AUTH_FALLBACK_STATUSES
+            if (!canFallback) {
+                throw anonymousError
+            }
+            healthLogger?.invoke(
+                "SEARCH",
+                "anonymous search rejected (${classified.category}, status=${classified.httpStatus}); trying authenticated fallback",
+            )
+            try {
+                runAuthenticated(authState)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (authError: Throwable) {
+                val authClassified = authError.classifyInnerTubeError()
+                val shouldRetryWithoutDataSyncId =
+                    (authClassified.httpStatus == 401 || authClassified.httpStatus == 403) &&
+                        !authState.dataSyncId.isNullOrBlank()
+                if (!shouldRetryWithoutDataSyncId) {
+                    throw authError
+                }
+                healthLogger?.invoke(
+                    "SEARCH",
+                    "authenticated search fallback rejected (status=${authClassified.httpStatus}); retrying locally without dataSyncId",
+                )
+                runAuthenticated(authState.copy(dataSyncId = null))
+            }
+        }
+    }
+
     suspend fun search(
         client: YouTubeClient,
         query: String? = null,
         params: String? = null,
         continuation: String? = null,
         useAccountContext: Boolean = false,
-    ) = withRetry {
-        httpClient.post("search") {
-            configureAnonymousSearchRequest(
-                client = client,
-                query = query,
-                params = params,
-                continuation = continuation,
-            )
-        }
-    }
+    ) = executeSearchWithAuthFallback(
+        useAccountContext = useAccountContext,
+        client = client,
+        authState = currentAuthState(),
+        runAnonymous = {
+            withRetry {
+                httpClient.post("search") {
+                    configureAnonymousSearchRequest(
+                        client = client,
+                        query = query,
+                        params = params,
+                        continuation = continuation,
+                    )
+                }
+            }
+        },
+        runAuthenticated = { auth ->
+            withRetry {
+                httpClient.post("search") {
+                    configureAuthenticatedSearchRequest(
+                        client = client,
+                        query = query,
+                        params = params,
+                        continuation = continuation,
+                        authState = auth,
+                        includeDataSyncId = !auth.dataSyncId.isNullOrBlank(),
+                    )
+                }
+            }
+        },
+    )
 
     suspend fun player(
         client: YouTubeClient,
@@ -693,13 +850,7 @@ class InnerTube {
         input: String,
     ) = withRetry {
         httpClient.post("music/get_search_suggestions") {
-            ytClient(client)
-            setBody(
-                GetSearchSuggestionsBody(
-                    context = client.toContext(locale, visitorData, null),
-                    input = input,
-                ),
-            )
+            configureAnonymousSearchSuggestionsRequest(client = client, input = input)
         }
     }
 

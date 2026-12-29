@@ -15,8 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -42,11 +41,12 @@ class QuickJsPool(
         .callTimeout(25, TimeUnit.SECONDS)
         .build()
 
-    private class Pool(val jsCode: String, val fetchBase: String) {
-        val free = Channel<QuickJs>(Channel.UNLIMITED)
-        val lock = Mutex()
+    private inner class Pool(val jsCode: String, val fetchBase: String) {
+        val free: Channel<QuickJs> = Channel(Channel.UNLIMITED) { undelivered ->
+            release(this, undelivered)
+        }
         var started = 0
-        val made = mutableListOf<QuickJs>()
+        var closed = false
     }
 
     private val engineLock = Any()
@@ -61,23 +61,44 @@ class QuickJsPool(
             buildList {
                 while (pools.size >= MAX_MODULES) {
                     val oldestId = pools.keys.firstOrNull() ?: break
-                    pools.remove(oldestId)?.let { addAll(it.made) }
+                    pools.remove(oldestId)?.let { addAll(closePoolLocked(it)) }
                 }
             }
         }
         evicted.forEach { runCatching { it.close() } }
 
         return withContext(Dispatchers.Default) {
-            runCatching { newEngine(moduleId, jsCode, fetchBase) }
-                .onSuccess { qjs ->
+            val qjs = try {
+                newEngine(moduleId, jsCode, fetchBase)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                return@withContext Result.failure(t)
+            }
+            var cancelled = false
+            val duplicate = synchronized(engineLock) {
+                if (!coroutineContext.isActive) {
+                    cancelled = true
+                    false
+                } else if (pools.containsKey(moduleId)) {
+                    true
+                } else {
                     val pool = Pool(jsCode, fetchBase).apply {
                         started = 1
-                        made += qjs
                         free.trySend(qjs)
                     }
-                    synchronized(engineLock) { pools[moduleId] = pool }
+                    pools[moduleId] = pool
+                    false
                 }
-                .map { }
+            }
+            if (cancelled) {
+                runCatching { qjs.close() }
+                throw CancellationException("QuickJS module load cancelled")
+            }
+            if (duplicate) {
+                runCatching { qjs.close() }
+            }
+            Result.success(Unit)
         }
     }
 
@@ -96,39 +117,98 @@ class QuickJsPool(
             try {
                 callOn(qjs, functionName, args)
             } finally {
-                pool.free.trySend(qjs)
+                release(pool, qjs)
             }
         }
     }
 
     fun unload(moduleId: String) {
-        val removed = synchronized(engineLock) { pools.remove(moduleId) } ?: return
-        removed.made.forEach { runCatching { it.close() } }
+        val toClose = synchronized(engineLock) {
+            val removed = pools.remove(moduleId) ?: return
+            closePoolLocked(removed)
+        }
+        toClose.forEach { runCatching { it.close() } }
+    }
+
+    fun unloadByPrefix(prefix: String) {
+        val toClose = synchronized(engineLock) {
+            val matchingKeys = pools.keys.filter { it.startsWith(prefix) }
+            if (matchingKeys.isEmpty()) return
+            matchingKeys.flatMap { key -> pools.remove(key)?.let(::closePoolLocked).orEmpty() }
+        }
+        toClose.forEach { runCatching { it.close() } }
     }
 
     fun unloadAll() {
-        val all = synchronized(engineLock) {
-            pools.values.toList().also { pools.clear() }
+        val toClose = synchronized(engineLock) {
+            pools.values.flatMap(::closePoolLocked).also { pools.clear() }
         }
-        all.forEach { pool -> pool.made.forEach { runCatching { it.close() } } }
+        toClose.forEach { runCatching { it.close() } }
+    }
+
+    private fun closePoolLocked(pool: Pool): List<QuickJs> {
+        pool.closed = true
+        pool.free.close()
+        val idle = mutableListOf<QuickJs>()
+        while (true) {
+            val qjs = pool.free.tryReceive().getOrNull() ?: break
+            idle += qjs
+        }
+        return idle
+    }
+
+    private fun release(pool: Pool, qjs: QuickJs) {
+        val shouldClose = synchronized(engineLock) {
+            if (pool.closed) {
+                true
+            } else {
+                !pool.free.trySend(qjs).isSuccess
+            }
+        }
+        if (shouldClose) {
+            runCatching { qjs.close() }
+        }
     }
 
     private suspend fun acquire(moduleId: String, pool: Pool): QuickJs {
-        pool.free.tryReceive().getOrNull()?.let { return it }
-        val mine = pool.lock.withLock {
-            if (pool.started >= ENGINES_PER_MODULE) return@withLock false
-            pool.started++
-            true
-        }
-        if (!mine) return pool.free.receive()
-        return try {
-            newEngine(moduleId, pool.jsCode, pool.fetchBase).also { fresh ->
-                pool.lock.withLock { pool.made += fresh }
+        val createNew = synchronized(engineLock) {
+            if (pool.closed) throw IllegalStateException("QuickJS module $moduleId was unloaded")
+            pool.free.tryReceive().getOrNull()?.let { return it }
+            if (pool.started < ENGINES_PER_MODULE) {
+                pool.started++
+                true
+            } else {
+                false
             }
+        }
+        if (!createNew) {
+            val qjs = pool.free.receive()
+            val shouldClose = synchronized(engineLock) { pool.closed }
+            if (shouldClose) {
+                runCatching { qjs.close() }
+                throw IllegalStateException("QuickJS module $moduleId was unloaded")
+            }
+            return qjs
+        }
+        val fresh = try {
+            newEngine(moduleId, pool.jsCode, pool.fetchBase)
         } catch (t: Throwable) {
-            pool.lock.withLock { pool.started-- }
+            synchronized(engineLock) { pool.started-- }
             throw t
         }
+        val shouldClose = synchronized(engineLock) {
+            if (pool.closed) {
+                pool.started--
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldClose) {
+            runCatching { fresh.close() }
+            throw IllegalStateException("QuickJS module $moduleId was unloaded")
+        }
+        return fresh
     }
 
     private suspend fun newEngine(moduleId: String, jsCode: String, fetchBase: String): QuickJs {
@@ -208,7 +288,7 @@ class QuickJsPool(
         qjs: QuickJs,
         functionName: String,
         args: List<String>,
-    ): Result<String> = runCatching {
+    ): Result<String> = try {
         val fnLiteral = JsonPrimitive(functionName).toString()
         val fnType = qjs.evaluate<String>("typeof __spine_mod[$fnLiteral]")
         if (fnType != "function") {
@@ -229,7 +309,11 @@ class QuickJsPool(
             })();
             """.trimIndent(),
         )
-        qjs.evaluate<String>("__spine_resolved_json || '{}'")
+        Result.success(qjs.evaluate<String>("__spine_resolved_json || '{}'"))
+    } catch (c: CancellationException) {
+        throw c
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
 
     private fun executeJsFetch(moduleId: String, requestJson: String, fetchBase: String): String {

@@ -58,7 +58,7 @@ import kotlinx.coroutines.launch
  *                     which is what makes surfaces feel elastic/"liquid".
  *        • EFFECTS  – colour, alpha, blur. Critically damped: no overshoot.
  *      Each family comes in FAST / DEFAULT / SLOW, picked by how far the element travels.
- *   3. The springs come from MaterialTheme.motionScheme, which ArchiveTuneTheme sets to
+ *   3. The springs come from MaterialTheme.motionScheme, which VibraTheme sets to
  *      MotionScheme.expressive() — or to an instant scheme when the user disables
  *      animations. System "remove animations" (animator scale 0) is honoured by Compose
  *      itself. So there is exactly ONE switch for reduced motion, and every Liquid API
@@ -368,6 +368,15 @@ class LiquidNudge internal constructor(
                 }
             }
         }
+    }
+
+    /** Clears any in-flight value if this nudge was driven by [detachingScope] whose coroutines are being cancelled. */
+    internal fun resetIfBoundTo(detachingScope: CoroutineScope) {
+        if (scope !== detachingScope) return
+        ++activeToken
+        scope = null
+        animatable = null
+        isLayerActive = false
     }
 }
 

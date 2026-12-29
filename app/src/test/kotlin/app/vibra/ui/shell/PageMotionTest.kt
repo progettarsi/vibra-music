@@ -222,6 +222,98 @@ class PageMotionTest {
         assertEquals("forward:home>about", motion.lastTransition)
     }
 
+    @Test
+    fun underneathOverlayAlpha_fadesSmoothlyAndRespectsReducedMotion() {
+        assertEquals(1f, PagePose.underneathOverlayAlpha(1f), 0.001f)
+        assertEquals(0f, PagePose.underneathOverlayAlpha(0f), 0.001f)
+        assertEquals(0f, PagePose.underneathOverlayAlpha(0.50f), 0.001f)
+        assertTrue(PagePose.underneathOverlayAlpha(0.79f) in 0.45f..0.55f)
+
+        assertEquals(1f, PagePose.underneathOverlayAlpha(1f, reducedMotion = true), 0.001f)
+        assertEquals(0f, PagePose.underneathOverlayAlpha(0.9f, reducedMotion = true), 0.001f)
+    }
+
+    @Test
+    fun bottomScrimOverlayHost_preservesConcurrentPageEntriesAndTopOrdering() {
+        val motion = PageMotion()
+        motion.clock = { 1000L }
+        motion.window = window
+        motion.forward(fromId = "profile-entry", toId = "downloads-entry")
+
+        val profileFlight =
+            PageFlight(
+                entryId = "profile-entry",
+                motion = motion,
+                shown = { 0.5f },
+                frame = FrameGeometry(),
+            )
+        val downloadsFlight =
+            PageFlight(
+                entryId = "downloads-entry",
+                motion = motion,
+                shown = { 0.5f },
+                frame = FrameGeometry(),
+            )
+
+        assertFalse(profileFlight.isTopOverlay())
+        assertTrue(downloadsFlight.isTopOverlay())
+
+        val host = BottomScrimOverlayHost()
+        host.set(VibraRoutes.Profile, profileFlight) { _ -> }
+        host.set("auto_playlist/{playlist}?tab={tab}", downloadsFlight) { _ -> }
+        assertEquals(2, host.entries.size)
+
+        // Disposing the exiting/covered page removes only its own entry.
+        host.clear(VibraRoutes.Profile, profileFlight)
+        assertEquals(1, host.entries.size)
+        assertEquals("downloads-entry", host.entries.single().key)
+
+        // Popping back updates roles and flips isTopOverlay() reactively.
+        motion.pop(fromId = "downloads-entry", toId = "profile-entry", predictive = false)
+        assertTrue(downloadsFlight.isTopOverlay())
+        assertFalse(profileFlight.isTopOverlay())
+        motion.forward(fromId = "profile-entry", toId = "other-entry")
+        assertFalse(profileFlight.isTopOverlay())
+    }
+
+    @Test
+    fun bottomOverlayEntryActive_matchesUniqueEntryIdForParameterizedAutoPlaylistRoutes() {
+        val motion = PageMotion()
+        val likedFlight =
+            PageFlight(
+                entryId = "auto-playlist-liked-uuid",
+                motion = motion,
+                shown = { 1f },
+                frame = FrameGeometry(),
+            )
+        val downloadsFlight =
+            PageFlight(
+                entryId = "auto-playlist-downloads-uuid",
+                motion = motion,
+                shown = { 1f },
+                frame = FrameGeometry(),
+            )
+        val sharedRoute = "auto_playlist/{playlist}?tab={tab}"
+        val downloadsEntry =
+            BottomScrimOverlayEntry(
+                key = downloadsFlight.entryId,
+                route = sharedRoute,
+                pageFlight = downloadsFlight,
+                content = { _ -> },
+            )
+        val routeOnlyEntry =
+            BottomScrimOverlayEntry(
+                key = sharedRoute,
+                route = sharedRoute,
+                pageFlight = null,
+                content = { _ -> },
+            )
+
+        assertTrue(isBottomOverlayEntryActive(downloadsEntry, sharedRoute, downloadsFlight.entryId))
+        assertFalse(isBottomOverlayEntryActive(downloadsEntry, sharedRoute, likedFlight.entryId))
+        assertTrue(isBottomOverlayEntryActive(routeOnlyEntry, sharedRoute, likedFlight.entryId))
+    }
+
     private class FakeLayoutCoordinates(
         private val rect: Rect,
     ) : LayoutCoordinates {

@@ -3,7 +3,7 @@
  * GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori).
  */
 
-@file:OptIn(ExperimentalFoundationApi::class)
+@file:OptIn(ExperimentalFoundationApi::class, FlowPreview::class)
 
 package app.vibra.ui.home
 
@@ -104,6 +104,8 @@ import app.vibra.ui.theme.VibraNoir
 import app.vibra.ui.theme.VibraShapes
 import app.vibra.ui.theme.VibraTheme
 import java.time.LocalTime
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.BuildConfig
@@ -161,6 +163,8 @@ internal fun VibraClassicHome(
     modifier: Modifier = Modifier,
     logoState: RefreshLogoState? = null,
     previewCoverUrls: List<String?> = emptyList(),
+    onRecordShelfItemClick: (HomeShelfItem) -> Unit = {},
+    onRecordVisibleShelfItems: (List<HomeShelfItem>, String) -> Unit = { _, _ -> },
 ) {
     val colors = VibraTheme.colors
     val canvasColor = colors.back
@@ -209,6 +213,30 @@ internal fun VibraClassicHome(
             is HomeScreenState.Success -> "ready_${ui?.selectedChip?.title.orEmpty()}"
         }
     val revealSession = rememberVibraRevealSession(classicRevealKey)
+
+    val latestBlendedShelves by rememberUpdatedState(algoPlan.blendedShelves)
+    val latestClassicFeedId by rememberUpdatedState(algoPlan.feedId ?: "classic")
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val info = listState.layoutInfo.visibleItemsInfo
+            var hash = info.size
+            for (i in info.indices) {
+                hash = 31 * hash + info[i].key.hashCode()
+            }
+            hash
+        }
+            .debounce(1_200L)
+            .collect {
+                val visibleKeys = listState.layoutInfo.visibleItemsInfo.mapTo(HashSet()) { it.key.toString() }
+                val visibleItems =
+                    latestBlendedShelves
+                        .filter { shelf -> "classic_bl_${shelf.key}" in visibleKeys }
+                        .flatMap { it.items.take(4) }
+                if (visibleItems.isNotEmpty()) {
+                    onRecordVisibleShelfItems(visibleItems, "classic_${latestClassicFeedId}")
+                }
+            }
+    }
 
     val classicContinuation = ui?.homePage?.continuation
     val classicIsLoadingMore by rememberUpdatedState(ui?.isLoadingMore == true)
@@ -398,8 +426,22 @@ internal fun VibraClassicHome(
                         val entries =
                             shelf.items.map { item ->
                                 when (item) {
-                                    is HomeShelfItem.YouTube -> item.item.toShelfEntry(actions)
-                                    is HomeShelfItem.Spotify -> item.item.toShelfEntry(onClick = { onOpenSpotify(item.item) })
+                                    is HomeShelfItem.YouTube -> {
+                                        val base = item.item.toShelfEntry(actions)
+                                        base.copy(
+                                            onClick = {
+                                                onRecordShelfItemClick(item)
+                                                base.onClick()
+                                            },
+                                        )
+                                    }
+                                    is HomeShelfItem.Spotify ->
+                                        item.item.toShelfEntry(
+                                            onClick = {
+                                                onRecordShelfItemClick(item)
+                                                onOpenSpotify(item.item)
+                                            },
+                                        )
                                 }
                             }
                         val title = shelf.title?.takeIf { it.isNotBlank() } ?: classicRawTitleByKey[shelf.key]

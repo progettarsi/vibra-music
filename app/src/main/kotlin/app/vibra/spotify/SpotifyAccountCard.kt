@@ -34,7 +34,6 @@ import moe.rukamori.archivetune.constants.ShowSpotifyPlaylistsKey
 import moe.rukamori.archivetune.constants.SpotifyBilateralSyncKey
 import moe.rukamori.archivetune.constants.SpotifyMirrorRemovalsKey
 import moe.rukamori.archivetune.spotify.SpotifyAccountViewModel
-import moe.rukamori.archivetune.ui.screens.settings.SpotifyLoginSheet
 import moe.rukamori.archivetune.utils.rememberPreference
 
 @Composable
@@ -85,7 +84,7 @@ fun SpotifyAccountCard(
                     VibraSettingsRow(
                         title = stringResource(R.string.spotify_connect),
                         subtitle = stringResource(R.string.spotify_not_connected),
-                        iconRes = VibraIcons.Login,
+                        iconRes = R.drawable.ic_solar_spotify,
                         enabled = !account.isLoading,
                         onClick = { login = true },
                         trailing =
@@ -118,6 +117,7 @@ fun SpotifyAccountCard(
                                 stringResource(R.string.spotify_account)
                             },
                         subtitle = statusSubtitle,
+                        iconRes = R.drawable.ic_solar_spotify,
                         showChevron = false,
                         trailing = {
                             AnimatedVisibility(visible = account.isLoading) {
@@ -178,6 +178,7 @@ fun SpotifyAccountCard(
                             if (sync.running) {
                                 append(stringResource(R.string.vibra_spotify_sync_running))
                                 if (sync.phase.isNotBlank() && sync.phase != "idle") append(" [${sync.phase}]")
+                                if (!sync.currentPlaylist.isNullOrBlank()) append(" · ${sync.currentPlaylist}")
                                 if (sync.total > 0) append(" (${sync.processed}/${sync.total})")
                                 append(" · ")
                             }

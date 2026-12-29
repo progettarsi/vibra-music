@@ -60,6 +60,7 @@ import moe.rukamori.archivetune.innertube.models.distinctByPlaylistEntry
 import moe.rukamori.archivetune.innertube.models.getContinuation
 import moe.rukamori.archivetune.innertube.models.getItems
 import moe.rukamori.archivetune.innertube.models.oddElements
+import moe.rukamori.archivetune.innertube.models.splitBySeparator
 import moe.rukamori.archivetune.innertube.models.response.AccountMenuResponse
 import moe.rukamori.archivetune.innertube.models.response.AddItemYouTubePlaylistResponse
 import moe.rukamori.archivetune.innertube.models.response.BrowseResponse
@@ -351,6 +352,15 @@ object YouTube {
         return "$url${separator}pot=$token"
     }
 
+    // Vibra: structured privacy-safe diagnostic log for search failures (never logs query text).
+    private fun logSearchFailure(endpoint: String, error: Throwable) {
+        val classified = error.classifyInnerTubeError()
+        healthLogger?.invoke(
+            "SEARCH",
+            "endpoint=$endpoint category=${classified.category} status=${classified.httpStatus ?: "none"} cause=${classified.causeName}",
+        )
+    }
+
     suspend fun searchSuggestions(query: String): Result<SearchSuggestions> =
         runCatchingCancellable {
             val response = innerTube.getSearchSuggestions(WEB_REMIX, query).body<GetSearchSuggestionsResponse>()
@@ -377,11 +387,21 @@ object YouTube {
                             }
                         }.orEmpty(),
             )
-        }
+        }.onFailure { logSearchFailure("searchSuggestions", it) }
 
-    suspend fun searchSummary(query: String): Result<SearchSummaryPage> =
+    suspend fun searchSummary(
+        query: String,
+        useAccountContext: Boolean = true,
+    ): Result<SearchSummaryPage> =
         runCatchingCancellable {
-            val response = innerTube.search(WEB_REMIX, query).body<SearchResponse>()
+            // Vibra: allow authenticated fallback when anonymous searchSummary is blocked/throttled (403/429).
+            val response =
+                innerTube
+                    .search(
+                        client = WEB_REMIX,
+                        query = query,
+                        useAccountContext = useAccountContext,
+                    ).body<SearchResponse>()
             val contents =
                 response.contents
                     ?.tabbedSearchResultsRenderer
@@ -426,7 +446,7 @@ object YouTube {
                         addAll(summaries)
                     },
             )
-        }
+        }.onFailure { logSearchFailure("searchSummary", it) }
 
     suspend fun search(
         query: String,
@@ -482,7 +502,7 @@ object YouTube {
                         .mapNotNull { it.continuations?.getContinuation() ?: it.contents?.getContinuation() }
                         .firstOrNull(),
             )
-        }
+        }.onFailure { logSearchFailure("search(${filter.value})", it) }
 
     suspend fun searchContinuation(
         continuation: String,
@@ -520,7 +540,7 @@ object YouTube {
                                 ?.token
                     },
             )
-        }
+        }.onFailure { logSearchFailure("searchContinuation", it) }
 
     private fun MusicShelfRenderer.toSearchSummary(): SearchSummary? {
         val items =
@@ -937,11 +957,13 @@ object YouTube {
 
     suspend fun playlist(playlistId: String): Result<PlaylistPage> =
         runCatchingCancellable {
+            // Vibra: strip optional VL prefix so browseId never becomes "VLVL..." and PlaylistItem.id stays canonical.
+            val normalizedPlaylistId = playlistId.trim().removePrefix("VL").ifBlank { playlistId.trim() }
             val response =
                 innerTube
                     .browse(
                         client = WEB_REMIX,
-                        browseId = "VL$playlistId",
+                        browseId = "VL$normalizedPlaylistId",
                         setLogin = true,
                     ).body<BrowseResponse>()
             val primarySection =
@@ -952,41 +974,62 @@ object YouTube {
                     ?.tabRenderer
                     ?.content
                     ?.sectionListRenderer
+                    // Vibra: support single-column playlist browse responses as well.
+                    ?: response.contents
+                        ?.singleColumnBrowseResultsRenderer
+                        ?.tabs
+                        ?.firstOrNull()
+                        ?.tabRenderer
+                        ?.content
+                        ?.sectionListRenderer
             val allFirstColumnContents = primarySection?.contents.orEmpty()
             val base =
                 allFirstColumnContents.firstOrNull {
                     it.musicResponsiveHeaderRenderer != null || it.musicEditablePlaylistDetailHeaderRenderer != null
                 }
+            val editableHeader =
+                base?.musicEditablePlaylistDetailHeaderRenderer
+                    ?: response.header?.musicEditablePlaylistDetailHeaderRenderer
             val header =
                 base?.musicResponsiveHeaderRenderer
-                    ?: base?.musicEditablePlaylistDetailHeaderRenderer?.header?.musicResponsiveHeaderRenderer
-            if (header == null) throw IllegalStateException("PLAYLIST_PRIVATE")
+                    ?: editableHeader?.header?.musicResponsiveHeaderRenderer
+            // Vibra: support legacy/editable detail headers so user-owned YTM playlists don't fail as PLAYLIST_PRIVATE.
+            val detailHeader =
+                editableHeader?.header?.musicDetailHeaderRenderer
+                    ?: response.header?.musicDetailHeaderRenderer
+            if (header == null && detailHeader == null) throw IllegalStateException("PLAYLIST_PRIVATE")
 
             val title =
-                header.title.runs
-                    ?.firstOrNull()
-                    ?.text ?: throw IllegalStateException("PLAYLIST_PRIVATE")
+                header?.title?.runs
+                    ?.joinToString("") { it.text }
+                    ?.takeIf { it.isNotBlank() }
+                    ?: detailHeader?.title?.runs
+                        ?.joinToString("") { it.text }
+                        ?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException("PLAYLIST_PRIVATE")
             val thumbnail =
-                header.thumbnail
+                header?.thumbnail
                     ?.musicThumbnailRenderer
                     ?.getBestThumbnail()
-            val editable = base?.musicEditablePlaylistDetailHeaderRenderer != null
+                    ?: detailHeader?.thumbnail
+                        ?.musicThumbnailRenderer
+                        ?.getBestThumbnail()
+            val editable = editableHeader != null
 
             val headerMenuItems =
-                header.buttons
-                    .firstOrNull { it.menuRenderer != null }
+                header?.buttons
+                    ?.firstOrNull { it.menuRenderer != null }
                     ?.menuRenderer
                     ?.items
-                    .orEmpty()
+                    ?: detailHeader?.menu?.menuRenderer?.items
+                    ?: emptyList()
 
             val description =
-                base
-                    ?.musicEditablePlaylistDetailHeaderRenderer
-                    ?.header
-                    ?.musicDetailHeaderRenderer
+                detailHeader
                     ?.description
                     ?.runs
                     ?.joinToString("") { it.text }
+                    ?: header?.description?.musicDescriptionShelfRenderer?.description?.runs?.joinToString("") { it.text }
                     ?: allFirstColumnContents.firstNotNullOfOrNull {
                         it.musicDescriptionShelfRenderer
                             ?.description
@@ -1018,30 +1061,65 @@ object YouTube {
             PlaylistPage(
                 playlist =
                     PlaylistItem(
-                        id = playlistId,
+                        id = normalizedPlaylistId,
                         title = title,
                         author =
-                            header.straplineTextOne?.runs?.firstOrNull()?.let {
+                            header?.straplineTextOne?.runs?.firstOrNull()?.let {
                                 Artist(
                                     name = it.text,
                                     id = it.navigationEndpoint?.browseEndpoint?.browseId,
                                 )
+                            } ?: detailHeader?.subtitle?.runs?.firstOrNull { it.navigationEndpoint?.browseEndpoint != null }?.let {
+                                Artist(
+                                    name = it.text,
+                                    id = it.navigationEndpoint?.browseEndpoint?.browseId,
+                                )
+                            } ?: detailHeader?.subtitle?.runs?.let { runs ->
+                                // Vibra: fallback to unlinked author run from legacy detailHeader subtitle.
+                                val groups = runs.splitBySeparator()
+                                groups
+                                    .drop(if (groups.size > 1) 1 else 0)
+                                    .firstNotNullOfOrNull { group ->
+                                        group
+                                            .joinToString("") { it.text }
+                                            .trim()
+                                            .takeIf { text ->
+                                                text.isNotBlank() &&
+                                                    text.toIntOrNull() == null &&
+                                                    !text.equals("Playlist", ignoreCase = true)
+                                            }
+                                    }?.let { name -> Artist(name = name, id = null) }
                             },
                         songCountText =
-                            header.secondSubtitle
+                            header?.secondSubtitle
                                 ?.runs
                                 ?.firstOrNull()
-                                ?.text,
+                                ?.text
+                                ?: detailHeader?.secondSubtitle
+                                    ?.runs
+                                    ?.firstOrNull()
+                                    ?.text,
                         thumbnail = thumbnail?.normalizedUrl,
                         thumbnailWidth = thumbnail?.width,
                         thumbnailHeight = thumbnail?.height,
                         description = description,
                         playEndpoint =
-                            header.buttons
-                                .firstOrNull()
-                                ?.musicPlayButtonRenderer
-                                ?.playNavigationEndpoint
-                                ?.anyWatchEndpoint,
+                            header?.buttons
+                                ?.firstNotNullOfOrNull {
+                                    it.musicPlayButtonRenderer
+                                        ?.playNavigationEndpoint
+                                        ?.anyWatchEndpoint
+                                }
+                                // Vibra: fallback to legacy detailHeader menu play action or canonical WatchEndpoint.
+                                ?: detailHeader?.menu?.menuRenderer?.topLevelButtons
+                                    ?.firstNotNullOfOrNull {
+                                        it.buttonRenderer?.navigationEndpoint?.anyWatchEndpoint
+                                    }
+                                ?: headerMenuItems
+                                    .firstNotNullOfOrNull {
+                                        it.menuNavigationItemRenderer?.navigationEndpoint?.anyWatchEndpoint
+                                    }
+                                ?: WatchEndpoint(playlistId = normalizedPlaylistId),
                         shuffleEndpoint =
                             headerMenuItems
                                 .firstOrNull()
@@ -1059,7 +1137,7 @@ object YouTube {
                     ),
                 songs =
                     songContents
-                        .mapNotNull { content -> content.toPlaylistSongItem(playlistId) }
+                        .mapNotNull { content -> content.toPlaylistSongItem(normalizedPlaylistId) }
                         .distinctByPlaylistEntry(),
                 songsContinuation = songsContinuation,
                 continuation =
@@ -1078,7 +1156,8 @@ object YouTube {
                     .browse(
                         client = WEB_REMIX,
                         continuation = continuation,
-                        browseId = "",
+                        // Vibra: omit browseId on continuation requests instead of sending empty string.
+                        browseId = null,
                         setLogin = true,
                     ).body<BrowseResponse>()
 
@@ -2432,47 +2511,25 @@ object YouTube {
                         endpoint.params,
                         continuation,
                     ).body<NextResponse>()
-            val playlistPanelRenderer =
-                response.continuationContents?.playlistPanelContinuation
-                    ?: response.contents.singleColumnMusicWatchNextResultsRenderer
-                        ?.tabbedRenderer
-                        ?.watchNextTabbedResultsRenderer
-                        ?.tabs
-                        ?.get(0)
-                        ?.tabRenderer
-                        ?.content
-                        ?.musicQueueRenderer
-                        ?.content
-                        ?.playlistPanelRenderer!!
-            val title =
+            val watchNextTabs =
                 response.contents.singleColumnMusicWatchNextResultsRenderer
                     ?.tabbedRenderer
                     ?.watchNextTabbedResultsRenderer
                     ?.tabs
-                    ?.get(0)
+            val queueRenderer =
+                watchNextTabs
+                    ?.firstOrNull()
                     ?.tabRenderer
                     ?.content
                     ?.musicQueueRenderer
+            val title =
+                queueRenderer
                     ?.header
                     ?.musicQueueHeaderRenderer
                     ?.subtitle
                     ?.runs
                     ?.firstOrNull()
                     ?.text
-            val items =
-                playlistPanelRenderer.contents.mapNotNull { content ->
-                    content.playlistPanelVideoRenderer
-                        ?.let(NextPage::fromPlaylistPanelVideoRenderer)
-                        ?.let { it to content.playlistPanelVideoRenderer.selected }
-                }
-            val songs = items.map { it.first }
-            val currentIndex = items.indexOfFirst { it.second }.takeIf { it != -1 }
-
-            val watchNextTabs =
-                response.contents.singleColumnMusicWatchNextResultsRenderer
-                    ?.tabbedRenderer
-                    ?.watchNextTabbedResultsRenderer
-                    ?.tabs
             val lyricsEndpoint =
                 watchNextTabs
                     ?.mapNotNull { it.tabRenderer.endpoint?.browseEndpoint }
@@ -2483,6 +2540,34 @@ object YouTube {
                                 ?.pageType == MUSIC_PAGE_TYPE_TRACK_LYRICS
                     } ?: watchNextTabs?.getOrNull(1)?.tabRenderer?.endpoint?.browseEndpoint
             val relatedEndpoint = watchNextTabs?.getOrNull(2)?.tabRenderer?.endpoint?.browseEndpoint
+            val playlistPanelRenderer =
+                response.continuationContents?.playlistPanelContinuation
+                    ?: queueRenderer?.content?.playlistPanelRenderer
+            val radioSeedVideoId =
+                endpoint.videoId
+                    ?.takeIf { it.isNotBlank() }
+                    ?.takeIf { followAutomixPreview && continuation == null && endpoint.playlistId.isNullOrBlank() }
+            if (playlistPanelRenderer == null) {
+                if (radioSeedVideoId != null) {
+                    return@runCatchingCancellable nextSeedRadio(radioSeedVideoId, lyricsEndpoint, relatedEndpoint)
+                }
+                return@runCatchingCancellable NextResult(
+                    title = title,
+                    items = emptyList(),
+                    currentIndex = null,
+                    lyricsEndpoint = lyricsEndpoint,
+                    relatedEndpoint = relatedEndpoint,
+                    continuation = null,
+                    endpoint = endpoint,
+                )
+            }
+            val items =
+                playlistPanelRenderer.contents.mapNotNull { content ->
+                    val renderer = content.primaryVideoRenderer ?: return@mapNotNull null
+                    NextPage.fromPlaylistPanelVideoRenderer(renderer)?.let { it to renderer.selected }
+                }
+            val songs = items.map { it.first }
+            val currentIndex = items.indexOfFirst { it.second }.takeIf { it != -1 }
 
             if (followAutomixPreview) {
                 // Keep automix opt-in so ordered playlist queues can page through their own continuation first.
@@ -2506,15 +2591,63 @@ object YouTube {
                         }
                     }
             }
+            val panelContinuation = playlistPanelRenderer.continuations?.getContinuation()
+            if (radioSeedVideoId != null && panelContinuation == null && songs.all { it.id == radioSeedVideoId }) {
+                return@runCatchingCancellable nextSeedRadio(radioSeedVideoId, lyricsEndpoint, relatedEndpoint)
+            }
             NextResult(
                 title = title,
                 items = songs,
                 currentIndex = currentIndex,
                 lyricsEndpoint = lyricsEndpoint,
                 relatedEndpoint = relatedEndpoint,
-                continuation = playlistPanelRenderer.continuations?.getContinuation(),
+                continuation = panelContinuation,
                 endpoint = endpoint,
             )
+        }
+
+    private suspend fun nextSeedRadio(
+        seedVideoId: String,
+        lyricsEndpoint: BrowseEndpoint?,
+        relatedEndpoint: BrowseEndpoint?,
+    ): NextResult =
+        next(
+            endpoint = WatchEndpoint(videoId = seedVideoId, playlistId = "RDAMVM$seedVideoId"),
+            followAutomixPreview = false,
+        ).getOrThrow().let { result ->
+            result.copy(
+                lyricsEndpoint = result.lyricsEndpoint ?: lyricsEndpoint,
+                relatedEndpoint = result.relatedEndpoint ?: relatedEndpoint,
+            )
+        }
+
+    suspend fun songCounterpart(videoId: String): Result<SongItem?> =
+        runCatchingCancellable {
+            val response =
+                innerTube
+                    .next(WEB_REMIX, videoId, null, null, null, null)
+                    .body<NextResponse>()
+            response.contents.singleColumnMusicWatchNextResultsRenderer
+                ?.tabbedRenderer?.watchNextTabbedResultsRenderer?.tabs?.firstOrNull()
+                ?.tabRenderer?.content?.musicQueueRenderer?.content?.playlistPanelRenderer?.contents
+                .orEmpty()
+                .firstNotNullOfOrNull { content ->
+                    val wrapper = content.playlistPanelVideoWrapperRenderer ?: return@firstNotNullOfOrNull null
+                    val renderers =
+                        listOfNotNull(wrapper.primaryRenderer?.playlistPanelVideoRenderer) +
+                            wrapper.counterpart.orEmpty().mapNotNull { it.counterpartRenderer?.playlistPanelVideoRenderer }
+                    if (renderers.none { it.videoId == videoId }) return@firstNotNullOfOrNull null
+                    renderers
+                        .asSequence()
+                        .filter { it.videoId != videoId }
+                        .mapNotNull(NextPage::fromPlaylistPanelVideoRenderer)
+                        .firstOrNull { song ->
+                            song.endpoint
+                                ?.watchEndpointMusicSupportedConfigs
+                                ?.watchEndpointMusicConfig
+                                ?.musicVideoType == MUSIC_VIDEO_TYPE_ATV
+                        }
+                }
         }
 
     suspend fun lyrics(endpoint: BrowseEndpoint): Result<String?> =
@@ -2664,7 +2797,7 @@ object YouTube {
                 .body<GetQueueResponse>()
                 .queueDatas
                 .mapNotNull {
-                    it.content.playlistPanelVideoRenderer?.let { renderer ->
+                    it.content.primaryVideoRenderer?.let { renderer ->
                         NextPage.fromPlaylistPanelVideoRenderer(renderer)
                     }
                 }

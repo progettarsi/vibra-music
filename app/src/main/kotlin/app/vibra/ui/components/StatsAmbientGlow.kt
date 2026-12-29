@@ -44,7 +44,6 @@ import kotlin.math.abs
 private const val StatsAmbientAgslSource = """
 uniform float2 uResolution;
 uniform float3 uAccent;
-uniform float3 uBack;
 uniform float uIntensity;
 uniform float uScroll;
 
@@ -63,18 +62,52 @@ half4 main(float2 fragCoord) {
     float b1 = exp(-dot(d1, d1) * 3.1);
     float b2 = exp(-dot(d2, d2) * 4.4) * 0.58;
 
-    // Smooth vertical dissolution into the Noir / Pure Black canvas well before the bottom edge.
+    // Smooth vertical dissolution to transparent well before the bottom edge (zero 340 dp seam).
     float verticalMask = smoothstep(1.0, 0.08, uv.y);
     float glow = clamp((b1 + b2) * verticalMask * uIntensity, 0.0, 0.55);
 
     // Subtle 8-bit OLED dithering to eliminate banding on dark gradients.
     float dither = (fract(sin(dot(fragCoord, float2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
-    float3 col = mix(uBack, uAccent, glow) + float3(dither);
-    return half4(clamp(col, 0.0, 1.0), 1.0);
+    float a = clamp(glow + (glow > 0.002 ? dither : 0.0), 0.0, 1.0);
+    // Premultiplied alpha SrcOver over PageFrame's unified backdrop == mix(uBack, uAccent, a).
+    return half4(clamp(uAccent * a, 0.0, 1.0), a);
 }
 """
 
 private val DefaultStatsAccentFallback = Color(0xFF7D8FC7)
+
+/**
+ * Process-scoped cache for the compiled AGSL [RuntimeShader] so opening Stats never stalls
+ * Frame 0 on Skia shader compilation/linking (used strictly on the UI/RenderThread).
+ */
+private object StatsAmbientShaderCache {
+    private var cachedShader: Any? = null
+    private var attempted: Boolean = false
+
+    fun get(): RuntimeShader? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        if (!attempted) {
+            attempted = true
+            cachedShader = runCatching { RuntimeShader(StatsAmbientAgslSource) }.getOrNull()
+        }
+        return cachedShader as? RuntimeShader
+    }
+}
+
+/**
+ * Synchronously peeks the harmonized Stats accent color for [artworkUrl] from [ArtworkPalettes]
+ * memory cache so `StatsOpeningSeed` and Frame 0 of `StatsFlightOverlay` morph directly into the
+ * real artist accent (eliminating any blue-to-accent flash after landing).
+ */
+fun peekStatsAccentColor(
+    artworkUrl: String?,
+    backdropColor: Color,
+): Color? {
+    if (artworkUrl.isNullOrBlank()) return null
+    val palette = ArtworkPalettes.peek(artworkUrl) ?: return null
+    val base = peekStatsAccentBaseColor(palette) ?: return null
+    return playerAccent(base, backdropColor).color
+}
 
 /**
  * Extracts and smoothly animates the dominant accent color for the current period's `#1` artwork.
@@ -85,6 +118,7 @@ private val DefaultStatsAccentFallback = Color(0xFF7D8FC7)
  */
 private fun peekStatsAccentBaseColor(palette: Palette): Color? =
     vividSwatch(palette.swatches.map { CoverSwatch(Color(it.rgb), it.population) })
+        ?: palette.dominantSwatch?.rgb?.let(::Color)
 
 private suspend fun extractStatsAccentBaseColor(palette: Palette): Color? {
     peekStatsAccentBaseColor(palette)?.let { return it }
@@ -172,11 +206,7 @@ fun StatsAmbientGlow(
     val isFullRender = rememberVibraRenderMode() == VibraRenderMode.FULL
     val agslShader =
         remember(isFullRender) {
-            if (isFullRender && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                runCatching { RuntimeShader(StatsAmbientAgslSource) }.getOrNull()
-            } else {
-                null
-            }
+            if (isFullRender) StatsAmbientShaderCache.get() else null
         }
 
     Box(
@@ -202,13 +232,11 @@ fun StatsAmbientGlow(
                             val scroll = scrollProgress().coerceIn(0f, 1f)
                             val intensity = (glowIntensity().coerceIn(0f, 1f) * (1f - scroll * 0.85f)).coerceIn(0f, 1f)
                             if (intensity <= 0.002f) {
-                                drawRect(backColor)
                                 return@onDrawBehind
                             }
                             val c = accentColor()
                             agslShader.setFloatUniform("uResolution", w, h)
                             agslShader.setFloatUniform("uAccent", c.red, c.green, c.blue)
-                            agslShader.setFloatUniform("uBack", backColor.red, backColor.green, backColor.blue)
                             agslShader.setFloatUniform("uIntensity", intensity * 0.42f)
                             agslShader.setFloatUniform("uScroll", scroll)
                             drawIntoCanvas { canvas ->
@@ -235,17 +263,10 @@ fun StatsAmbientGlow(
                                 center = centerSecondary,
                                 radius = radius * 0.82f,
                             )
-                        val bottomFade =
-                            Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                0.58f to backColor.copy(alpha = 0.55f),
-                                1f to backColor,
-                            )
                         var cachedArgb = Int.MIN_VALUE
                         var cachedFilter: ColorFilter? = null
 
                         onDrawBehind {
-                            drawRect(backColor)
                             val scroll = scrollProgress().coerceIn(0f, 1f)
                             val intensity = (glowIntensity().coerceIn(0f, 1f) * (1f - scroll * 0.85f)).coerceIn(0f, 1f)
                             if (intensity <= 0.002f) return@onDrawBehind
@@ -273,7 +294,6 @@ fun StatsAmbientGlow(
                                 alpha = intensity * 0.22f,
                                 colorFilter = filter,
                             )
-                            drawRect(brush = bottomFade)
                         }
                     }
                 },

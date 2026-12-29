@@ -5,6 +5,7 @@
 
 package app.vibra.modules.ui
 
+import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
@@ -19,11 +20,15 @@ import app.vibra.modules.core.ModuleDiagnosticStep
 import app.vibra.modules.core.ServerListCapability
 import app.vibra.modules.core.SignInCapability
 import app.vibra.modules.core.VibraModuleRegistry
+import app.vibra.modules.core.VibraPlayerSkinRegistry
+import app.vibra.ui.player.PlayerStyleSpec
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import moe.rukamori.archivetune.R
 import javax.inject.Inject
 
 @Immutable
@@ -33,11 +38,14 @@ sealed interface AddModuleState {
     data class Preview(val detection: FormatDetector.DetectionResult) : AddModuleState
     data class Error(val message: String) : AddModuleState
     data class Installed(val moduleId: String) : AddModuleState
+    data class InstalledDisabledBeta(val moduleId: String, val moduleName: String) : AddModuleState
 }
 
 @HiltViewModel
 class ModulesViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val registry: VibraModuleRegistry,
+    private val playerSkinRegistry: VibraPlayerSkinRegistry,
     router: ExternalSourceRouter,
 ) : ViewModel() {
 
@@ -47,6 +55,8 @@ class ModulesViewModel @Inject constructor(
     val youtubeEnabled: StateFlow<Boolean> = registry.youtubeEnabled
     val separateDownloadOrder: StateFlow<Boolean> = registry.separateDownloadOrder
     val lastRouteNotes: StateFlow<Map<String, String>> = router.lastRouteNotes
+    val skinSettings: StateFlow<Map<String, Map<String, String>>> = playerSkinRegistry.settingsStore.allSettings
+    val mochyPlayerModsEnabled: StateFlow<Boolean> = registry.mochyPlayerModsEnabled
 
     private val _addState = MutableStateFlow<AddModuleState>(AddModuleState.Idle)
     val addState: StateFlow<AddModuleState> = _addState.asStateFlow()
@@ -65,15 +75,7 @@ class ModulesViewModel @Inject constructor(
         viewModelScope.launch {
             _addState.value = AddModuleState.Checking
             val res = registry.inspectUrl(url)
-            _addState.value = when (res) {
-                is FormatDetector.DetectionResult.BlockedUiOnly ->
-                    AddModuleState.Error("“${res.name}” only modifies the interface, which vibra blocks.")
-                is FormatDetector.DetectionResult.BlockedAudioFxOnly ->
-                    AddModuleState.Error("“${res.name}” only provides audio DSP effects, which are not supported yet.")
-                is FormatDetector.DetectionResult.Unsupported ->
-                    AddModuleState.Error(res.reason)
-                else -> AddModuleState.Preview(res)
-            }
+            _addState.value = mapDetectionState(res)
         }
     }
 
@@ -81,23 +83,33 @@ class ModulesViewModel @Inject constructor(
         viewModelScope.launch {
             _addState.value = AddModuleState.Checking
             val res = registry.inspectZip(uri)
-            _addState.value = when (res) {
-                is FormatDetector.DetectionResult.BlockedUiOnly ->
-                    AddModuleState.Error("“${res.name}” only modifies the interface, which vibra blocks.")
-                is FormatDetector.DetectionResult.BlockedAudioFxOnly ->
-                    AddModuleState.Error("“${res.name}” only provides audio DSP effects, which are not supported yet.")
-                is FormatDetector.DetectionResult.Unsupported ->
-                    AddModuleState.Error(res.reason)
-                else -> AddModuleState.Preview(res)
-            }
+            _addState.value = mapDetectionState(res)
         }
     }
+
+    private fun mapDetectionState(res: FormatDetector.DetectionResult): AddModuleState =
+        when (res) {
+            is FormatDetector.DetectionResult.BlockedUiOnly ->
+                AddModuleState.Error(context.getString(R.string.vibra_modules_error_ui_blocked, res.name))
+            is FormatDetector.DetectionResult.BlockedAudioFxOnly ->
+                AddModuleState.Error(context.getString(R.string.vibra_modules_error_audio_fx_blocked, res.name))
+            is FormatDetector.DetectionResult.Unsupported ->
+                AddModuleState.Error(res.reason)
+            else -> AddModuleState.Preview(res)
+        }
 
     fun confirmInstall(detection: FormatDetector.DetectionResult) {
         viewModelScope.launch {
             _addState.value = AddModuleState.Checking
             registry.install(detection).fold(
-                onSuccess = { id -> _addState.value = AddModuleState.Installed(id) },
+                onSuccess = { id ->
+                    _addState.value =
+                        if (detection is FormatDetector.DetectionResult.ReadyPlayerSkin && !registry.mochyPlayerModsEnabled.value) {
+                            AddModuleState.InstalledDisabledBeta(moduleId = id, moduleName = detection.name)
+                        } else {
+                            AddModuleState.Installed(id)
+                        }
+                },
                 onFailure = { err -> _addState.value = AddModuleState.Error(err.message ?: "Install failed") },
             )
         }
@@ -112,6 +124,7 @@ class ModulesViewModel @Inject constructor(
     fun setField(id: String, fieldId: String, value: String) = registry.setField(id, fieldId, value)
     fun remove(id: String) = registry.remove(id)
     fun refresh() = registry.refreshAll()
+    fun skinsForModule(id: String): List<PlayerStyleSpec> = playerSkinRegistry.skinsForModule(id)
 
     fun verifyHealth(id: String) {
         viewModelScope.launch { registry.verifyHealth(id) }

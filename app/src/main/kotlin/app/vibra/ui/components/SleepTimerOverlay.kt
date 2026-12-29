@@ -222,7 +222,7 @@ private fun TimerSurface(
   val gutter = with(density) { VibraDimens.Gutter.toPx() }
   val corner = with(density) { PanelCorner.toPx() }
   val maxWidth = with(density) { PanelMaxWidth.toPx() }
-  val topInset = WindowInsets.statusBars.getTop(density).toFloat()
+  val topInset = app.vibra.ui.player.rememberStableStatusBarTopPx().toFloat()
   val bottomInset = WindowInsets.navigationBars.getBottom(density).toFloat()
   val endInset = WindowInsets.navigationBars.getRight(density, LayoutDirection.Ltr).toFloat()
 

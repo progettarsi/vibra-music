@@ -5,9 +5,18 @@
 
 package app.vibra.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -15,6 +24,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -23,9 +33,14 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import app.vibra.dj.AutoDjStyle
 import app.vibra.dj.TransitionSection
 import app.vibra.dj.TransitionSectionPolicy
 import app.vibra.ui.components.VibraDialogButton
+import app.vibra.ui.motion.LiquidSpeed
+import app.vibra.ui.motion.effects
+import app.vibra.ui.motion.rememberReducedMotion
+import app.vibra.ui.motion.spatial
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -35,6 +50,7 @@ import moe.rukamori.archivetune.constants.AudioNormalizationKey
 import moe.rukamori.archivetune.constants.AudioQuality
 import moe.rukamori.archivetune.constants.AudioQualityKey
 import moe.rukamori.archivetune.constants.AutoDjEnabledKey
+import moe.rukamori.archivetune.constants.AutoDjStyleKey
 import moe.rukamori.archivetune.constants.AutoLoadMoreKey
 import moe.rukamori.archivetune.constants.AutoStartOnBluetoothKey
 import moe.rukamori.archivetune.constants.CrossfadeDurationKey
@@ -42,6 +58,7 @@ import moe.rukamori.archivetune.constants.CrossfadeEnabledKey
 import moe.rukamori.archivetune.constants.CrossfadeGaplessKey
 import moe.rukamori.archivetune.constants.DeviceMutePlaybackRecoveryVolumeKey
 import moe.rukamori.archivetune.constants.PauseOnDeviceMuteKey
+import moe.rukamori.archivetune.constants.PreferLocalFilesForPlaybackKey
 import moe.rukamori.archivetune.constants.SkipSilenceKey
 import moe.rukamori.archivetune.constants.StopMusicOnTaskClearKey
 import moe.rukamori.archivetune.constants.TransitionSectionsKey
@@ -67,7 +84,10 @@ fun VibraPlaybackSettingsScreen(
     val lowDataMode = (perfState as? PlaybackPerformanceSettingsUiState.Success)?.data?.lowDataModeEnabled ?: false
 
     val (audioQuality) = rememberEnumPreference(AudioQualityKey, AudioQuality.AUTO)
+    val (preferLocalFiles, setPreferLocalFiles) = rememberPreference(PreferLocalFilesForPlaybackKey, false)
     val (autoDjEnabled, setAutoDjEnabled) = rememberPreference(AutoDjEnabledKey, false)
+    val (autoDjStyleKey, setAutoDjStyleKey) = rememberPreference(AutoDjStyleKey, AutoDjStyle.DEFAULT.key)
+    val autoDjStyle = remember(autoDjStyleKey) { AutoDjStyle.fromPreferenceKey(autoDjStyleKey) }
     val (crossfadeEnabled, setCrossfadeEnabled) = rememberPreference(CrossfadeEnabledKey, false)
     val (crossfadeDuration, setCrossfadeDuration) = rememberPreference(CrossfadeDurationKey, 6f)
     val (crossfadeGapless, setCrossfadeGapless) = rememberPreference(CrossfadeGaplessKey, true)
@@ -86,22 +106,60 @@ fun VibraPlaybackSettingsScreen(
     var showTempoDialog by rememberSaveable { mutableStateOf(false) }
     var showSectionsDialog by rememberSaveable { mutableStateOf(false) }
 
+    val reducedMotion = rememberReducedMotion()
+    val motionScheme = MaterialTheme.motionScheme
+    val styleEnterTransition =
+        remember(reducedMotion, motionScheme) {
+            if (reducedMotion) {
+                EnterTransition.None
+            } else {
+                expandVertically(
+                    animationSpec = motionScheme.spatial(LiquidSpeed.Default),
+                    expandFrom = Alignment.Top,
+                ) + fadeIn(animationSpec = motionScheme.effects(LiquidSpeed.Fast))
+            }
+        }
+    val styleExitTransition =
+        remember(reducedMotion, motionScheme) {
+            if (reducedMotion) {
+                ExitTransition.None
+            } else {
+                shrinkVertically(
+                    animationSpec = motionScheme.effects(LiquidSpeed.Default),
+                    shrinkTowards = Alignment.Top,
+                ) + fadeOut(animationSpec = motionScheme.effects(LiquidSpeed.Fast))
+            }
+        }
+    val smoothLabel = stringResource(R.string.vibra_auto_dj_style_smooth_title)
+    val dynamicLabel = stringResource(R.string.vibra_auto_dj_style_dynamic_title)
+    val impactLabel = stringResource(R.string.vibra_auto_dj_style_impact_title)
+    val autoDjStyleOptions =
+        remember(smoothLabel, dynamicLabel, impactLabel) {
+            listOf(
+                AutoDjStyle.SMOOTH to smoothLabel,
+                AutoDjStyle.DYNAMIC to dynamicLabel,
+                AutoDjStyle.IMPACT to impactLabel,
+            )
+        }
+    val autoDjStyleDescription =
+        when (autoDjStyle) {
+            AutoDjStyle.SMOOTH -> stringResource(R.string.vibra_auto_dj_style_smooth_desc)
+            AutoDjStyle.DYNAMIC -> stringResource(R.string.vibra_auto_dj_style_dynamic_desc)
+            AutoDjStyle.IMPACT -> stringResource(R.string.vibra_auto_dj_style_impact_desc)
+        }
+
     val selectedSections = remember(transitionSectionKeys) {
         TransitionSectionPolicy.fromPreferenceKeys(transitionSectionKeys)
     }
 
     if (showEqualizerDialog) {
+        val openSystemEq =
+            moe.rukamori.archivetune.ui.menu.rememberSystemEqualizerAction(
+                playerConnection?.localPlayer?.audioSessionId ?: 0,
+            )
         EqualizerDialog(
             onDismiss = { showEqualizerDialog = false },
-            openSystemEqualizer = {
-                val intent =
-                    android.content.Intent(android.media.audiofx.AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
-                        putExtra(android.media.audiofx.AudioEffect.EXTRA_AUDIO_SESSION, playerConnection?.localPlayer?.audioSessionId ?: 0)
-                        putExtra(android.media.audiofx.AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
-                        putExtra(android.media.audiofx.AudioEffect.EXTRA_CONTENT_TYPE, android.media.audiofx.AudioEffect.CONTENT_TYPE_MUSIC)
-                    }
-                if (intent.resolveActivity(context.packageManager) != null) context.startActivity(intent)
-            },
+            openSystemEqualizer = openSystemEq,
         )
     }
     if (showTempoDialog && playerConnection != null) {
@@ -151,6 +209,14 @@ fun VibraPlaybackSettingsScreen(
                         onCheckedChange = playbackPerformanceViewModel::onLowDataModeChange,
                     )
                 }
+                row {
+                    VibraSettingsSwitchRow(
+                        title = stringResource(R.string.vibra_settings_prefer_local_files_title),
+                        subtitle = stringResource(R.string.vibra_settings_prefer_local_files_desc),
+                        checked = preferLocalFiles,
+                        onCheckedChange = setPreferLocalFiles,
+                    )
+                }
             }
         }
 
@@ -158,15 +224,29 @@ fun VibraPlaybackSettingsScreen(
             VibraSettingsSectionHeader(title = stringResource(R.string.vibra_settings_section_transitions))
             VibraSettingsCard {
                 row {
-                    VibraSettingsSwitchRow(
-                        title = stringResource(R.string.vibra_settings_auto_dj_title),
-                        subtitle = stringResource(R.string.vibra_settings_auto_dj_desc),
-                        checked = autoDjEnabled,
-                        onCheckedChange = { enabled ->
-                            setAutoDjEnabled(enabled)
-                            if (enabled && crossfadeEnabled) setCrossfadeEnabled(false)
-                        },
-                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        VibraSettingsSwitchRow(
+                            title = stringResource(R.string.vibra_settings_auto_dj_title),
+                            subtitle = stringResource(R.string.vibra_settings_auto_dj_desc),
+                            checked = autoDjEnabled,
+                            onCheckedChange = { enabled ->
+                                setAutoDjEnabled(enabled)
+                                if (enabled && crossfadeEnabled) setCrossfadeEnabled(false)
+                            },
+                        )
+                        AnimatedVisibility(
+                            visible = autoDjEnabled,
+                            enter = styleEnterTransition,
+                            exit = styleExitTransition,
+                        ) {
+                            VibraSettingsSegmentedRow(
+                                options = autoDjStyleOptions,
+                                selected = autoDjStyle,
+                                onSelect = { style -> setAutoDjStyleKey(style.key) },
+                                description = autoDjStyleDescription,
+                            )
+                        }
+                    }
                 }
                 row {
                     VibraSettingsSwitchRow(
@@ -227,7 +307,7 @@ fun VibraPlaybackSettingsScreen(
                         onCheckedChange = setSkipSilence,
                     )
                 }
-                row(visible = playerConnection != null) {
+                row {
                     VibraSettingsRow(
                         title = stringResource(R.string.equalizer),
                         onClick = { showEqualizerDialog = true },

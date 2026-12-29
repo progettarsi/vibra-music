@@ -9,8 +9,11 @@ import android.os.Build
 import android.util.LruCache
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.scale
@@ -80,11 +83,15 @@ import coil3.request.allowHardware
 import coil3.request.SuccessResult
 import coil3.toBitmap
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.extensions.metadata
+import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.ui.utils.resize
 
 /*
@@ -107,12 +114,49 @@ import moe.rukamori.archivetune.ui.utils.resize
  * ─────────────────────────────────────────────────────────────────────────────────────
  */
 
+/**
+ * Pure resolution of `(previousIndex, nextIndex)` in a player timeline, accounting for a brief
+ * optimistic skip (`activeMediaId` already moved 1 step ahead/behind while ExoPlayer finishes its
+ * micro-fade). Prevents `nextCover` / `previousCover` from locking onto the current track.
+ */
+internal fun resolveNeighbourIndices(
+    currentMediaId: String?,
+    previousIndex: Int,
+    previousMediaId: String?,
+    nextIndex: Int,
+    nextMediaId: String?,
+    activeMediaId: String?,
+    previousOf: (Int) -> Int,
+    nextOf: (Int) -> Int,
+): Pair<Int, Int> {
+    if (activeMediaId == null || activeMediaId == currentMediaId) {
+        return previousIndex to nextIndex
+    }
+    if (nextIndex != C.INDEX_UNSET && activeMediaId == nextMediaId) {
+        return previousOf(nextIndex) to nextOf(nextIndex)
+    }
+    if (previousIndex != C.INDEX_UNSET && activeMediaId == previousMediaId) {
+        return previousOf(previousIndex) to nextOf(previousIndex)
+    }
+    return previousIndex to nextIndex
+}
+
+/** Maps Media3's `REPEAT_MODE_ONE` to `REPEAT_MODE_OFF` for track-skip neighbour navigation. */
+internal fun navigationRepeatMode(repeatMode: Int): Int =
+    if (repeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_OFF else repeatMode
+
 /** Covers of the tracks before and after the current one (null where there is none). */
 fun Player.neighbourArtwork(
+    activeMediaId: String? = null,
     peekEnrichedAlbumUrl: (albumKey: String?, albumAlias: String?) -> String? = { _, _ -> null },
 ): Pair<String?, String?> {
+    fun mediaIdAt(index: Int): String? {
+        if (index == C.INDEX_UNSET || index !in 0 until mediaItemCount) return null
+        val item = getMediaItemAt(index)
+        return item.metadata?.id ?: item.mediaId
+    }
     fun at(index: Int): String? {
-        if (index == C.INDEX_UNSET) return null
+        if (index == C.INDEX_UNSET || index !in 0 until mediaItemCount) return null
         val item = getMediaItemAt(index)
         return app.vibra.player.resolvePreferredCoverUrl(
             metadata = item.metadata,
@@ -120,7 +164,108 @@ fun Player.neighbourArtwork(
             fallbackUrl = item.mediaMetadata.artworkUri?.toString(),
         )
     }
-    return at(previousMediaItemIndex) to at(nextMediaItemIndex)
+    val timeline = currentTimeline
+    val navRepeatMode = navigationRepeatMode(repeatMode)
+    val baseIdx =
+        resolveActiveWindowIndex(
+            currentIndex = currentMediaItemIndex,
+            activeMediaId = activeMediaId,
+            maxSteps = SkipTransitionStackMath.MAX_OUTGOING_LAYERS + 1,
+            mediaIdAt = ::mediaIdAt,
+            previousOf = { idx ->
+                if (!timeline.isEmpty && idx in 0 until timeline.windowCount) {
+                    timeline.getPreviousWindowIndex(idx, navRepeatMode, shuffleModeEnabled)
+                } else {
+                    C.INDEX_UNSET
+                }
+            },
+            nextOf = { idx ->
+                if (!timeline.isEmpty && idx in 0 until timeline.windowCount) {
+                    timeline.getNextWindowIndex(idx, navRepeatMode, shuffleModeEnabled)
+                } else {
+                    C.INDEX_UNSET
+                }
+            },
+        )
+    val prevIdx =
+        if (!timeline.isEmpty && baseIdx in 0 until timeline.windowCount) {
+            timeline.getPreviousWindowIndex(baseIdx, navRepeatMode, shuffleModeEnabled)
+        } else {
+            previousMediaItemIndex
+        }
+    val nextIdx =
+        if (!timeline.isEmpty && baseIdx in 0 until timeline.windowCount) {
+            timeline.getNextWindowIndex(baseIdx, navRepeatMode, shuffleModeEnabled)
+        } else {
+            nextMediaItemIndex
+        }
+    return at(prevIdx) to at(nextIdx)
+}
+
+/**
+ * Resolves the window index corresponding to [activeMediaId] by walking up to [maxSteps] forward
+ * or backward from [currentIndex] when rapid consecutive skips outpace ExoPlayer's micro-fade.
+ */
+internal fun resolveActiveWindowIndex(
+    currentIndex: Int,
+    activeMediaId: String?,
+    maxSteps: Int,
+    mediaIdAt: (Int) -> String?,
+    previousOf: (Int) -> Int,
+    nextOf: (Int) -> Int,
+): Int {
+    if (activeMediaId == null || currentIndex == C.INDEX_UNSET || mediaIdAt(currentIndex) == activeMediaId) {
+        return currentIndex
+    }
+    var fwd = currentIndex
+    var bwd = currentIndex
+    for (i in 0 until maxSteps) {
+        fwd = nextOf(fwd)
+        if (fwd != C.INDEX_UNSET && mediaIdAt(fwd) == activeMediaId) return fwd
+        bwd = previousOf(bwd)
+        if (bwd != C.INDEX_UNSET && mediaIdAt(bwd) == activeMediaId) return bwd
+    }
+    return currentIndex
+}
+
+/**
+ * Resolves the next (`forward = true`) or previous (`forward = false`) track's [MediaMetadata]
+ * relative to [activeMediaId], walking up to [maxSteps] ahead/behind when rapid consecutive skips
+ * outpace ExoPlayer's micro-fade transition.
+ */
+internal fun Player.resolveSkipTargetMetadata(
+    forward: Boolean,
+    activeMediaId: String?,
+    maxSteps: Int = SkipTransitionStackMath.MAX_OUTGOING_LAYERS + 1,
+): MediaMetadata? {
+    val timeline = currentTimeline
+    if (timeline.isEmpty || mediaItemCount == 0) return null
+    val navRepeatMode = navigationRepeatMode(repeatMode)
+    fun mediaIdAt(index: Int): String? {
+        if (index == C.INDEX_UNSET || index !in 0 until mediaItemCount) return null
+        val item = getMediaItemAt(index)
+        return item.metadata?.id ?: item.mediaId
+    }
+    fun step(index: Int, dirForward: Boolean): Int {
+        if (index == C.INDEX_UNSET || index !in 0 until timeline.windowCount) return C.INDEX_UNSET
+        return if (dirForward) {
+            timeline.getNextWindowIndex(index, navRepeatMode, shuffleModeEnabled)
+        } else {
+            timeline.getPreviousWindowIndex(index, navRepeatMode, shuffleModeEnabled)
+        }
+    }
+    val baseIdx =
+        resolveActiveWindowIndex(
+            currentIndex = currentMediaItemIndex,
+            activeMediaId = activeMediaId,
+            maxSteps = maxSteps,
+            mediaIdAt = ::mediaIdAt,
+            previousOf = { idx -> step(idx, dirForward = false) },
+            nextOf = { idx -> step(idx, dirForward = true) },
+        )
+    val targetIdx = step(baseIdx, dirForward = forward)
+    if (targetIdx == C.INDEX_UNSET || targetIdx !in 0 until mediaItemCount) return null
+    return getMediaItemAt(targetIdx).metadata
 }
 
 /** Loads the neighbours' covers in both sizes the stage draws, so a change never waits. */
@@ -150,18 +295,508 @@ fun PrefetchCovers(urls: List<String?>) {
 }
 
 /**
- * Set by the swipe gesture right before it changes track: the incoming page is already
- * on screen, so the next cover change must not cross-fade again.
+ * Set by the swipe gesture or Next/Previous skip buttons right before changing track:
+ * - [fromSwipe]: the incoming page is already on screen, so the next cover change must not cross-fade again.
+ * - [skipDirection]: `+1` (Next) or `-1` (Previous) to animate the track change with horizontal
+ *   cover+backdrop parallax instead of a static cross-dissolve.
  */
 class CoverHandoff {
     var fromSwipe = false
+    var skipDirection = 0
 }
+
+/**
+ * Single animated cover + backdrop layer participating in a [PlayerSkipTransitionController] stack.
+ * Keyed by [id] so consecutive tracks from the same album (identical [url]) still stack cleanly.
+ */
+@Stable
+internal class SkipTransitionLayer(
+    val id: Long,
+    val url: String?,
+    val mediaId: String?,
+    val direction: Int,
+    initialProgress: Float,
+    val touchYFraction: Float = 0.5f,
+    initialBulgeNorm: Float = 0f,
+) {
+    val progressAnim = Animatable(initialProgress.coerceIn(0f, 1f))
+    val progress: Float get() = progressAnim.value
+    val bulgeNormAnim = Animatable(initialBulgeNorm.coerceIn(-1f, 1f))
+    val bulgeNorm: Float get() = bulgeNormAnim.value
+    var settled by mutableStateOf(initialProgress >= SkipTransitionStackMath.SETTLED_PROGRESS_EPSILON)
+    var job: Job? = null
+    var bulgeJob: Job? = null
+
+    fun cancel() {
+        job?.cancel()
+        job = null
+        bulgeJob?.cancel()
+        bulgeJob = null
+    }
+}
+
+/**
+ * Unified, stackable controller for horizontal Player skip transitions — shared identically by
+ * interactive swipes, Next/Previous buttons, and rapid overlapping skips.
+ *
+ * - Dragging writes [dragOffsetPx], [dragTouchYFraction], and [dragBulgeNorm] synchronously
+ *   (zero coroutines per pointer event).
+ * - Committing a swipe or tapping Next/Previous promotes the previous page into [outgoingLayers]
+ *   (preserving its in-flight progress & coroutine) and launches a new [currentLayer] on top.
+ * - Pose evaluation reads exclusively inside `graphicsLayer {}` / `drawBehind {}` (0 recompositions
+ *   per frame, zero list allocations) via [PlayerSkipTransition].
+ */
+@Stable
+internal class PlayerSkipTransitionController {
+    val outgoingLayers = mutableStateListOf<SkipTransitionLayer>()
+    var currentLayer by mutableStateOf<SkipTransitionLayer?>(null)
+        private set
+    var dragOffsetPx by mutableFloatStateOf(0f)
+        private set
+    var dragTouchYFraction by mutableFloatStateOf(0.5f)
+        private set
+    var dragBulgeNorm by mutableFloatStateOf(0f)
+        private set
+
+    private val dragAnim = Animatable(0f)
+    private val dragBulgeAnim = Animatable(0f)
+    private var dragSettleJob: Job? = null
+    private var dragBulgeJob: Job? = null
+    private var nextLayerId = 1L
+
+    /** Last track initiated by this controller so external track changes (e.g. queue tap) clear cleanly. */
+    internal var lastInitiatedUrl: String? = null
+        private set
+    internal var lastInitiatedMediaId: String? = null
+        private set
+
+    val isStackAnimating: Boolean
+        get() = outgoingLayers.isNotEmpty() || currentLayer != null
+
+    val isActive: Boolean
+        get() = isStackAnimating || dragOffsetPx != 0f
+
+    /** Outgoing URL to keep pinned for backdrop/accent while a new button-skip layer awaits Frame 0 readiness. */
+    val pendingOutgoingUrl: String?
+        get() = currentLayer?.takeIf { it.progress <= 0.001f }?.let { outgoingLayers.lastOrNull()?.url }
+
+    fun startDrag(touchYFraction: Float = 0.5f): Boolean {
+        dragSettleJob?.cancel()
+        dragSettleJob = null
+        dragBulgeJob?.cancel()
+        dragBulgeJob = null
+        dragTouchYFraction = touchYFraction.coerceIn(0f, 1f)
+        if (dragOffsetPx == 0f) {
+            dragBulgeNorm = 0f
+        }
+        return true
+    }
+
+    fun dragTo(
+        value: Float,
+        touchYFraction: Float = dragTouchYFraction,
+        bulgeNorm: Float = dragBulgeNorm,
+    ) {
+        dragOffsetPx = value
+        dragTouchYFraction = touchYFraction.coerceIn(0f, 1f)
+        dragBulgeNorm = bulgeNorm.coerceIn(-1f, 1f)
+    }
+
+    fun settleDragToRest(
+        scope: CoroutineScope,
+        spec: FiniteAnimationSpec<Float>,
+        initialVelocity: Float = 0f,
+        reducedMotion: Boolean = false,
+    ) {
+        dragSettleJob?.cancel()
+        val startOffset = dragOffsetPx
+        val startSign = kotlin.math.sign(startOffset)
+        dragSettleJob =
+            scope.launch {
+                if (startSign == 0f || reducedMotion) {
+                    dragAnim.snapTo(0f)
+                    dragOffsetPx = 0f
+                    return@launch
+                }
+                dragAnim.snapTo(startOffset)
+                var crossedZero = false
+                try {
+                    dragAnim.animateTo(0f, spec, initialVelocity = initialVelocity) {
+                        val clamped = SkipTransitionStackMath.clampSettleWithoutZeroCross(startSign, value)
+                        dragOffsetPx = clamped
+                        if (clamped == 0f && value != 0f) {
+                            crossedZero = true
+                            throw kotlinx.coroutines.CancellationException("Drag settle reached zero")
+                        }
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    if (!crossedZero) throw cancelled
+                    dragAnim.snapTo(0f)
+                    dragOffsetPx = 0f
+                }
+            }
+        dragBulgeJob?.cancel()
+        if (dragBulgeNorm != 0f) {
+            dragBulgeJob =
+                scope.launch {
+                    dragBulgeAnim.snapTo(dragBulgeNorm)
+                    if (reducedMotion) {
+                        dragBulgeAnim.snapTo(0f)
+                        dragBulgeNorm = 0f
+                    } else {
+                        dragBulgeAnim.animateTo(
+                            targetValue = 0f,
+                            animationSpec =
+                                VibraMotion.skipBulgeReturnSpec(
+                                    reducedMotion = false,
+                                    dampingRatio = ElasticSeamTokens.BULGE_RETURN_DAMPING,
+                                    stiffness = ElasticSeamTokens.BULGE_RETURN_STIFFNESS,
+                                ),
+                        ) {
+                            dragBulgeNorm = value
+                        }
+                    }
+                }
+        }
+    }
+
+    fun cancelDrag() {
+        dragSettleJob?.cancel()
+        dragSettleJob = null
+        dragBulgeJob?.cancel()
+        dragBulgeJob = null
+        dragOffsetPx = 0f
+        dragBulgeNorm = 0f
+    }
+
+    /**
+     * Starts (or stacks) a horizontal skip transition atomically on Frame 0.
+     * Used identically by Next/Previous button taps (`initialProgress = 0f`, `awaitReady = true`,
+     * `initialBulgeNorm = null`) and committed interactive swipes (`initialProgress = dragProgress`,
+     * `initialVelocity = fling`, `awaitReady = false`, `initialBulgeNorm = dragBulgeNorm`).
+     */
+    fun beginSkip(
+        scope: CoroutineScope,
+        outgoingUrl: String?,
+        outgoingMediaId: String?,
+        incomingUrl: String?,
+        incomingMediaId: String?,
+        direction: Int,
+        initialProgress: Float = 0f,
+        initialVelocity: Float = 0f,
+        touchYFraction: Float = 0.42f,
+        initialBulgeNorm: Float? = null,
+        awaitReady: Boolean = true,
+        reducedMotion: Boolean = false,
+        transition: PlayerSkipTransition = PlayerSkipTransitions.Default,
+        crossfade: CoverCrossfade? = null,
+        backdropBaker: BackdropBaker? = null,
+    ) {
+        if (direction == 0) return
+        cancelDrag()
+        lastInitiatedUrl = incomingUrl
+        lastInitiatedMediaId = incomingMediaId
+
+        val existing = currentLayer
+        if (existing != null) {
+            if (existing.progress > 0.001f) {
+                outgoingLayers.add(existing)
+                trimOutgoingCap()
+            } else {
+                existing.cancel()
+            }
+        } else {
+            outgoingLayers.add(
+                SkipTransitionLayer(
+                    id = nextLayerId++,
+                    url = outgoingUrl,
+                    mediaId = outgoingMediaId,
+                    direction = 0,
+                    initialProgress = 1f,
+                ),
+            )
+            trimOutgoingCap()
+        }
+
+        val clampedStart = initialProgress.coerceIn(0f, 1f)
+        val clampedTouchY = touchYFraction.coerceIn(0f, 1f)
+        val startBulge = (initialBulgeNorm ?: 0f).coerceIn(-1f, 1f)
+        val incoming =
+            SkipTransitionLayer(
+                id = nextLayerId++,
+                url = incomingUrl,
+                mediaId = incomingMediaId,
+                direction = direction,
+                initialProgress = clampedStart,
+                touchYFraction = clampedTouchY,
+                initialBulgeNorm = startBulge,
+            )
+        currentLayer = incoming
+        incoming.job =
+            scope.launch {
+                if (awaitReady && !reducedMotion) {
+                    withTimeoutOrNull(SkipReadyTimeoutMillis) {
+                        snapshotFlow {
+                            val coverReady = crossfade == null || crossfade.drawn == incomingUrl
+                            val backdropReady =
+                                backdropBaker == null || incomingUrl == null || backdropBaker.bitmap(incomingUrl) != null
+                            coverReady && backdropReady
+                        }.first { it }
+                    }
+                }
+                if (reducedMotion) {
+                    incoming.bulgeNormAnim.snapTo(0f)
+                    incoming.progressAnim.snapTo(1f)
+                } else {
+                    if (transition.requiresAgslShader) {
+                        incoming.bulgeJob?.cancel()
+                        incoming.bulgeJob =
+                            scope.launch {
+                                val returnSpec =
+                                    VibraMotion.skipBulgeReturnSpec(
+                                        reducedMotion = false,
+                                        dampingRatio = ElasticSeamTokens.BULGE_RETURN_DAMPING,
+                                        stiffness = ElasticSeamTokens.BULGE_RETURN_STIFFNESS,
+                                    )
+                                if (initialBulgeNorm == null) {
+                                    // Button-triggered skip: brief directional bow in travel direction,
+                                    // then elastic spring release back to straight seam.
+                                    val impulse =
+                                        (if (direction > 0) -1f else 1f) * ElasticSeamTokens.BUTTON_BULGE_IMPULSE
+                                    incoming.bulgeNormAnim.animateTo(
+                                        targetValue = impulse,
+                                        animationSpec =
+                                            tween(
+                                                durationMillis = ElasticSeamTokens.BUTTON_BULGE_IMPULSE_MS,
+                                                easing = FastOutSlowInEasing,
+                                            ),
+                                    )
+                                }
+                                incoming.bulgeNormAnim.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = returnSpec,
+                                )
+                            }
+                    }
+                    incoming.progressAnim.animateTo(
+                        targetValue = 1f,
+                        animationSpec =
+                            VibraMotion.skipTransitionSpec(
+                                reducedMotion = false,
+                                dampingRatio = transition.settleDampingRatio,
+                                stiffness = transition.settleStiffness,
+                            ),
+                        initialVelocity = initialVelocity.coerceAtLeast(0f),
+                    )
+                }
+                incoming.settled = true
+                pruneSettledLayers(transition)
+            }
+    }
+
+    fun matchesInitiatedTrack(
+        url: String?,
+        mediaId: String?,
+    ): Boolean = (mediaId != null && mediaId == lastInitiatedMediaId) || (url != null && url == lastInitiatedUrl)
+
+    /** True if [mediaId] belongs to any layer currently in-flight (prevents intermediate ExoPlayer emissions from aborting rapid stacked skips). */
+    fun tracksMediaId(mediaId: String?): Boolean {
+        if (mediaId == null) return false
+        if (mediaId == lastInitiatedMediaId || currentLayer?.mediaId == mediaId) return true
+        return outgoingLayers.any { it.mediaId == mediaId }
+    }
+
+    fun clear() {
+        cancelDrag()
+        outgoingLayers.forEach { it.cancel() }
+        outgoingLayers.clear()
+        currentLayer?.cancel()
+        currentLayer = null
+        lastInitiatedUrl = null
+        lastInitiatedMediaId = null
+    }
+
+    fun poseForOutgoing(
+        outgoingIndex: Int,
+        viewportWidthPx: Float,
+        dragTowardAllowedNeighbour: Boolean,
+        transition: PlayerSkipTransition,
+        density: Float = 1f,
+        reducedMotion: Boolean = false,
+        isUrlOpaque: (String?) -> Boolean = { false },
+        dragPreviewUrl: String? = null,
+    ): SkipPagePose =
+        evaluateVirtualStack(
+            targetIndex = outgoingIndex,
+            viewportWidthPx = viewportWidthPx,
+            dragTowardAllowedNeighbour = dragTowardAllowedNeighbour,
+            transition = transition,
+            density = density,
+            reducedMotion = reducedMotion,
+            isUrlOpaque = isUrlOpaque,
+            dragPreviewUrl = dragPreviewUrl,
+        )
+
+    fun poseForCurrent(
+        viewportWidthPx: Float,
+        dragTowardAllowedNeighbour: Boolean,
+        transition: PlayerSkipTransition,
+        density: Float = 1f,
+        reducedMotion: Boolean = false,
+        isUrlOpaque: (String?) -> Boolean = { false },
+        dragPreviewUrl: String? = null,
+    ): SkipPagePose =
+        evaluateVirtualStack(
+            targetIndex = outgoingLayers.size,
+            viewportWidthPx = viewportWidthPx,
+            dragTowardAllowedNeighbour = dragTowardAllowedNeighbour,
+            transition = transition,
+            density = density,
+            reducedMotion = reducedMotion,
+            isUrlOpaque = isUrlOpaque,
+            dragPreviewUrl = dragPreviewUrl,
+        )
+
+    fun poseForDragPreview(
+        viewportWidthPx: Float,
+        transition: PlayerSkipTransition,
+        density: Float = 1f,
+        reducedMotion: Boolean = false,
+    ): SkipPagePose {
+        val (p, dir) = SkipTransitionStackMath.swipeProgressAndDirection(dragOffsetPx, viewportWidthPx)
+        if (dir == 0) return SkipPagePose.Identity
+        return transition.incomingPose(
+            progress = p,
+            direction = dir,
+            viewportWidthPx = viewportWidthPx,
+            reducedMotion = reducedMotion,
+            density = density,
+            touchYFraction = dragTouchYFraction,
+            bulgeNorm = dragBulgeNorm,
+        )
+    }
+
+    private fun evaluateVirtualStack(
+        targetIndex: Int,
+        viewportWidthPx: Float,
+        dragTowardAllowedNeighbour: Boolean,
+        transition: PlayerSkipTransition,
+        density: Float,
+        reducedMotion: Boolean,
+        isUrlOpaque: (String?) -> Boolean,
+        dragPreviewUrl: String?,
+    ): SkipPagePose {
+        val outCount = outgoingLayers.size
+        val hasDrag = dragOffsetPx != 0f
+        val includeDragAsTransition = hasDrag && dragTowardAllowedNeighbour
+        val totalCount = outCount + 1 + if (includeDragAsTransition) 1 else 0
+        val (dragProgress, dragDir) =
+            if (includeDragAsTransition) {
+                SkipTransitionStackMath.swipeProgressAndDirection(dragOffsetPx, viewportWidthPx)
+            } else {
+                0f to 0
+            }
+        val activeCurrent = currentLayer
+        val basePose =
+            SkipTransitionStackMath.evaluateLayerPoseIndexed(
+                layerIndex = targetIndex,
+                layerCount = totalCount,
+                progressAt = { idx ->
+                    when {
+                        idx < outCount -> outgoingLayers[idx].progress
+                        idx == outCount -> activeCurrent?.progress ?: 1f
+                        else -> dragProgress
+                    }
+                },
+                directionAt = { idx ->
+                    when {
+                        idx < outCount -> outgoingLayers[idx].direction
+                        idx == outCount -> activeCurrent?.direction ?: 0
+                        else -> dragDir
+                    }
+                },
+                touchYFractionAt = { idx ->
+                    when {
+                        idx < outCount -> outgoingLayers[idx].touchYFraction
+                        idx == outCount -> activeCurrent?.touchYFraction ?: 0.5f
+                        else -> dragTouchYFraction
+                    }
+                },
+                bulgeNormAt = { idx ->
+                    when {
+                        idx < outCount -> outgoingLayers[idx].bulgeNorm
+                        idx == outCount -> activeCurrent?.bulgeNorm ?: 0f
+                        else -> dragBulgeNorm
+                    }
+                },
+                isOpaqueAt = { idx ->
+                    val layerUrl =
+                        when {
+                            idx < outCount -> outgoingLayers[idx].url
+                            idx == outCount -> activeCurrent?.url
+                            else -> dragPreviewUrl
+                        }
+                    isUrlOpaque(layerUrl)
+                },
+                transition = transition,
+                viewportWidthPx = viewportWidthPx,
+                density = density,
+                reducedMotion = reducedMotion,
+            )
+        // Rubber-band feedback at queue bounds (dragOffsetPx already scaled by 0.25x resistance).
+        return if (hasDrag && !dragTowardAllowedNeighbour && targetIndex == outCount) {
+            basePose.copy(containerTranslationX = basePose.containerTranslationX + dragOffsetPx)
+        } else {
+            basePose
+        }
+    }
+
+    private fun trimOutgoingCap() {
+        while (outgoingLayers.size > SkipTransitionStackMath.MAX_OUTGOING_LAYERS) {
+            outgoingLayers.removeAt(0).cancel()
+        }
+    }
+
+    private fun pruneSettledLayers(transition: PlayerSkipTransition) {
+        val top = currentLayer
+        if (top != null && (top.settled || top.progress >= SkipTransitionStackMath.SETTLED_PROGRESS_EPSILON)) {
+            if (transition.incomingOccludesBelowAtRest || outgoingLayers.all { it.settled || it.progress >= SkipTransitionStackMath.SETTLED_PROGRESS_EPSILON }) {
+                outgoingLayers.forEach { it.cancel() }
+                outgoingLayers.clear()
+                currentLayer = null
+                return
+            }
+        }
+        if (transition.incomingOccludesBelowAtRest && outgoingLayers.size > 1) {
+            var pruneFloor = 0
+            for (i in outgoingLayers.lastIndex downTo 1) {
+                val layer = outgoingLayers[i]
+                if (layer.settled || layer.progress >= SkipTransitionStackMath.SETTLED_PROGRESS_EPSILON) {
+                    pruneFloor = i
+                    break
+                }
+            }
+            if (pruneFloor > 0) {
+                repeat(pruneFloor) {
+                    outgoingLayers.removeAt(0).cancel()
+                }
+            }
+        }
+        if (currentLayer == null && outgoingLayers.isNotEmpty()) {
+            outgoingLayers.forEach { it.cancel() }
+            outgoingLayers.clear()
+        }
+    }
+}
+
+private const val SkipReadyTimeoutMillis = 450L
 
 /** Frame-0 snapshot of a cover crossfade returned by [rememberCoverCrossfade]. */
 @Immutable
 data class CoverCrossfadeFrame(
     val state: CoverCrossfade,
     val fadingUrl: String?,
+    val skipDirection: Int = 0,
 )
 
 /** The previous cover while it dissolves after a track change, and its opacity. */
@@ -175,6 +810,7 @@ class CoverCrossfade internal constructor(
     internal var alphaOwnerToken: Int = 0
     internal var settledFadeToken by mutableIntStateOf(0)
     internal var activeIsSameTrackUpgrade: Boolean = false
+    internal var activeSkipDirection: Int = 0
     internal val alpha = Animatable(0f)
 
     /** The URL whose large cover is on screen (see [onCoverDrawn]). */
@@ -182,6 +818,18 @@ class CoverCrossfade internal constructor(
 
     /** 1 → 0 while the outgoing cover dissolves (read in draw); 1 until [LaunchedEffect] owns the new fade. */
     fun fadingAlpha(): Float = if (activeFadeToken != alphaOwnerToken) 1f else alpha.value
+
+    /** True while a button-triggered horizontal parallax skip transition is actively animating. */
+    fun isParallaxActive(): Boolean =
+        activeSkipDirection != 0 && settledFadeToken < activeFadeToken && fadingAlpha() > 0.001f
+
+    /** Immediately settles any active crossfade or button-skip parallax (e.g. when a swipe drag starts). */
+    fun cancelActiveTransition() {
+        settledFadeToken = activeFadeToken
+        activeFadingUrl = null
+        activeIsSameTrackUpgrade = false
+        activeSkipDirection = 0
+    }
 
     /** The player's cover reports that [url]'s image is on screen. */
     fun onCoverDrawn(url: String?) {
@@ -224,7 +872,17 @@ fun rememberCoverCrossfade(
     mediaId: String? = null,
 ): CoverCrossfadeFrame {
     val crossfade = remember { CoverCrossfade(url, mediaId) }
+    val reducedMotion = rememberReducedMotion()
     val urlChanged = url != crossfade.currentUrl
+    val mediaChanged = mediaId != null && mediaId != crossfade.currentMediaId
+    val sameUrlButtonSkip =
+        !urlChanged &&
+            mediaChanged &&
+            !suppressCrossfade &&
+            !reducedMotion &&
+            !handoff.fromSwipe &&
+            handoff.skipDirection != 0 &&
+            url != null
     val currentEffectiveFading =
         if (!suppressCrossfade && crossfade.settledFadeToken < crossfade.activeFadeToken) {
             crossfade.activeFadingUrl
@@ -245,11 +903,13 @@ fun rememberCoverCrossfade(
                 fromSwipe = handoff.fromSwipe,
                 suppressCrossfade = false,
             )
+        } else if (sameUrlButtonSkip) {
+            url
         } else {
             currentEffectiveFading
         }
     val effectiveToken =
-        if (urlChanged && effectiveFading != null) {
+        if ((urlChanged || sameUrlButtonSkip) && effectiveFading != null) {
             crossfade.activeFadeToken + 1
         } else {
             crossfade.activeFadeToken
@@ -257,8 +917,20 @@ fun rememberCoverCrossfade(
     val sameTrackUpgrade =
         if (urlChanged) {
             mediaId != null && mediaId == crossfade.currentMediaId && effectiveFading != null
+        } else if (sameUrlButtonSkip) {
+            false
         } else {
             crossfade.activeIsSameTrackUpgrade
+        }
+    val effectiveSkipDirection =
+        if (suppressCrossfade || reducedMotion || effectiveFading == null) {
+            0
+        } else if (urlChanged || sameUrlButtonSkip) {
+            if (!sameTrackUpgrade && !handoff.fromSwipe) handoff.skipDirection else 0
+        } else if (crossfade.settledFadeToken < crossfade.activeFadeToken) {
+            crossfade.activeSkipDirection
+        } else {
+            0
         }
 
     SideEffect {
@@ -266,8 +938,9 @@ fun rememberCoverCrossfade(
             crossfade.settledFadeToken = crossfade.activeFadeToken
             crossfade.activeFadingUrl = null
             crossfade.activeIsSameTrackUpgrade = false
+            crossfade.activeSkipDirection = 0
         }
-        if (urlChanged) {
+        if (urlChanged || sameUrlButtonSkip) {
             if (handoff.fromSwipe && crossfade.drawn != url) {
                 crossfade.drawn = null
             }
@@ -276,13 +949,16 @@ fun rememberCoverCrossfade(
             crossfade.activeFadingUrl = effectiveFading
             crossfade.activeFadeToken = effectiveToken
             crossfade.activeIsSameTrackUpgrade = sameTrackUpgrade
+            crossfade.activeSkipDirection = effectiveSkipDirection
             handoff.fromSwipe = false
-        } else if (mediaId != null && crossfade.currentMediaId != mediaId) {
+            handoff.skipDirection = 0
+        } else if (mediaChanged) {
             crossfade.currentMediaId = mediaId
+            handoff.fromSwipe = false
+            handoff.skipDirection = 0
         }
     }
 
-    val reducedMotion = rememberReducedMotion()
     LaunchedEffect(url, effectiveToken, reducedMotion, suppressCrossfade) {
         if (suppressCrossfade) {
             crossfade.alpha.snapTo(0f)
@@ -310,15 +986,23 @@ fun rememberCoverCrossfade(
                 }.first { it }
             }
         }
-        if (reducedMotion) {
+        val backdropReadyAfterWait = backdropBaker == null || url == null || backdropBaker.bitmap(url) != null
+        if (reducedMotion || (effectiveSkipDirection != 0 && !backdropReadyAfterWait)) {
             crossfade.alpha.snapTo(0f)
+        } else if (effectiveSkipDirection != 0) {
+            crossfade.alpha.animateTo(0f, VibraMotion.skipParallaxSpec(reducedMotion = false))
         } else {
             crossfade.alpha.animateTo(0f, VibraMotion.dissolveSpec(reducedMotion = false))
         }
         crossfade.settledFadeToken = effectiveToken
         crossfade.activeIsSameTrackUpgrade = false
+        crossfade.activeSkipDirection = 0
     }
-    return CoverCrossfadeFrame(state = crossfade, fadingUrl = effectiveFading)
+    return CoverCrossfadeFrame(
+        state = crossfade,
+        fadingUrl = effectiveFading,
+        skipDirection = effectiveSkipDirection,
+    )
 }
 
 /**
@@ -514,18 +1198,21 @@ fun CoverExtension(
     var toBlurred by remember { mutableStateOf(bakedBlurred) }
     val mix = remember { Animatable(1f) }
     val animationsDisabled = rememberReducedMotion()
-    // Decided in the composition that changes the track: the baked image arrives later, when
-    // the signals behind [dissolve] (a swipe handoff) have already been reset.
+    // Decided in the composition that changes the track (a swipe handoff resets dissolve() right
+    // after), and also respects a live switch to direct handoff when button-skip parallax activates
+    // once the incoming backdrop finishes baking.
     val dissolveThisChange = remember(url) { dissolve() }
-    LaunchedEffect(baked, useSyncedClock) {
+    val shouldDissolve = dissolveThisChange && dissolve()
+    LaunchedEffect(baked, useSyncedClock, shouldDissolve) {
         if (baked == null || baked === to) return@LaunchedEffect
+        val isInitialReveal = to == null
         if (useSyncedClock) {
             from = null
             fromBlurred = null
             to = baked
             toBlurred = baker.blurredBitmap(url)
             mix.snapTo(1f)
-        } else if (to != null && dissolveThisChange && !animationsDisabled) {
+        } else if (!animationsDisabled && (isInitialReveal || shouldDissolve)) {
             from = to
             fromBlurred = toBlurred
             mix.snapTo(0f)
@@ -542,7 +1229,7 @@ fun CoverExtension(
             mix.snapTo(1f)
         }
     }
-    if (!useSyncedClock && to == null) return
+    if (!useSyncedClock && to == null && baked == null) return
     Canvas(
         modifier
             .fillMaxSize()
@@ -567,6 +1254,13 @@ fun CoverExtension(
                 val inBlur = bakedBlurred
                 if (outBlur != null) drawStretched(outBlur, alpha = over)
                 if (inBlur != null && inAlpha > 0.001f) drawStretched(inBlur, alpha = over * inAlpha)
+            }
+        } else if (!shouldDissolve && to != null && baked != null) {
+            // Direct handoff (swipe or button parallax skip): draw the incoming baked backdrop
+            // on Frame 0 before LaunchedEffect updates `to`, avoiding a 1-frame flash of the old track.
+            drawStretched(baked)
+            if (over > 0.001f) {
+                bakedBlurred?.let { drawStretched(it, alpha = over) }
             }
         } else {
             // The new image fades in over the old one, which stays fully opaque below it.
@@ -656,6 +1350,13 @@ class BackdropBaker internal constructor(
 
     /** The same backdrop with every level at full blur (behind lyrics and queue), or null while it is being made. */
     fun blurredBitmap(url: String?): ImageBitmap? = url?.let { bakedBlurred[it] }
+
+    /** Marks cached bakes stale after a live UI tuner change without flashing empty. */
+    fun invalidateForTuner() {
+        generation++
+        bakedGeneration.clear()
+        bakedBlurredGeneration.clear()
+    }
 
     /** Marks prior bakes stale on geometry change (without flashing empty) and re-bakes [urls]. */
     suspend fun bake(
@@ -754,7 +1455,10 @@ class BackdropBaker internal constructor(
         val root = graphicsContext.createGraphicsLayer()
         try {
             val small = IntSize((size.width * BakeScale).roundToInt().coerceAtLeast(1), (size.height * BakeScale).roundToInt().coerceAtLeast(1))
-            val blur = with(density) { (if (levels == 1) OverlayBackdropBlur else BackdropBlur).toPx() }
+            val blur =
+                with(density) {
+                    (if (levels == 1) OverlayBackdropBlur else app.vibra.ui.tuner.PlayerUiTunerBridge.backdropBlurDp(BackdropBlur)).toPx()
+                }
             root.record(density, LayoutDirection.Ltr, small) {
                 drawBackdrop(
                     pictureLayers = pictureLayers,
@@ -824,10 +1528,23 @@ internal const val BackdropBlurLevels = 4
  */
 private val BackdropBlurEffectCache = LruCache<Int, BlurEffect>(24)
 
-private fun cachedBackdropBlurEffect(radiusPx: Float): BlurEffect {
-    val key = (radiusPx * 4f).roundToInt().coerceAtLeast(1)
+private fun tileModeOrdinal(tileMode: TileMode): Int =
+    when (tileMode) {
+        TileMode.Clamp -> 0
+        TileMode.Decal -> 1
+        TileMode.Mirror -> 2
+        TileMode.Repeated -> 3
+        else -> 0
+    }
+
+private fun cachedBackdropBlurEffect(
+    radiusPx: Float,
+    tileMode: TileMode = TileMode.Clamp,
+): BlurEffect {
+    val quantized = (radiusPx * 4f).roundToInt().coerceAtLeast(1)
+    val key = (quantized shl 3) or tileModeOrdinal(tileMode)
     return BackdropBlurEffectCache.get(key)
-        ?: BlurEffect(key / 4f, key / 4f, TileMode.Clamp).also { BackdropBlurEffectCache.put(key, it) }
+        ?: BlurEffect(quantized / 4f, quantized / 4f, tileMode).also { BackdropBlurEffectCache.put(key, it) }
 }
 
 private data class BlurMaskBrushKey(
@@ -860,6 +1577,7 @@ private data class ToneEffectCacheKey(
     val sourceColor: Color,
     val lightBottom: Boolean,
     val fullField: Boolean,
+    val tunerFingerprint: Long = 0L,
 )
 
 private val ToneRenderEffectCache = WeakHashMap<StudioAToneShader, Pair<ToneEffectCacheKey, RenderEffect>>()
@@ -873,7 +1591,16 @@ private fun cachedToneRenderEffect(
     lightBottom: Boolean,
     fullField: Boolean,
 ): RenderEffect? {
-    val key = ToneEffectCacheKey(surfaceHeight, slotTop, slotHeight, sourceColor, lightBottom, fullField)
+    val key =
+        ToneEffectCacheKey(
+            surfaceHeight,
+            slotTop,
+            slotHeight,
+            sourceColor,
+            lightBottom,
+            fullField,
+            app.vibra.ui.tuner.PlayerUiTunerBridge.fingerprint(),
+        )
     synchronized(ToneRenderEffectCache) {
         ToneRenderEffectCache[toneShader]?.let { (cachedKey, effect) ->
             if (cachedKey == key) return effect
@@ -932,11 +1659,14 @@ internal fun DrawScope.drawBackdrop(
     picture: DrawScope.(Rect, Rect) -> Unit,
 ) = scale(surfaceScale, Offset.Zero) {
     val small = IntSize((canvas.width * surfaceScale).roundToInt().coerceAtLeast(1), (canvas.height * surfaceScale).roundToInt().coerceAtLeast(1))
+    val blurTileMode = app.vibra.ui.tuner.PlayerUiTunerBridge.backdropBlurTileMode(TileMode.Clamp)
+    val blurAlpha = app.vibra.ui.tuner.PlayerUiTunerBridge.backdropBlurAlpha(1f)
+    val blurTint = app.vibra.ui.tuner.PlayerUiTunerBridge.backdropBlurTint(Color.Transparent)
     val last = pictureLayers.lastIndex
     pictureLayers.forEachIndexed { level, layer ->
         val radius = blur * surfaceScale * (if (level == last) 1f else BlurLevelRadius[level.coerceAtMost(BlurLevelRadius.lastIndex)])
         layer.compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
-        layer.renderEffect = cachedBackdropBlurEffect(radius)
+        layer.renderEffect = cachedBackdropBlurEffect(radius, blurTileMode)
         layer.record(small) {
             scale(surfaceScale, Offset.Zero) {
                 drawArtworkField(slot, canvas, topSpread, picture)
@@ -961,6 +1691,7 @@ internal fun DrawScope.drawBackdrop(
             lightBottom = lightBottom,
             fullField = fullField,
         )
+    toneLayer.alpha = blurAlpha
     toneLayer.renderEffect = toneEffect
     toneLayer.record(small) {
         for (level in last downTo 0) drawLayer(pictureLayers[level])
@@ -971,6 +1702,9 @@ internal fun DrawScope.drawBackdrop(
         }
     }
     scale(1f / surfaceScale, Offset.Zero) { drawLayer(toneLayer) }
+    if (blurTint.alpha > 0.001f) {
+        drawRect(blurTint, size = canvas)
+    }
     if (toneEffect == null) {
         drawFallbackStudioAVeil(
             slot = slot,
@@ -1300,6 +2034,7 @@ internal fun trimCoverImages() {
     BlurMaskBrushCache.evictAll()
     TopScrimBrushCache.evictAll()
     PlainSideBrushCache.evictAll()
+    SkipSeamShaderPool.trim()
     synchronized(ToneRenderEffectCache) { ToneRenderEffectCache.clear() }
 }
 

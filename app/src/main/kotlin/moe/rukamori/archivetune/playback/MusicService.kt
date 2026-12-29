@@ -100,6 +100,7 @@ import app.vibra.power.PowerSave
 import app.vibra.power.PowerSaveLevel
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -143,6 +144,7 @@ import moe.rukamori.archivetune.constants.AudioQualityKey
 import moe.rukamori.archivetune.constants.AutoLoadMoreKey
 import moe.rukamori.archivetune.constants.AutoStartOnBluetoothKey
 import moe.rukamori.archivetune.constants.AutoDjEnabledKey
+import moe.rukamori.archivetune.constants.AutoDjStyleKey
 import moe.rukamori.archivetune.constants.CrossfadeDurationKey
 import moe.rukamori.archivetune.constants.CrossfadeEnabledKey
 import moe.rukamori.archivetune.constants.CrossfadeGaplessKey
@@ -176,7 +178,10 @@ import moe.rukamori.archivetune.constants.MediaSessionConstants.CommandToggleShu
 import moe.rukamori.archivetune.constants.MediaSessionConstants.CommandToggleStartRadio
 import moe.rukamori.archivetune.constants.PauseListenHistoryKey
 import moe.rukamori.archivetune.constants.PauseOnDeviceMuteKey
+import moe.rukamori.archivetune.constants.PlayVideoAsOfficialAudioKey
+import moe.rukamori.archivetune.constants.PlayerArtworkVideoEnabledKey
 import moe.rukamori.archivetune.constants.PlayerVolumeKey
+import moe.rukamori.archivetune.constants.PreferLocalFilesForPlaybackKey
 import moe.rukamori.archivetune.constants.RepeatModeKey
 import moe.rukamori.archivetune.constants.ScrobbleDelayPercentKey
 import moe.rukamori.archivetune.constants.ScrobbleDelaySecondsKey
@@ -212,6 +217,7 @@ import moe.rukamori.archivetune.extensions.toPersistQueue
 import moe.rukamori.archivetune.extensions.toQueue
 import moe.rukamori.archivetune.extensions.togglePlayPause
 import moe.rukamori.archivetune.innertube.YouTube
+import moe.rukamori.archivetune.innertube.classifyInnerTubeError
 import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.innertube.models.WatchEndpoint
 import moe.rukamori.archivetune.innertube.models.response.PlayerResponse
@@ -306,8 +312,9 @@ class MusicService :
     @Inject
     lateinit var androidAutoSettings: AndroidAutoSettingsUseCases
 
+    // Vibra: in-process 10-band EQ DSP state holder (processors are owned per-deck below).
     @Inject
-    lateinit var equalizerPlaybackController: EqualizerPlaybackController
+    lateinit var vibraEqualizerEngine: app.vibra.equalizer.VibraEqualizerEngine
 
     @Inject
     lateinit var resolveAudioStream: ResolveAudioStreamUseCase
@@ -323,6 +330,41 @@ class MusicService :
 
     @Inject
     lateinit var spotifyLibraryRepository: moe.rukamori.archivetune.spotify.SpotifyLibraryRepository
+
+    @Inject
+    lateinit var officialAudioResolver: OfficialAudioResolver
+
+    // Vibra: quality-prioritized local library matcher override store and active-match tracker.
+    @Inject
+    lateinit var localPlaybackOverrideStore: app.vibra.playback.LocalPlaybackOverrideStore
+
+    @Inject
+    lateinit var localPlaybackMatchTracker: app.vibra.playback.LocalPlaybackMatchTracker
+
+    private var playVideoAsOfficialAudio = false
+    private var officialAudioSubstitutionJob: Job? = null
+    private var officialAudioSubstitutionPending = false
+    // Vibra: bounded LRU mapping official audio mediaId -> original music video MediaItem for playback error fallback.
+    private val officialAudioSources =
+        object : LinkedHashMap<String, MediaItem>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MediaItem>?): Boolean =
+                size > MAX_OFFICIAL_AUDIO_SOURCES
+        }
+
+    private var persistentQueueRestoreJob: Job? = null
+
+    @Volatile
+    private var shouldRestorePersistedQueueOnBind = false
+
+    @Volatile
+    private var isServiceDestroyed = false
+
+    private data class NotificationSongState(
+        val id: String,
+        val liked: Boolean,
+        val inLibrary: Boolean,
+        val isLocal: Boolean,
+    )
 
     private var playbackPreloadConfiguration: PlaybackPreloadConfiguration? = null
 
@@ -384,8 +426,10 @@ class MusicService :
     private val cacheBypassMediaIds = ConcurrentHashMap.newKeySet<String>()
     private val castMimeTypeCache = LruCache<String, String>(128)
     private val mediaOkHttpClient: OkHttpClient by lazy {
-        OkHttpClient
-            .Builder()
+        // Vibra: share baseClient & ConnectionPool with PlaybackFallbackResolver.probeHttpClient
+        // so ExoPlayer reuses the already-warmed TLS/HTTP2 socket to googlevideo.com.
+        moe.rukamori.archivetune.playback.stream.SharedPlaybackMediaHttp.baseClient
+            .newBuilder()
             .followRedirects(true)
             .followSslRedirects(true)
             .connectTimeout(30, TimeUnit.SECONDS)
@@ -446,7 +490,13 @@ class MusicService :
             }.build()
     }
     private val playbackHttpClient: PlaybackHttpClient by lazy {
-        PlaybackHttpClient(this, mediaOkHttpClient)
+        PlaybackHttpClient(
+            context = this,
+            baseClient = mediaOkHttpClient,
+            connectionPool = { moe.rukamori.archivetune.playback.stream.SharedPlaybackMediaHttp.connectionPool },
+            onSharedConfigurationChanged = moe.rukamori.archivetune.playback.stream.SharedPlaybackMediaHttp::onConfigurationChanged,
+            onSharedEvictAll = moe.rukamori.archivetune.playback.stream.SharedPlaybackMediaHttp::evictAll,
+        )
     }
 
     private var currentQueue: Queue = EmptyQueue
@@ -463,6 +513,9 @@ class MusicService :
     @Volatile private var autoLoadMoreCached = true
     @Volatile private var hideExplicitCached = false
     @Volatile private var hideVideoCached = false
+    // Vibra: independent player artwork video toggle & local library playback preference.
+    @Volatile private var playerArtworkVideoEnabledCached = true
+    @Volatile private var preferLocalFilesCached = false
     private var transitionSaveQueueJob: Job? = null
     private var infiniteQueueJob: Job? = null
     private var infiniteQueueGeneration = 0L
@@ -518,6 +571,9 @@ class MusicService :
     val currentMediaMetadata = MutableStateFlow<moe.rukamori.archivetune.models.MediaMetadata?>(null)
     val queueRestoreCompleted = MutableStateFlow(false)
     val infiniteQueueLoading = MutableStateFlow(false)
+    // Vibra: observable error state for user-initiated queue loads that fail or return empty.
+    val queueLoadError = MutableStateFlow<app.vibra.playback.QueueLoadError?>(null)
+    private var lastQueueLoadErrorToastAtElapsedMs: Long = 0L
     private val playerInitialized = MutableStateFlow(false)
     private val currentSong =
         currentMediaMetadata
@@ -551,6 +607,8 @@ class MusicService :
         )
     private var downloadedUpgradeCheckJob: Job? = null
     private var qualityHotSwapJob: Job? = null
+    // Vibra: serialize local/native quality refreshes on the Main thread to satisfy Media3 single-thread contract.
+    private var activePlaybackQualityRefreshJob: Job? = null
     @Volatile private var upgradeDownloadedQualityOnWifi = true
     @Volatile private var lastDecodedMediaId: String? = null
     @Volatile private var lastDecodedBitDepth: Int? = null
@@ -560,6 +618,7 @@ class MusicService :
     val activePlaybackQuality: StateFlow<app.vibra.playback.ActivePlaybackQualityState?> = _activePlaybackQuality.asStateFlow()
     private var crossfadeEnabled = false
     private var autoDjEnabled = false
+    private var autoDjStyle: app.vibra.dj.AutoDjStyle = app.vibra.dj.AutoDjStyle.DEFAULT
     private var userSkipSilenceEnabled = false
     private val transitionsEnabled: Boolean
         get() = crossfadeEnabled || autoDjEnabled
@@ -569,6 +628,13 @@ class MusicService :
             app.vibra.dj.dsp.DjDeckDspProcessor(deckIndex = 0, bus = djTransitionBus),
             app.vibra.dj.dsp.DjDeckDspProcessor(deckIndex = 1, bus = djTransitionBus),
         )
+    // Vibra: per-deck in-process 10-band EQ DSP processors (placed after DjDeckDspProcessor).
+    private val deckEqProcessors by lazy {
+        arrayOf(
+            app.vibra.equalizer.dsp.VibraEqualizerAudioProcessor(vibraEqualizerEngine),
+            app.vibra.equalizer.dsp.VibraEqualizerAudioProcessor(vibraEqualizerEngine),
+        )
+    }
     private var djWindowDecoder: app.vibra.dj.AudioWindowDecoder? = null
     private var djCachePreWarmer: app.vibra.dj.CachePreWarmer? = null
     private var crossfadeDurationMs = 0L
@@ -594,6 +660,7 @@ class MusicService :
     private data class CrossfadeConfig(
         val enabled: Boolean,
         val autoDj: Boolean,
+        val autoDjStyle: app.vibra.dj.AutoDjStyle,
         val durationSeconds: Float,
         val gapless: Boolean,
         val enabledSections: Set<app.vibra.dj.TransitionSection>,
@@ -772,6 +839,8 @@ class MusicService :
         cancelQualityHotSwap()
         downloadedUpgradeCheckJob?.cancel()
         downloadedUpgradeCheckJob = null
+        activePlaybackQualityRefreshJob?.cancel()
+        activePlaybackQualityRefreshJob = null
         if (mediaId == null) {
             externalUpgradeScopes.cancelAll()
         } else {
@@ -796,6 +865,8 @@ class MusicService :
         lastDecodedSampleRateHz = null
         lastDecodedBitrateBps = null
         if (mediaId == null) {
+            activePlaybackQualityRefreshJob?.cancel()
+            activePlaybackQualityRefreshJob = null
             _activePlaybackQuality.value = null
         } else {
             refreshActivePlaybackQualityAsync(mediaId)
@@ -803,8 +874,12 @@ class MusicService :
     }
 
     private fun refreshActivePlaybackQualityAsync(mediaId: String) {
+        // Vibra: cancel any stale IO quality lookup before applying external or local/native state.
+        activePlaybackQualityRefreshJob?.cancel()
+        activePlaybackQualityRefreshJob = null
+        val activeLocalMatch = localPlaybackMatchTracker.activeFor(mediaId)
         val activeExt = externalSourceRouter.activeStreamInfo.value[mediaId]
-        if (activeExt != null) {
+        if (activeLocalMatch == null && activeExt != null) {
             val upgraded = externalUpgradeSession.activeUpgradeFor(mediaId) != null
             val profile =
                 app.vibra.playback.AudioQualityProfile.fromExternalStream(
@@ -839,19 +914,45 @@ class MusicService :
                 )
             return
         }
-        ioScope.launch {
-            val format = runCatching { database.getFormatByIdBlocking(mediaId) }.getOrNull()
-            val downloaded = runCatching { downloadCache.isFullyCached(mediaId) }.getOrDefault(false)
-            if (player.currentMediaItem?.mediaId == mediaId && mediaId !in externalSourceRouter.activeStreamInfo.value) {
-                val baseState =
-                    app.vibra.playback.ActivePlaybackQualityState.fromLocalOrNative(
-                        mediaId = mediaId,
-                        format = format,
-                        isDownloadedLocal = downloaded,
-                    )
-                _activePlaybackQuality.value = baseState
+        val decodedBitDepth = if (lastDecodedMediaId == mediaId) lastDecodedBitDepth else null
+        val decodedSampleRateHz = if (lastDecodedMediaId == mediaId) lastDecodedSampleRateHz else null
+        val decodedBitrateBps = if (lastDecodedMediaId == mediaId) lastDecodedBitrateBps else null
+        val isNativeLocal = mediaId.isLocalMediaId()
+        val localSourceLabel =
+            if (activeLocalMatch != null || isNativeLocal) {
+                getString(R.string.vibra_local_match_source_label)
+            } else {
+                null
             }
-        }
+        // Vibra: run Room/cache reads on Dispatchers.IO, then read player.currentMediaItem strictly on Main.
+        activePlaybackQualityRefreshJob =
+            scope.launch {
+                resolveLocalOrNativePlaybackQuality(
+                    mediaId = mediaId,
+                    ioDispatcher = Dispatchers.IO,
+                    loadFormatAndDownloaded = {
+                        val formatLookupId = activeLocalMatch?.localSongId ?: mediaId
+                        val format = runCatching { database.getFormatByIdBlocking(formatLookupId) }.getOrNull()
+                        val downloaded =
+                            activeLocalMatch != null ||
+                                isNativeLocal ||
+                                runCatching { downloadCache.isFullyCached(mediaId) }.getOrDefault(false)
+                        format to downloaded
+                    },
+                    isStillCurrentAndNotExternal = {
+                        player.currentMediaItem?.mediaId == mediaId &&
+                            (localPlaybackMatchTracker.activeFor(mediaId) != null ||
+                                mediaId !in externalSourceRouter.activeStreamInfo.value)
+                    },
+                    sourceLabelOverride = localSourceLabel,
+                    decodedBitDepth = decodedBitDepth,
+                    decodedSampleRateHz = decodedSampleRateHz,
+                    decodedBitrateBps = decodedBitrateBps,
+                    onResolved = { baseState ->
+                        _activePlaybackQuality.value = baseState
+                    },
+                )
+            }
     }
 
     private fun buildExternalQueryForMediaItem(mediaItem: MediaItem, mediaId: String): app.vibra.modules.core.ExternalTrackQuery? {
@@ -911,6 +1012,12 @@ class MusicService :
             if (instanceId != externalUpgradeSession.currentInstanceId()) return@launch
             val currentItem = player.currentMediaItem ?: return@launch
             if (currentItem.mediaId != mediaId) return@launch
+            // Vibra: never hot-swap away from a matched or manually overridden local audio file.
+            if (localPlaybackMatchTracker.activeFor(mediaId) != null ||
+                localPlaybackOverrideStore.hasManualLocalOverride(mediaId)
+            ) {
+                return@launch
+            }
             if (isCrossfading || isCastConnected()) {
                 externalSourceRouter.cacheExternalStream(mediaId, stream)
                 return@launch
@@ -1162,6 +1269,12 @@ class MusicService :
      */
     private fun maybeScheduleDownloadedWifiUpgrade(mediaId: String) {
         if (mediaId.isLocalMediaId() || isCrossfading || isCastConnected()) return
+        // Vibra: never replace a matched or manually overridden local audio file with a remote plugin stream.
+        if (localPlaybackMatchTracker.activeFor(mediaId) != null ||
+            localPlaybackOverrideStore.hasManualLocalOverride(mediaId)
+        ) {
+            return
+        }
         if (!externalSourceRouter.hasActiveAudioSources()) return
         if (externalUpgradeSession.isBlockedForCurrentInstance(mediaId)) return
         if (externalUpgradeSession.activeUpgradeFor(mediaId) != null) return
@@ -1218,7 +1331,6 @@ class MusicService :
 
     private var isAudioEffectSessionOpened = false
     private var openedAudioSessionId: Int? = null
-    val eqCapabilities = MutableStateFlow<EqCapabilities?>(null)
     private val desiredEqSettings =
         MutableStateFlow(
             EqSettings(
@@ -1234,12 +1346,6 @@ class MusicService :
             ),
         )
 
-    private var audioEffectsInitializationJob: Job? = null
-    private val deckEffectPair =
-        app.vibra.dj.playback.DeckEffectPair { capabilities ->
-            eqCapabilities.value = capabilities
-            equalizerPlaybackController.updateCapabilities(capabilities)
-        }
     private val audioEffectPlayerListener =
         object : Player.Listener {
             override fun onEvents(
@@ -1402,7 +1508,6 @@ class MusicService :
     override fun onCreate() {
         super.onCreate()
         moe.rukamori.archivetune.utils.PreferenceStore.warmUpAsync(this)
-        equalizerPlaybackController.attach(this)
         ensureScopesActive()
 
         try {
@@ -1454,8 +1559,8 @@ class MusicService :
                 onActiveDeckChanged = { _, _ ->
                     reconcileAudioEffectSession()
                 },
-                onDeckAudioSessionChanged = { deckIdx, sessionId ->
-                    ensureDeckAudioEffects(deckIdx, sessionId)
+                onDeckAudioSessionChanged = { _, _ ->
+                    reconcileAudioEffectSession()
                 },
                 onStandbyError = { error ->
                     Timber.tag(TAG).w(error, "Standby transition deck failed")
@@ -1487,6 +1592,14 @@ class MusicService :
                 }
             }
         castPlaybackRepository = CastPlaybackRepositoryLocator.get(this)
+        // Vibra: mirror Cast session state into VibraEqualizerEngine for UI banner.
+        castPlaybackRepository.screenState
+            .map { state ->
+                (state as? moe.rukamori.archivetune.cast.CastScreenState.Success)?.uiState?.isConnected == true
+            }.distinctUntilChanged()
+            .collect(scope) { connected ->
+                vibraEqualizerEngine.setCastActive(connected)
+            }
         player =
             castPlaybackRepository
                 .createPlayer(
@@ -1545,6 +1658,27 @@ class MusicService :
                     removeMusicVideoItems()
                 }
             }
+        dataStore.data
+            .map { preferences -> preferences[PlayVideoAsOfficialAudioKey] ?: false }
+            .distinctUntilChanged()
+            .collect(scope) { enabled ->
+                playVideoAsOfficialAudio = enabled
+                requestOfficialAudioSubstitution()
+            }
+        dataStore.data
+            .map { preferences -> preferences[PlayerArtworkVideoEnabledKey] ?: true }
+            .distinctUntilChanged()
+            .collect(scope) { enabled ->
+                playerArtworkVideoEnabledCached = enabled
+            }
+        dataStore.data
+            .map { preferences -> preferences[PreferLocalFilesForPlaybackKey] ?: false }
+            .distinctUntilChanged()
+            .collect(scope) { enabled ->
+                preferLocalFilesCached = enabled
+            }
+        // Vibra: pre-warm per-track local playback overrides off the Main Thread.
+        ioScope.launch { localPlaybackOverrideStore.ensureLoaded() }
         // Vibra: mark playback service active for official 4x2 & 2x2 widgets.
         app.vibra.widget.VibraWidgetUpdater.onServiceStarted()
 
@@ -1755,8 +1889,27 @@ class MusicService :
             }
         }
 
+        combine(
+            currentMediaMetadata.map { it?.id to it?.isPodcast }.distinctUntilChanged(),
+            currentSong
+                .map { song ->
+                    song?.let {
+                        NotificationSongState(
+                            id = it.id,
+                            liked = it.song.liked,
+                            inLibrary = it.song.inLibrary != null,
+                            isLocal = it.song.isLocal,
+                        )
+                    }
+                }.distinctUntilChanged(),
+        ) { metadataState, songState ->
+            metadataState to songState
+        }.distinctUntilChanged()
+            .collect(scope) {
+                updateNotification()
+            }
+
         currentSong.debounce(300).collect(scope) { song ->
-            updateNotification()
             // Vibra: if Room hydrated album metadata for the current track, re-evaluate widget best cover.
             if (song != null &&
                 song.id == player.currentMediaItem?.mediaId &&
@@ -1837,12 +1990,14 @@ class MusicService :
         dataStore.data.map { prefs ->
             val enabled = prefs[CrossfadeEnabledKey] ?: false
             val autoDj = prefs[AutoDjEnabledKey] ?: false
+            val djStyle = app.vibra.dj.AutoDjStyle.fromPreferenceKey(prefs[AutoDjStyleKey])
             val durationSeconds = prefs[CrossfadeDurationKey] ?: 5f
             val gapless = prefs[CrossfadeGaplessKey] ?: true
             val sections = app.vibra.dj.TransitionSectionPolicy.fromPreferenceKeys(prefs[TransitionSectionsKey])
             CrossfadeConfig(
                 enabled = enabled,
                 autoDj = autoDj,
+                autoDjStyle = djStyle,
                 durationSeconds = durationSeconds,
                 gapless = gapless,
                 enabledSections = sections,
@@ -1850,6 +2005,7 @@ class MusicService :
         }.distinctUntilChanged()
             .collectLatest(scope) { config ->
                 autoDjEnabled = config.autoDj
+                autoDjStyle = config.autoDjStyle
                 crossfadeEnabled = config.enabled && !config.autoDj
                 enabledTransitionSections = config.enabledSections
                 updateAudioOffload(!transitionsEnabled)
@@ -1877,7 +2033,11 @@ class MusicService :
             .flowOn(Dispatchers.Default)
             .collectLatest(scope) { settings ->
                 desiredEqSettings.value = settings
-                applyEqSettingsToEffects(settings)
+                // Vibra: push settings lock-free to in-process 10-band EQ DSP processors.
+                vibraEqualizerEngine.applyLiveSettings(settings)
+                if (::dualDeckPlayer.isInitialized) {
+                    reconcileAudioEffectSession()
+                }
             }
 
         combine(
@@ -1967,72 +2127,7 @@ class MusicService :
                 }
             }
 
-        val startupRestoreGeneration = queueLoadGeneration
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                playerInitialized.first { it }
-                val diskV2 = QueuePersistenceDisk(filesDir)
-                val savedV2 = diskV2.read()
-                if (startupRestoreGeneration != queueLoadGeneration) return@runCatching
-                if (savedV2 != null) {
-                    isRestoringPersistentState = true
-                    val hideExplicit = dataStore.get(HideExplicitKey, false)
-                    val hideVideo = dataStore.get(HideVideoKey, false)
-                    val blocked = loadBlockedArtistIds()
-                    var retainedCurrent = true
-                    try {
-                        withContext(Dispatchers.Main) {
-                            if (startupRestoreGeneration != queueLoadGeneration) return@withContext
-                            retainedCurrent = (player as ProgressivePlayer).restore(savedV2.content.content, savedV2.checkpoint.currentUid,
-                                savedV2.checkpoint.player?.currentPosition ?: 0L) { metadata ->
-                                (!hideExplicit || !metadata.explicit) && (!hideVideo || !metadata.isMusicVideo) &&
-                                    metadata.artists.none { it.id in blocked }
-                            }
-                            if (startupRestoreGeneration != queueLoadGeneration) return@withContext
-                            currentQueue = savedV2.content.continuation.toContinuationQueue()
-                            queueTitle = savedV2.content.continuation.title
-                            currentMediaMetadata.value = player.currentMetadata
-                        }
-                        savedV2.checkpoint.player?.let { restorePersistentPlayerState(if (retainedCurrent) it else it.copy(currentPosition = 0L), true, startupRestoreGeneration) }
-                    } finally {
-                        isRestoringPersistentState = false
-                        withContext(Dispatchers.Main) { (player as ProgressivePlayer).awaitBackendUpdate(); queueRestoreCompleted.value = true }
-                    }
-                    return@launch
-                }
-                if (diskV2.isCleared()) { withContext(Dispatchers.Main) { (player as ProgressivePlayer).awaitBackendUpdate(); queueRestoreCompleted.value = true }; return@launch }
-                val persistedQueue = readPersistentObject<PersistQueue>(PERSISTENT_QUEUE_FILE)
-                val persistedPlayerState = readPersistentObject<PersistPlayerState>(PERSISTENT_PLAYER_STATE_FILE)
-
-                if (persistedQueue != null || persistedPlayerState != null) {
-                    isRestoringPersistentState = true
-                }
-
-                var restoredQueue = false
-                try {
-                    persistedQueue?.let { queue ->
-                        restorePersistentQueue(queue, startupRestoreGeneration)
-                        restoredQueue = true
-                    }
-                    persistedPlayerState?.let { playerState ->
-                        restorePersistentPlayerState(playerState, restoredQueue, startupRestoreGeneration)
-                    }
-                } finally {
-                    isRestoringPersistentState = false
-                }
-
-            }.onFailure { error ->
-                if (error is CancellationException) throw error
-                Timber.tag(TAG).w(error, "Failed to restore persisted queue, clearing data")
-                isRestoringPersistentState = false
-                cancelRestoredQueueHydration()
-                clearPersistedQueueFiles()
-            }
-            withContext(Dispatchers.Main) {
-                (player as ProgressivePlayer).awaitBackendUpdate()
-                queueRestoreCompleted.value = true
-            }
-        }
+        restorePersistedStateFromDisk()
 
         scope.launch {
             var lastSavedSignature: String? = null
@@ -2095,8 +2190,173 @@ class MusicService :
         removeQueueItems { metadata -> metadata.artists.any { it.id in updatedBlockedArtistIds } }
     }
 
+    // Vibra: extracted so task-clear rebind can restore persisted QueueContentV2 without recreating the service.
+    private fun restorePersistedStateFromDisk() {
+        persistentQueueRestoreJob?.cancel()
+        val startupRestoreGeneration = queueLoadGeneration
+        persistentQueueRestoreJob =
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    playerInitialized.first { it }
+                    val diskV2 = QueuePersistenceDisk(filesDir)
+                    val savedV2 = diskV2.read()
+                    if (startupRestoreGeneration != queueLoadGeneration) return@runCatching
+                    if (savedV2 != null) {
+                        isRestoringPersistentState = true
+                        val hideExplicit = dataStore.get(HideExplicitKey, false)
+                        val hideVideo = dataStore.get(HideVideoKey, false)
+                        val blocked = loadBlockedArtistIds()
+                        var retainedCurrent = true
+                        try {
+                            withContext(Dispatchers.Main) {
+                                if (startupRestoreGeneration != queueLoadGeneration) return@withContext
+                                retainedCurrent = (player as ProgressivePlayer).restore(savedV2.content.content, savedV2.checkpoint.currentUid,
+                                    savedV2.checkpoint.player?.currentPosition ?: 0L) { metadata ->
+                                    (!hideExplicit || !metadata.explicit) && (!hideVideo || !metadata.isMusicVideo) &&
+                                        metadata.artists.none { it.id in blocked }
+                                }
+                                if (startupRestoreGeneration != queueLoadGeneration) return@withContext
+                                currentQueue = savedV2.content.continuation.toContinuationQueue()
+                                queueTitle = savedV2.content.continuation.title
+                                currentMediaMetadata.value = player.currentMetadata
+                            }
+                            savedV2.checkpoint.player?.let { restorePersistentPlayerState(if (retainedCurrent) it else it.copy(currentPosition = 0L), true, startupRestoreGeneration) }
+                        } finally {
+                            isRestoringPersistentState = false
+                            withContext(Dispatchers.Main) { (player as ProgressivePlayer).awaitBackendUpdate(); queueRestoreCompleted.value = true }
+                        }
+                        return@launch
+                    }
+                    if (diskV2.isCleared()) { withContext(Dispatchers.Main) { (player as ProgressivePlayer).awaitBackendUpdate(); queueRestoreCompleted.value = true }; return@launch }
+                    val persistedQueue = readPersistentObject<PersistQueue>(PERSISTENT_QUEUE_FILE)
+                    val persistedPlayerState = readPersistentObject<PersistPlayerState>(PERSISTENT_PLAYER_STATE_FILE)
+
+                    if (persistedQueue != null || persistedPlayerState != null) {
+                        isRestoringPersistentState = true
+                    }
+
+                    var restoredQueue = false
+                    try {
+                        persistedQueue?.let { queue ->
+                            restorePersistentQueue(queue, startupRestoreGeneration)
+                            restoredQueue = true
+                        }
+                        persistedPlayerState?.let { playerState ->
+                            restorePersistentPlayerState(playerState, restoredQueue, startupRestoreGeneration)
+                        }
+                    } finally {
+                        isRestoringPersistentState = false
+                    }
+                }.onFailure { error ->
+                    if (error is CancellationException) throw error
+                    Timber.tag(TAG).w(error, "Failed to restore persisted queue, clearing data")
+                    isRestoringPersistentState = false
+                    cancelRestoredQueueHydration()
+                    clearPersistedQueueFiles()
+                }
+                withContext(Dispatchers.Main) {
+                    (player as ProgressivePlayer).awaitBackendUpdate()
+                    queueRestoreCompleted.value = true
+                }
+            }
+    }
+
+    private fun hasPersistedQueueOnDisk(): Boolean {
+        val diskV2 = QueuePersistenceDisk(filesDir)
+        if (diskV2.exists()) return !diskV2.isCleared()
+        return java.io.File(filesDir, PERSISTENT_QUEUE_FILE).exists()
+    }
+
     private fun removeMusicVideoItems() {
         removeQueueItems { it.isMusicVideo }
+    }
+
+    private fun canSubstituteOfficialAudio(): Boolean = playVideoAsOfficialAudio
+
+    private fun requestOfficialAudioSubstitution() {
+        if (!canSubstituteOfficialAudio()) return
+        officialAudioSubstitutionPending = true
+        if (officialAudioSubstitutionJob?.isActive == true) return
+        officialAudioSubstitutionJob =
+            scope.launch {
+                while (officialAudioSubstitutionPending) {
+                    officialAudioSubstitutionPending = false
+                    try {
+                        substituteUpcomingOfficialAudio()
+                    } catch (cancellation: CancellationException) {
+                        throw cancellation
+                    } catch (failure: Exception) {
+                        Timber.tag("OfficialAudio").w(failure, "Failed to substitute official audio")
+                    }
+                }
+            }
+    }
+
+    private suspend fun substituteUpcomingOfficialAudio() {
+        val indices =
+            listOf(player.currentMediaItemIndex, player.nextMediaItemIndex)
+                .filter { it in 0 until player.mediaItemCount }
+                .distinct()
+        for (hintIndex in indices) {
+            if (!canSubstituteOfficialAudio() || hintIndex !in 0 until player.mediaItemCount) return
+            val video = player.getMediaItemAt(hintIndex)
+            val substitute = officialAudioFor(video) ?: continue
+            val index = findQueueItemIndex(video, hintIndex) ?: continue
+            if (index == player.currentMediaItemIndex &&
+                player.currentPosition > OFFICIAL_AUDIO_CURRENT_ITEM_SWAP_WINDOW_MS
+            ) {
+                continue
+            }
+            player.replaceMediaItem(index, substitute)
+        }
+    }
+
+    private suspend fun officialAudioFor(video: MediaItem): MediaItem? {
+        if (!canSubstituteOfficialAudio()) return null
+        // Vibra: never re-substitute an already replaced official audio entry or external/local/podcast item.
+        if (video.mediaId in officialAudioSources) return null
+        val metadata = video.metadata?.takeIf { it.isMusicVideo && !it.isPodcast } ?: return null
+        if (video.mediaId.isLocalMediaId() ||
+            video.mediaId.startsWith(app.vibra.playback.ExternalAwareMediaSourceFactory.EXT_PREFIX)
+        ) {
+            return null
+        }
+        val uri = video.localConfiguration?.uri
+        if (uri == null || uri.shouldBypassYouTubeResolver()) return null
+        if (withContext(Dispatchers.IO) { downloadCache.isFullyCached(video.mediaId) }) return null
+        val song =
+            (officialAudioResolver.resolve(metadata) as? OfficialAudioResolver.Resolution.Available)?.song
+                ?: return null
+        if (!canSubstituteOfficialAudio()) return null
+        val substitute = song.toMediaItem()
+        officialAudioSources[substitute.mediaId] = video
+        return substitute
+    }
+
+    private fun findQueueItemIndex(
+        item: MediaItem,
+        hintIndex: Int,
+    ): Int? {
+        val targetId = item.mediaId
+        if (hintIndex in 0 until player.mediaItemCount && player.getMediaItemAt(hintIndex).mediaId == targetId) {
+            return hintIndex
+        }
+        return (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == targetId }
+    }
+
+    // Vibra: fall back to the original music video if a substituted official audio track fails to play.
+    private fun restoreOfficialAudioSource(): Boolean {
+        val current = player.currentMediaItem ?: return false
+        val currentIndex = player.currentMediaItemIndex
+        if (currentIndex !in 0 until player.mediaItemCount) return false
+        val originalVideo = officialAudioSources.remove(current.mediaId) ?: return false
+        if (originalVideo.mediaId == current.mediaId) return false
+        officialAudioResolver.markUnavailable(originalVideo.mediaId)
+        Timber.tag("OfficialAudio").i("Falling back to %s after %s failed to play", originalVideo.mediaId, current.mediaId)
+        player.replaceMediaItem(currentIndex, originalVideo)
+        player.prepare()
+        player.play()
+        return true
     }
 
     private inline fun removeQueueItems(shouldRemove: (moe.rukamori.archivetune.models.MediaMetadata) -> Boolean) {
@@ -2212,22 +2472,6 @@ class MusicService :
         if (isCrossfading) {
             cancelCrossfade(resetVolume = true, resetPauseAtEnd = true)
         }
-        if (desiredEqSettings.value.enabled && isAudioEffectSessionOpened) {
-            audioRouteRecoveryJob?.cancel()
-            audioRouteRecoveryJob =
-                scope.launch {
-                    delay(AUDIO_ROUTE_CHANGE_DEBOUNCE_MS)
-                    rebindAudioEffectsAfterRouteChange()
-                }
-        }
-    }
-
-    private suspend fun rebindAudioEffectsAfterRouteChange() {
-        if (!desiredEqSettings.value.enabled || !isAudioEffectSessionOpened) return
-        closeAudioEffectSession()
-        if (!player.playWhenReady) return
-        delay(AUDIO_EFFECT_ROUTE_REBIND_DELAY_MS)
-        openAudioEffectSession()
     }
 
     private fun playbackAudioAttributes(): AudioAttributes =
@@ -2618,9 +2862,12 @@ class MusicService :
                 // Vibra: track incoming music-video cover preload once per AutoDJ target.
                 var preloadedIncomingCoverMediaId: String? = null
                 var djAnalysisAttempts = 0
+                var lastDjAnalysisAttemptMs = 0L
                 var djNeedsUpgrade = false
                 var djPlan: app.vibra.dj.DjTransitionPlan? = null
-                var djAnalysisJob: kotlinx.coroutines.Deferred<Pair<app.vibra.dj.DjTransitionPlan?, Boolean>>? = null
+                var djPlanOutOk = false
+                var djPlanInOk = false
+                var djAnalysisJob: kotlinx.coroutines.Deferred<Quadruple<app.vibra.dj.DjTransitionPlan?, Boolean, Boolean, Boolean>>? = null
                 val inItem = runCatching { player.getMediaItemAt(target.index) }.getOrNull()
                 val inUri = inItem?.localConfiguration?.uri
                 val inDur = inItem?.metadata?.duration?.takeIf { it > 0 }?.times(1_000L)
@@ -2640,6 +2887,8 @@ class MusicService :
                             djAnalysisJob = null
                             if (result?.first != null) {
                                 djPlan = result.first
+                                djPlanOutOk = result.third
+                                djPlanInOk = result.fourth
                             }
                             djNeedsUpgrade = result?.second == true
                             val cueMs = warmPreStartCueMs(djPlan)
@@ -2650,22 +2899,35 @@ class MusicService :
                                 }
                             }
                             if (djPlan != null) {
-                                Timber.tag("VibraAutoDJ").d(
-                                    "plan archetype=%s regime=%s mixMs=%d outStart=%d inStart=%d commit=%.2f vocalOverlapMs=%d harmony=%.2f outBpm=%s inBpm=%s fadeAware=%s echoOut=%s upgrade=%s",
-                                    djPlan.archetype.name,
-                                    djPlan.tempoRegime.name,
-                                    djPlan.mixDurationMs,
-                                    djPlan.outStartMs,
-                                    djPlan.inStartMs,
-                                    djPlan.commitProgress,
-                                    djPlan.vocalOverlapMs,
-                                    djPlan.harmonicScore,
-                                    djPlan.outgoingBpm?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
-                                    djPlan.incomingBpm?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
-                                    djPlan.isFadeAware,
-                                    djPlan.useEchoOut,
-                                    djNeedsUpgrade,
-                                )
+                                val logMsg =
+                                    String.format(
+                                        Locale.US,
+                                        "plan style=%s archetype=%s regime=%s mixMs=%d outStart=%d inStart=%d commit=%.2f vocalOverlapMs=%d harmony=%.2f outBpm=%s inBpm=%s outOk=%s inOk=%s fadeAware=%s echoOut=%s loop=%s brake=%s dropCue=%s earlyExit=%s upgrade=%s",
+                                        djPlan.style.name,
+                                        djPlan.archetype.name,
+                                        djPlan.tempoRegime.name,
+                                        djPlan.mixDurationMs,
+                                        djPlan.outStartMs,
+                                        djPlan.inStartMs,
+                                        djPlan.commitProgress,
+                                        djPlan.vocalOverlapMs,
+                                        djPlan.harmonicScore,
+                                        djPlan.outgoingBpm?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
+                                        djPlan.incomingBpm?.let { String.format(Locale.US, "%.1f", it) } ?: "-",
+                                        djPlanOutOk,
+                                        djPlanInOk,
+                                        djPlan.isFadeAware,
+                                        djPlan.useEchoOut,
+                                        djPlan.useOutroLoop,
+                                        djPlan.useVinylBrake,
+                                        djPlan.dropAlignedCue,
+                                        djPlan.structuralExitUsed,
+                                        djNeedsUpgrade,
+                                    )
+                                Timber.tag("VibraAutoDJ").d(logMsg)
+                                if (BuildConfig.DEBUG || BuildConfig.VERSION_NAME.contains("beta")) {
+                                    android.util.Log.i("VibraAutoDJ", logMsg)
+                                }
                             }
                         }
 
@@ -2727,30 +2989,36 @@ class MusicService :
                         }
 
                         // Stage 2 (Auto DJ): wait briefly for head pre-warm (even when scrubbing near end!)
-                        // and allow upgrade retries whenever cached bytes arrive (> 2.5 s before trigger).
+                        // and allow spaced upgrade retries as cached bytes arrive (> 2.5 s before trigger).
+                        val nowElapsedMs = android.os.SystemClock.elapsedRealtime()
                         val headReadyForAnalysis =
                             isLocalIncoming || (djCachePreWarmer?.hasCachedHead(target.mediaId) == true)
                         val preWarmElapsedMs =
                             if (preWarmStartedAtMs > 0L) {
-                                android.os.SystemClock.elapsedRealtime() - preWarmStartedAtMs
+                                nowElapsedMs - preWarmStartedAtMs
                             } else {
                                 Long.MAX_VALUE
                             }
-                        val preWarmGraceExpired = preWarmElapsedMs >= 4_000L || remainingToTrigger <= 8_000L
+                        val preWarmGraceExpired = preWarmElapsedMs >= 3_500L || remainingToTrigger <= 6_000L
+                        val retryCooldownElapsed =
+                            lastDjAnalysisAttemptMs == 0L || (nowElapsedMs - lastDjAnalysisAttemptMs) >= 5_500L
                         val shouldStartInitialAnalysis =
                             djMode && djAnalysisAttempts == 0 && djAnalysisJob == null &&
                                 ((remainingToEnd <= 65_000L && headReadyForAnalysis) ||
                                     (remainingToEnd <= 54_000L && preWarmGraceExpired))
                         val shouldRetryUpgrade =
-                            djMode && djNeedsUpgrade && djAnalysisAttempts < 3 && djAnalysisJob == null &&
-                                remainingToTrigger > 2_500L && headReadyForAnalysis
+                            djMode && djNeedsUpgrade && djAnalysisAttempts < 5 && djAnalysisJob == null &&
+                                remainingToTrigger > 2_500L && retryCooldownElapsed &&
+                                (headReadyForAnalysis || remainingToEnd <= 32_000L)
                         if (shouldStartInitialAnalysis || shouldRetryUpgrade) {
                             djAnalysisAttempts++
+                            lastDjAnalysisAttemptMs = nowElapsedMs
                             djNeedsUpgrade = false
                             val decoder = djWindowDecoder
                             if (decoder != null) {
                                 val outUri = player.currentMediaItem?.localConfiguration?.uri
                                 val requestedMs = effectiveDuration
+                                val activeStyle = autoDjStyle
                                 djAnalysisJob =
                                     async(Dispatchers.Default) {
                                         val outAnalysis = decoder.analyzeTail(currentMediaId, outUri, duration)
@@ -2762,17 +3030,21 @@ class MusicService :
                                                 requestedDurationMs = requestedMs,
                                                 outgoing = outAnalysis,
                                                 incoming = inAnalysis,
+                                                style = activeStyle,
                                             )
                                         val incomplete =
                                             outAnalysis == null || !outAnalysis.isCompleteWindow ||
                                                 inAnalysis == null || !inAnalysis.isCompleteWindow
-                                        plan to incomplete
+                                        Quadruple(plan, incomplete, outAnalysis != null, inAnalysis != null)
                                     }
                             }
                         }
 
-                        // Stage 3 (@ -22 s before activeTriggerAt): cancelAndJoin CacheWriter BEFORE arming deckB!
-                        if (!hasPreparedStandby && remainingToTrigger <= prepareAheadMs) {
+                        // Stage 3 (@ -22 s before activeTriggerAt): give CachePreWarmer up to 3.5 s to fetch
+                        // incoming head bytes when scrubbing near the end before cancelling it to arm deckB!
+                        val canArmStandbyNow =
+                            !djMode || headReadyForAnalysis || preWarmGraceExpired || remainingToTrigger <= 6_000L
+                        if (!hasPreparedStandby && remainingToTrigger <= prepareAheadMs && canArmStandbyNow) {
                             djCachePreWarmer?.cancelAndJoinActive()
                             prepareStandbyDeckForTarget(target, cuePositionMs = warmPreStartCueMs(djPlan))
                             hasPreparedStandby = true
@@ -2798,14 +3070,41 @@ class MusicService :
                                             requestedDurationMs = effectiveDuration,
                                             outgoing = null,
                                             incoming = null,
+                                            style = autoDjStyle,
                                         )
                                     } else {
                                         null
                                     }
+                            val loopExtendMs =
+                                if (finalPlan?.useOutroLoop == true) {
+                                    app.vibra.dj.DjTransitionPlanner.MAX_OUTRO_LOOP_EXTEND_MS
+                                } else {
+                                    0L
+                                }
                             val adjustedDuration =
-                                (duration - player.currentPosition - CROSSFADE_END_GUARD_MS)
+                                (duration - player.currentPosition - CROSSFADE_END_GUARD_MS + loopExtendMs)
                                     .coerceAtMost(finalPlan?.mixDurationMs ?: activeDuration)
                             if (adjustedDuration >= MIN_CROSSFADE_DURATION_MS) {
+                                if (finalPlan != null && (BuildConfig.DEBUG || BuildConfig.VERSION_NAME.contains("beta"))) {
+                                    android.util.Log.i(
+                                        "VibraAutoDJ",
+                                        String.format(
+                                            Locale.US,
+                                            "trigger style=%s archetype=%s regime=%s mixMs=%d pos=%d dur=%d inStart=%d outOk=%s inOk=%s loop=%s brake=%s",
+                                            finalPlan.style.name,
+                                            finalPlan.archetype.name,
+                                            finalPlan.tempoRegime.name,
+                                            adjustedDuration,
+                                            player.currentPosition,
+                                            duration,
+                                            finalPlan.inStartMs,
+                                            djPlanOutOk,
+                                            djPlanInOk,
+                                            finalPlan.useOutroLoop,
+                                            finalPlan.useVinylBrake,
+                                        ),
+                                    )
+                                }
                                 startCrossfade(target, adjustedDuration, finalPlan)
                             }
                             return@launch
@@ -2919,7 +3218,7 @@ class MusicService :
         ExoPlayer
             .Builder(this)
             .setMediaSourceFactory(createMediaSourceFactory())
-            .setRenderersFactory(createRenderersFactory(deckDspProcessors[deckIndex]))
+            .setRenderersFactory(createRenderersFactory(deckIndex))
             .setLoadControl(createPrimaryLoadControl())
             .setTrackSelector(
                 DefaultTrackSelector(this, SafeTrackSelectionFactory()).apply {
@@ -3061,10 +3360,16 @@ class MusicService :
                     }
 
                     val currentDuration = player.duration
+                    val loopExtendMs =
+                        if (djPlan?.useOutroLoop == true) {
+                            app.vibra.dj.DjTransitionPlanner.MAX_OUTRO_LOOP_EXTEND_MS
+                        } else {
+                            0L
+                        }
                     val remainingDurationMs =
                         (
                             if (currentDuration != C.TIME_UNSET) {
-                                (currentDuration - player.currentPosition).coerceAtLeast(0L)
+                                (currentDuration - player.currentPosition + loopExtendMs).coerceAtLeast(0L)
                             } else {
                                 durationMs
                             }
@@ -3199,6 +3504,8 @@ class MusicService :
                     var lastTickMs = android.os.SystemClock.elapsedRealtime()
                     var lastOutSpeed = 1.0f
                     var lastOutSpeedUpdateMs = -1L
+                    var lastLoopInSpeed = initialDjSpeed
+                    var lastLoopInSpeedUpdateMs = -1L
                     val visualTransitionId = if (emitAutoDjVisual) ++autoDjVisualSeq else 0L
                     if (emitAutoDjVisual) {
                         // Vibra: re-resolve covers right before frame 0 of active so any preload
@@ -3272,16 +3579,39 @@ class MusicService :
                                 }
                                 val baseInSpeed =
                                     app.vibra.dj.DjTransitionPlanner.incomingSpeedAtProgress(djPlan, crossfadeProgress)
+                                // Vibra: once outro beat looping locks, stop reading outgoingPlayer.currentPosition
+                                // for phase error since the looped audio is frozen to an exact bar period (and may pass EOF).
+                                val loopLocked =
+                                    djPlan.useOutroLoop && crossfadeProgress >= djPlan.outroLoopStartProgress
                                 val syncedInSpeed =
-                                    phaseSyncController?.update(
-                                        wallMs = nowMs,
-                                        outPosMs = outgoingPlayer.currentPosition.coerceAtLeast(0L),
-                                        inPosMs = incomingPlayer.currentPosition.coerceAtLeast(0L),
-                                        baseIncomingSpeed = baseInSpeed,
-                                        outgoingSpeed = lastOutSpeed,
-                                        progress = crossfadeProgress,
-                                        forceCommitSpeed = crossfadeProgress >= 0.98f,
-                                    )
+                                    if (loopLocked) {
+                                        val elapsedInUpdate =
+                                            if (lastLoopInSpeedUpdateMs < 0L) Long.MAX_VALUE else nowMs - lastLoopInSpeedUpdateMs
+                                        val shouldPushLoopSpeed =
+                                            (kotlin.math.abs(baseInSpeed - lastLoopInSpeed) >= app.vibra.dj.playback.PhaseSyncController.MIN_SPEED_DELTA &&
+                                                elapsedInUpdate >= app.vibra.dj.playback.PhaseSyncController.MIN_SONIC_UPDATE_INTERVAL_MS) ||
+                                                (crossfadeProgress >= 0.98f && kotlin.math.abs(baseInSpeed - lastLoopInSpeed) >= 0.001f)
+                                        if (shouldPushLoopSpeed) {
+                                            lastLoopInSpeed = baseInSpeed
+                                            lastLoopInSpeedUpdateMs = nowMs
+                                            baseInSpeed
+                                        } else {
+                                            null
+                                        }
+                                    } else {
+                                        phaseSyncController?.update(
+                                            wallMs = nowMs,
+                                            outPosMs = outgoingPlayer.currentPosition.coerceAtLeast(0L),
+                                            inPosMs = incomingPlayer.currentPosition.coerceAtLeast(0L),
+                                            baseIncomingSpeed = baseInSpeed,
+                                            outgoingSpeed = lastOutSpeed,
+                                            progress = crossfadeProgress,
+                                            forceCommitSpeed = crossfadeProgress >= 0.98f,
+                                        )?.also {
+                                            lastLoopInSpeed = it
+                                            lastLoopInSpeedUpdateMs = nowMs
+                                        }
+                                    }
                                 if (syncedInSpeed != null) {
                                     if (committed) {
                                         dualDeckPlayer.setActiveDjSpeedRatio(syncedInSpeed)
@@ -4136,6 +4466,21 @@ class MusicService :
         }
     }
 
+    // Vibra: surface user-tapped queue failures/empty results on the Main thread with light throttling.
+    private fun showQueueLoadErrorToast(messageResId: Int) {
+        scope.launch(Dispatchers.Main.immediate + SilentHandler) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now - lastQueueLoadErrorToastAtElapsedMs < QUEUE_LOAD_ERROR_TOAST_INTERVAL_MS) return@launch
+            lastQueueLoadErrorToastAtElapsedMs = now
+            Toast
+                .makeText(
+                    this@MusicService,
+                    messageResId,
+                    Toast.LENGTH_SHORT,
+                ).show()
+        }
+    }
+
     private val bluetoothReceiver =
         object : BroadcastReceiver() {
             override fun onReceive(
@@ -4438,6 +4783,7 @@ class MusicService :
         clearAutomix()
         autoAddedMediaIds.clear()
         cancelQueueLoad()
+        queueLoadError.value = null
         resetExternalUpgradeScopeForTrack(queue.preloadItem?.id)
         var optimisticAttemptId: Long? = null
         // Vibra: show the tapped track optimistically while queue/stream resolution runs off the main thread.
@@ -4449,8 +4795,9 @@ class MusicService :
             }
         }
         val generation = queueLoadGeneration
-        queueLoadJob = scope.launch(SilentHandler) {
+        queueLoadJob = scope.launch(app.vibra.diagnostics.VibraHealthLogger.exceptionHandler("MusicService.playQueue")) {
             var loadedIntoPlayer = false
+            var handledOptimisticFailure = false
             val hideExplicit = dataStore.get(HideExplicitKey, false)
             val hideVideo = dataStore.get(HideVideoKey, false)
             val autoLoadMoreEnabled = dataStore.get(AutoLoadMoreKey, true)
@@ -4500,7 +4847,37 @@ class MusicService :
                 if (initialStatus.title != null) {
                     queueTitle = initialStatus.title
                 }
-                if (initialStatus.items.isEmpty()) return@launch
+                if (initialStatus.items.isEmpty()) {
+                    // Vibra: notify the user and expose error state instead of failing silently on empty queue.
+                    if (!loadedIntoPlayer && queue !is EmptyQueue && generation == queueLoadGeneration) {
+                        val emptyError = app.vibra.playback.QueueLoadErrorMapper.emptyQueue()
+                        queueLoadError.value = emptyError
+                        app.vibra.diagnostics.VibraHealthLogger.warn(
+                            category = "QUEUE",
+                            message = "playQueue resolved empty items for ${queue.javaClass.simpleName}",
+                        )
+                        val optimisticMediaId = queue.preloadItem?.id
+                        if (optimisticAttemptId != null &&
+                            optimisticMediaId != null &&
+                            playbackAttempts.state.value.id == optimisticAttemptId
+                        ) {
+                            playbackAttempts.fail(
+                                optimisticAttemptId,
+                                optimisticMediaId,
+                                PlaybackException(
+                                    getString(emptyError.messageResId),
+                                    null,
+                                    PlaybackException.ERROR_CODE_UNSPECIFIED,
+                                ),
+                            )
+                            handledOptimisticFailure = true
+                        }
+                        if (playWhenReady) {
+                            showQueueLoadErrorToast(emptyError.messageResId)
+                        }
+                    }
+                    return@launch
+                }
                 if (preloadItem != null) {
                     (player as ProgressivePlayer).expandAroundCurrent(initialStatus.items, initialStatus.mediaItemIndex)
                 } else {
@@ -4522,8 +4899,47 @@ class MusicService :
                         applyCurrentFirstShuffleOrder()
                     }
                 }
+                requestOfficialAudioSubstitution()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Vibra: log and surface queue load failures instead of swallowing them in SilentHandler.
+                val classified = e.classifyInnerTubeError()
+                app.vibra.diagnostics.VibraHealthLogger.warn(
+                    category = "QUEUE",
+                    message = "playQueue failed for ${queue.javaClass.simpleName} category=${classified.category} status=${classified.httpStatus ?: "none"} cause=${classified.causeName}",
+                    throwable = e,
+                )
+                reportException(e)
+                if (!loadedIntoPlayer && queue !is EmptyQueue && generation == queueLoadGeneration) {
+                    val mapped = app.vibra.playback.QueueLoadErrorMapper.fromThrowable(e)
+                    queueLoadError.value = mapped
+                    val optimisticMediaId = queue.preloadItem?.id
+                    if (optimisticAttemptId != null &&
+                        optimisticMediaId != null &&
+                        playbackAttempts.state.value.id == optimisticAttemptId
+                    ) {
+                        val errorCode =
+                            if (mapped.reason == app.vibra.playback.QueueLoadErrorReason.OFFLINE) {
+                                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                            } else {
+                                PlaybackException.ERROR_CODE_UNSPECIFIED
+                            }
+                        playbackAttempts.fail(
+                            optimisticAttemptId,
+                            optimisticMediaId,
+                            PlaybackException(getString(mapped.messageResId), e, errorCode),
+                        )
+                        handledOptimisticFailure = true
+                    }
+                    if (playWhenReady) {
+                        showQueueLoadErrorToast(mapped.messageResId)
+                    }
+                }
+                return@launch
             } finally {
                 if (!loadedIntoPlayer &&
+                    !handledOptimisticFailure &&
                     generation == queueLoadGeneration &&
                     optimisticAttemptId != null &&
                     playbackAttempts.state.value.id == optimisticAttemptId
@@ -4612,51 +5028,77 @@ class MusicService :
         }
 
         cancelQueueLoad()
+        queueLoadError.value = null
         val generation = queueLoadGeneration
-        queueLoadJob = scope.launch(SilentHandler) {
-            val radioQueue =
-                YouTubeQueue(
-                    endpoint = WatchEndpoint(videoId = currentMediaId),
-                    followAutomixPreview = true,
-                )
-            val initialStatus =
-                withContext(Dispatchers.IO) {
-                    radioQueue
-                        .getInitialStatus()
-                        .filterPlaybackContent(
-                            hideExplicit = dataStore.get(HideExplicitKey, false),
-                            hideVideo = dataStore.get(HideVideoKey, false),
-                        )
-                }
+        queueLoadJob = scope.launch(app.vibra.diagnostics.VibraHealthLogger.exceptionHandler("MusicService.startRadioSeamlessly")) {
+            try {
+                val radioQueue =
+                    YouTubeQueue(
+                        endpoint = WatchEndpoint(videoId = currentMediaId),
+                        followAutomixPreview = true,
+                    )
+                val initialStatus =
+                    withContext(Dispatchers.IO) {
+                        radioQueue
+                            .getInitialStatus()
+                            .filterPlaybackContent(
+                                hideExplicit = dataStore.get(HideExplicitKey, false),
+                                hideVideo = dataStore.get(HideVideoKey, false),
+                            )
+                    }
 
-            if (generation != queueLoadGeneration) return@launch
-            if (initialStatus.title != null) {
-                queueTitle = initialStatus.title
-            }
-
-            var radioItems =
-                initialStatus.items.filter { item ->
-                    item.mediaId != currentMediaId
-                }
-            if (algo.active) { // Vibra
-                radioItems =
-                    algo.steering.curatePage(radioItems, setOf(currentMediaId), currentMediaMetadata)
-                        .filterPlaybackContent(dataStore.get(HideExplicitKey, false), dataStore.get(HideVideoKey, false))
                 if (generation != queueLoadGeneration) return@launch
-            }
-
-            if (radioItems.isNotEmpty()) {
-                val itemCount = player.mediaItemCount
-
-                if (itemCount > currentIndex + 1) {
-                    player.removeMediaItems(currentIndex + 1, itemCount)
+                if (initialStatus.title != null) {
+                    queueTitle = initialStatus.title
                 }
 
-                player.addMediaItems(currentIndex + 1, radioItems)
-            }
+                var radioItems =
+                    initialStatus.items.filter { item ->
+                        item.mediaId != currentMediaId
+                    }
+                if (algo.active) { // Vibra
+                    radioItems =
+                        algo.steering.curatePage(radioItems, setOf(currentMediaId), currentMediaMetadata)
+                            .filterPlaybackContent(dataStore.get(HideExplicitKey, false), dataStore.get(HideVideoKey, false))
+                    if (generation != queueLoadGeneration) return@launch
+                }
 
-            currentQueue = radioQueue
-            if (algo.active) algo.signals.onQueueContinued(app.vibra.algo.signal.QueueKind.RADIO) // Vibra
+                if (radioItems.isNotEmpty()) {
+                    val itemCount = player.mediaItemCount
+
+                    if (itemCount > currentIndex + 1) {
+                        player.removeMediaItems(currentIndex + 1, itemCount)
+                    }
+
+                    player.addMediaItems(currentIndex + 1, radioItems)
+                    currentQueue = radioQueue
+                    if (algo.active) algo.signals.onQueueContinued(app.vibra.algo.signal.QueueKind.RADIO) // Vibra
+                } else {
+                    // Vibra: inform the user when seamless radio returns no playable tracks without clobbering currentQueue.
+                    val emptyError = app.vibra.playback.QueueLoadErrorMapper.emptyQueue()
+                    queueLoadError.value = emptyError
+                    app.vibra.diagnostics.VibraHealthLogger.warn(
+                        category = "QUEUE",
+                        message = "startRadioSeamlessly returned empty items",
+                    )
+                    showQueueLoadErrorToast(emptyError.messageResId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val classified = e.classifyInnerTubeError()
+                app.vibra.diagnostics.VibraHealthLogger.warn(
+                    category = "QUEUE",
+                    message = "startRadioSeamlessly failed category=${classified.category} status=${classified.httpStatus ?: "none"} cause=${classified.causeName}",
+                    throwable = e,
+                )
+                reportException(e)
+                if (generation == queueLoadGeneration) {
+                    val mapped = app.vibra.playback.QueueLoadErrorMapper.fromThrowable(e)
+                    queueLoadError.value = mapped
+                    showQueueLoadErrorToast(mapped.messageResId)
+                }
+            }
         }
     }
 
@@ -4782,6 +5224,13 @@ class MusicService :
     fun stopAndClearPlayback(clearPersistentState: Boolean = false) {
         playbackAttempts.cancel()
         playbackErrorRecoveryJob?.cancel()
+        transitionSaveQueueJob?.cancel()
+        transitionSaveQueueJob = null
+        persistentQueueRestoreJob?.cancel()
+        persistentQueueRestoreJob = null
+        officialAudioSubstitutionJob?.cancel()
+        officialAudioSubstitutionJob = null
+        officialAudioSubstitutionPending = false
         cancelRestoredQueueHydration()
         cancelInfiniteQueueBootstrap()
         suppressAutoPlayback = true
@@ -5067,11 +5516,6 @@ class MusicService :
         return runCatching { EqualizerJson.json.decodeFromString<List<Int>>(raw) }.getOrNull() ?: emptyList()
     }
 
-    private fun encodeBandLevelsMb(levelsMb: List<Int>): String =
-        runCatching {
-            EqualizerJson.json.encodeToString(levelsMb)
-        }.getOrNull().orEmpty()
-
     private fun readEqSettingsFromPrefs(prefs: Preferences): EqSettings {
         val levels = decodeBandLevelsMb(prefs[EqualizerBandLevelsMbKey])
         return EqSettings(
@@ -5087,127 +5531,15 @@ class MusicService :
         )
     }
 
-    fun applyEqFlatPreset() {
-        ioScope.launch {
-            val caps = eqCapabilities.value
-            val bandCount =
-                caps?.bandCount ?: deckEffectPair.primaryEqualizer?.let { readAudioEffectValue("equalizer band count") { it.numberOfBands.toInt() } } ?: 0
-            val encoded = encodeBandLevelsMb(List(bandCount.coerceAtLeast(0)) { 0 })
-            dataStore.edit { prefs ->
-                prefs[EqualizerEnabledKey] = true
-                prefs[EqualizerBandLevelsMbKey] = encoded
-                prefs[EqualizerSelectedProfileIdKey] = "flat"
-            }
-        }
-    }
-
-    fun applySystemEqPreset(presetIndex: Int) {
-        scope.launch {
-            ensureDeckAudioEffects(dualDeckPlayer.activeDeckIndex, localPlayer.audioSessionId)
-            val eq = deckEffectPair.primaryEqualizer ?: return@launch
-            val maxPreset = readAudioEffectValue("equalizer preset count") { eq.numberOfPresets.toInt() } ?: 0
-            if (presetIndex !in 0 until maxPreset) return@launch
-
-            runCatching { eq.usePreset(presetIndex.toShort()) }.getOrNull() ?: return@launch
-
-            val bandCount = readAudioEffectValue("equalizer band count") { eq.numberOfBands.toInt() } ?: 0
-            val levels =
-                (0 until bandCount).map { band ->
-                    readAudioEffectValue("equalizer band level for band $band") {
-                        eq.getBandLevel(band.toShort()).toInt()
-                    } ?: 0
-                }
-
-            val encoded = encodeBandLevelsMb(levels)
-            if (encoded.isBlank()) return@launch
-
-            ioScope.launch {
-                dataStore.edit { prefs ->
-                    prefs[EqualizerEnabledKey] = true
-                    prefs[EqualizerBandLevelsMbKey] = encoded
-                    prefs[EqualizerSelectedProfileIdKey] = "system:$presetIndex"
-                }
-            }
-        }
-    }
-
-    private inline fun <T> readAudioEffectValue(
-        operation: String,
-        block: () -> T,
-    ): T? =
-        runCatching(block)
-            .onFailure { error ->
-                Timber.tag("MusicService").w(error, "Audio effect query failed: %s", operation)
-            }.getOrNull()
-
-    private fun releaseAudioEffects() {
-        audioEffectsInitializationJob?.cancel()
-        audioEffectsInitializationJob = null
-        deckEffectPair.releaseAll()
-    }
-
-    fun probeEqCapabilitiesIfNeeded() {
-        if (eqCapabilities.value != null || !::dualDeckPlayer.isInitialized) return
-        val sessionId = localPlayer.audioSessionId
-        if (sessionId > 0) {
-            deckEffectPair.probeCapabilities(sessionId)
-        }
-    }
-
-    private fun ensureDeckAudioEffects(deckIndex: Int, sessionId: Int) {
-        if (sessionId <= 0 || !desiredEqSettings.value.enabled) return
-        if (deckEffectPair.hasInitializedEffectsFor(deckIndex, sessionId)) return
-        deckEffectPair.initializeForDeck(deckIndex, sessionId, desiredEqSettings.value)
-    }
-
-    private fun ensureAudioEffects(sessionId: Int) {
-        if (sessionId <= 0 || !::dualDeckPlayer.isInitialized) return
-        if (!desiredEqSettings.value.enabled) {
-            audioEffectsInitializationJob?.cancel()
-            audioEffectsInitializationJob = null
-            deckEffectPair.releaseInstancesOnly()
-            return
-        }
-        val activeIdx = dualDeckPlayer.activeDeckIndex
-        val standbyIdx = dualDeckPlayer.standbyDeckIndex
-        val standbySessionId = dualDeckPlayer.standbyDeck.audioSessionId
-        if (standbySessionId > 0) {
-            ensureDeckAudioEffects(standbyIdx, standbySessionId)
-        }
-        if (deckEffectPair.hasInitializedEffectsFor(activeIdx, sessionId)) return
-
-        audioEffectsInitializationJob?.cancel()
-        audioEffectsInitializationJob = null
-        if (deckEffectPair.initializeForDeck(activeIdx, sessionId, desiredEqSettings.value)) return
-
-        audioEffectsInitializationJob =
-            scope.launch {
-                repeat(AUDIO_EFFECT_INITIALIZATION_MAX_ATTEMPTS - 1) {
-                    delay(AUDIO_EFFECT_INITIALIZATION_RETRY_DELAY_MS)
-                    if (localPlayer.audioSessionId != sessionId || !shouldKeepAudioEffectSessionOpen() || !desiredEqSettings.value.enabled) {
-                        return@launch
-                    }
-                    if (deckEffectPair.initializeForDeck(dualDeckPlayer.activeDeckIndex, sessionId, desiredEqSettings.value)) {
-                        return@launch
-                    }
-                }
-            }
-    }
-
-    private fun applyEqSettingsToEffects(settings: EqSettings) {
-        deckEffectPair.applySettings(settings)
-        if (::dualDeckPlayer.isInitialized) {
-            reconcileAudioEffectSession()
-        }
-    }
-
     private fun shouldKeepAudioEffectSessionOpen(): Boolean {
         val playbackState = localPlayer.playbackState
         return playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY
     }
 
     private fun reconcileAudioEffectSession() {
-        if (!shouldKeepAudioEffectSessionOpen() || !desiredEqSettings.value.enabled) {
+        // Vibra: expose external OEM/system audio effect session only when Vibra's internal EQ
+        // is disabled, preventing double equalization.
+        if (!shouldKeepAudioEffectSessionOpen() || desiredEqSettings.value.enabled) {
             closeAudioEffectSession()
             return
         }
@@ -5224,7 +5556,6 @@ class MusicService :
         if (sessionId <= 0) return
         isAudioEffectSessionOpened = true
         openedAudioSessionId = sessionId
-        ensureAudioEffects(sessionId)
         sendOpenAudioEffectSessionBroadcast(sessionId)
     }
 
@@ -5233,7 +5564,6 @@ class MusicService :
         isAudioEffectSessionOpened = false
         val sessionId = openedAudioSessionId ?: localPlayer.audioSessionId
         openedAudioSessionId = null
-        releaseAudioEffects()
         if (sessionId <= 0) return
         sendCloseAudioEffectSessionBroadcast(sessionId)
     }
@@ -5245,22 +5575,15 @@ class MusicService :
             openAudioEffectSession()
             return
         }
-        if (oldSessionId == newSessionId) {
-            ensureAudioEffects(newSessionId)
-            return
-        }
+        if (oldSessionId == newSessionId) return
         // Defer system AudioEffect control-session broadcasts until the dual-deck transition
         // finishes so OEM audio HALs (e.g. Samsung SoundAlive/Dolby) never duck/glitch mid-switch.
-        if (isCrossfading) {
-            ensureAudioEffects(newSessionId)
-            return
-        }
+        if (isCrossfading) return
 
         if (oldSessionId != null && oldSessionId > 0) {
             sendCloseAudioEffectSessionBroadcast(oldSessionId)
         }
         openedAudioSessionId = newSessionId
-        ensureAudioEffects(newSessionId)
         sendOpenAudioEffectSessionBroadcast(newSessionId)
     }
 
@@ -5609,7 +5932,11 @@ class MusicService :
         lastDecodedBitDepth = bitDepth
         lastDecodedSampleRateHz = audioFormat.sampleRate.takeIf { it > 0 }
         lastDecodedBitrateBps = audioFormat.bitrate.takeIf { it > 0 }
-        if (mediaId in externalSourceRouter.activeStreamInfo.value) {
+        if (mediaId.isLocalMediaId() || localPlaybackMatchTracker.activeFor(mediaId) != null) {
+            // Vibra: local playback takes precedence; never pollute stale external stream info with local decoded metrics.
+            externalSourceRouter.clearStreamInfo(mediaId)
+            refreshActivePlaybackQualityAsync(mediaId)
+        } else if (mediaId in externalSourceRouter.activeStreamInfo.value) {
             externalSourceRouter.updateDecodedFormat(
                 mediaId = mediaId,
                 mimeType = audioFormat.sampleMimeType ?: audioFormat.containerMimeType,
@@ -5993,9 +6320,11 @@ class MusicService :
                     pinnedFormatId = null,
                     // Vibra: the upcoming song must retain its exact video ID as well.
                     allowCatalogReplacement = false,
-                    // Vibra: skips the video request in battery saver, keeping the audio preload.
+                    // Vibra: skips the video request in battery saver or when player artwork video is disabled.
                     artworkVideo =
-                        PowerSave.level.value == PowerSaveLevel.OFF &&
+                        playerArtworkVideoEnabledCached &&
+                            !hideVideoCached &&
+                            PowerSave.level.value == PowerSaveLevel.OFF &&
                             (nextMediaItem.metadata?.isMusicVideo == true || nextMediaItem.metadata?.isPodcast == true) &&
                             !isLowDataModeActive(),
                 ),
@@ -6020,6 +6349,24 @@ class MusicService :
             )
         ) {
             scheduleNextStreamPreload()
+            // Vibra: edits, shuffle and seeks can change the widget without a media transition.
+            if (events.containsAny(
+                    Player.EVENT_TIMELINE_CHANGED,
+                    Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+                    Player.EVENT_POSITION_DISCONTINUITY,
+                ) && app.vibra.widget.QueueWidget.ids(applicationContext).isNotEmpty()
+            ) {
+                updateWidget()
+            }
+        }
+        if (events.containsAny(
+                Player.EVENT_MEDIA_ITEM_TRANSITION,
+                Player.EVENT_TIMELINE_CHANGED,
+                Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+                Player.EVENT_REPEAT_MODE_CHANGED,
+            )
+        ) {
+            requestOfficialAudioSubstitution()
         }
         val currentMediaId = player.currentMediaItem?.mediaId
         if (currentMediaId == null && currentHistoryMediaId != null) {
@@ -6312,6 +6659,9 @@ class MusicService :
             }
         }
 
+        // Vibra: if a substituted official audio track failed, fall back to the original music video before generic recovery.
+        if (restoreOfficialAudioSource()) return
+
         val local = mediaId.isLocalMediaId() ||
             player.currentMediaItem?.localConfiguration?.uri?.shouldBypassPlayerCache() == true
         val downloaded = withContext(Dispatchers.IO) {
@@ -6577,8 +6927,8 @@ class MusicService :
      * resolution has (audio served from the cache needs none). Low priority, best effort.
      */
     fun requestArtworkVideo(mediaId: String) {
-        // Vibra: no decorative video streams while the battery saver is on.
-        if (isLowDataModeActive() || PowerSave.level.value != PowerSaveLevel.OFF) return
+        // Vibra: no decorative video streams while disabled, in low-data mode, or in battery saver.
+        if (!playerArtworkVideoEnabledCached || hideVideoCached || isLowDataModeActive() || PowerSave.level.value != PowerSaveLevel.OFF) return
         ioScope.launch {
             runCatching {
                 resolveAudioStream.preload(
@@ -6588,11 +6938,163 @@ class MusicService :
                         networkMetered = false,
                         purpose = StreamPurpose.PLAYBACK,
                         authState = YouTube.currentPlaybackAuthState(),
-                        artworkVideo = PowerSave.level.value == PowerSaveLevel.OFF,
+                        artworkVideo = playerArtworkVideoEnabledCached && !hideVideoCached && PowerSave.level.value == PowerSaveLevel.OFF,
                     ),
                 )
             }.onFailure { if (it is CancellationException) throw it }
         }
+    }
+
+    /**
+     * Vibra: reloads the current queue item at the same position when the user overrides
+     * its local-file match in the song dialog so the change takes effect immediately.
+     */
+    fun reprepareTrackIfCurrent(mediaId: String) {
+        scope.launch {
+            val currentItem = player.currentMediaItem ?: return@launch
+            if (currentItem.mediaId != mediaId) return@launch
+            if (isCastConnected() || !::dualDeckPlayer.isInitialized) return@launch
+            val resumePositionMs = player.currentPosition.coerceAtLeast(0L)
+            val wasPlaying = player.playWhenReady
+            resetExternalUpgradeScopeForTrack(mediaId)
+            if (dualDeckPlayer.phase == app.vibra.dj.playback.DualDeckPhase.IDLE_SINGLE) {
+                dualDeckPlayer.abortPreBufferedQualityHotSwap()
+            }
+            externalSourceRouter.consumeHotSwapStream(mediaId)
+            externalSourceRouter.clearStreamInfo(mediaId)
+            localPlaybackMatchTracker.clear(mediaId)
+            dualDeckPlayer.hotSwapCurrentItemAt(
+                positionMs = resumePositionMs,
+                playWhenReady = wasPlaying,
+            )
+            refreshActivePlaybackQualityAsync(mediaId)
+        }
+    }
+
+    /**
+     * Vibra: captures a live runtime telemetry snapshot for the Stats for nerds card inside Details.
+     * Reads player state on Main and cache stats on Dispatchers.IO.
+     */
+    suspend fun capturePlaybackStatsSnapshot(mediaId: String): app.vibra.playback.PlaybackStatsSnapshot? {
+        val currentItem = player.currentMediaItem ?: return null
+        if (currentItem.mediaId != mediaId) return null
+
+        val activeAudioFormat =
+            player.currentTracks.groups
+                .asSequence()
+                .filter { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+                .flatMap { group ->
+                    (0 until group.length).asSequence()
+                        .filter { group.isTrackSelected(it) }
+                        .map { group.getTrackFormat(it) }
+                }
+                .firstOrNull()
+        val bitDepth =
+            when (activeAudioFormat?.pcmEncoding) {
+                C.ENCODING_PCM_16BIT -> 16
+                C.ENCODING_PCM_24BIT, C.ENCODING_PCM_24BIT_BIG_ENDIAN -> 24
+                C.ENCODING_PCM_32BIT, C.ENCODING_PCM_32BIT_BIG_ENDIAN, C.ENCODING_PCM_FLOAT -> 32
+                else -> if (lastDecodedMediaId == mediaId) lastDecodedBitDepth else null
+            }
+        val sampleRateHz =
+            activeAudioFormat?.sampleRate?.takeIf { it > 0 }
+                ?: if (lastDecodedMediaId == mediaId) lastDecodedSampleRateHz else null
+        val bitrateKbps =
+            (activeAudioFormat?.bitrate?.takeIf { it > 0 }
+                ?: if (lastDecodedMediaId == mediaId) lastDecodedBitrateBps else null)?.div(1_000)
+        val channelCount = activeAudioFormat?.channelCount?.takeIf { it > 0 }
+        val decoderCodec = activeAudioFormat?.codecs?.takeIf { it.isNotBlank() }
+        val decoderMime = activeAudioFormat?.sampleMimeType ?: activeAudioFormat?.containerMimeType
+
+        val positionMs = player.currentPosition.coerceAtLeast(0L)
+        val durationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+        val bufferedPositionMs = player.bufferedPosition.coerceAtLeast(positionMs)
+        val bufferedPercentage = player.bufferedPercentage.coerceIn(0, 100)
+        val playbackParams = player.playbackParameters
+        val audioSessionId = localPlayer.audioSessionId
+        val playbackStateLabel =
+            when (player.playbackState) {
+                Player.STATE_IDLE -> "IDLE"
+                Player.STATE_BUFFERING -> "BUFFERING"
+                Player.STATE_READY -> "READY"
+                Player.STATE_ENDED -> "ENDED"
+                else -> "UNKNOWN"
+            }
+        val playWhenReady = player.playWhenReady
+        val attempt = playbackAttempts.state.value
+        val activeLocalMatch = localPlaybackMatchTracker.activeFor(mediaId)
+        val activeExt = externalSourceRouter.activeStreamInfo.value[mediaId]
+        val uriScheme =
+            if (activeLocalMatch != null) {
+                "content"
+            } else {
+                currentItem.localConfiguration?.uri?.scheme
+            }
+        val cacheKey = currentItem.localConfiguration?.customCacheKey?.takeIf { it.isNotBlank() } ?: mediaId
+        val normEnabled = audioNormalizationEnabled
+        val normFactor = if (normEnabled) (audioNormalizationFactorCache[mediaId] ?: normalizeFactor.value) else 1f
+        val qualityState = _activePlaybackQuality.value?.takeIf { it.mediaId == mediaId }
+
+        val (route, cachedBytes) =
+            withContext(Dispatchers.IO) {
+                val selectedRoute =
+                    app.vibra.playback.LocalFirstDataSourceRouter.select(
+                        uriScheme = uriScheme,
+                        mediaId = cacheKey,
+                        isDownloadComplete = { id -> runCatching { downloadCache.isFullyCached(id) }.getOrDefault(false) },
+                        isPlayerCacheComplete = { id -> runCatching { playerCache.isFullyCached(id) }.getOrDefault(false) },
+                        isCacheBypassed = { id -> id in cacheBypassMediaIds },
+                    )
+                val bytes =
+                    when (selectedRoute) {
+                        app.vibra.playback.LocalFirstSourceRoute.LOCAL_URI -> 0L
+                        app.vibra.playback.LocalFirstSourceRoute.COMPLETE_DOWNLOAD ->
+                            runCatching { downloadCache.getCachedBytes(cacheKey, 0L, Long.MAX_VALUE) }.getOrDefault(0L)
+                        else ->
+                            runCatching { playerCache.getCachedBytes(cacheKey, 0L, Long.MAX_VALUE) }.getOrDefault(0L)
+                    }
+                selectedRoute to bytes.coerceAtLeast(0L)
+            }
+
+        val sourceLabel =
+            when {
+                activeLocalMatch != null -> getString(R.string.vibra_local_match_source_label)
+                activeExt != null -> activeExt.sourceLabel
+                mediaId.isLocalMediaId() -> getString(R.string.vibra_local_match_source_label)
+                qualityState != null -> qualityState.sourceLabel
+                route == app.vibra.playback.LocalFirstSourceRoute.COMPLETE_DOWNLOAD -> "Offline"
+                else -> "YouTube Music"
+            }
+
+        return app.vibra.playback.PlaybackStatsSnapshot(
+            mediaId = mediaId,
+            sourceLabel = sourceLabel,
+            deliveryRouteLabel = route.name,
+            decoderCodec = decoderCodec ?: qualityState?.codec,
+            decoderMimeType = decoderMime,
+            sampleRateHz = sampleRateHz ?: qualityState?.sampleRateHz,
+            bitDepth = bitDepth ?: qualityState?.bitDepth,
+            channelCount = channelCount,
+            bitrateKbps = bitrateKbps ?: qualityState?.bitrateKbps,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            bufferedPositionMs = bufferedPositionMs,
+            bufferedPercentage = bufferedPercentage,
+            cachedBytes = cachedBytes,
+            cacheKey = cacheKey,
+            audioSessionId = audioSessionId,
+            speed = playbackParams.speed,
+            pitch = playbackParams.pitch,
+            normalizationEnabled = normEnabled,
+            normalizationFactor = normFactor,
+            playbackStateLabel = playbackStateLabel,
+            playWhenReady = playWhenReady,
+            attemptStageLabel = attempt.stage.name,
+            attemptCount = attempt.id.toInt().coerceAtLeast(0),
+            lastErrorSummary = player.playerError?.errorCodeName,
+            matchedLocalTitle = activeLocalMatch?.localTitle,
+            matchedLocalManual = activeLocalMatch?.isManual,
+        )
     }
 
     // Vibra: whether [mediaId] is a music video or YouTube podcast episode whose picture the player can show.
@@ -6680,8 +7182,13 @@ class MusicService :
                             authState = YouTube.currentPlaybackAuthState(),
                             pinnedFormatId = pinnedFormatId,
                             allowCatalogReplacement = false,
-                            // Vibra: also skips the video resolution on the normal audio path.
-                            artworkVideo = PowerSave.level.value == PowerSaveLevel.OFF && !lowDataModeActive && supportsArtworkVideo(mediaId),
+                            // Vibra: also skips the video resolution when player artwork video is disabled.
+                            artworkVideo =
+                                playerArtworkVideoEnabledCached &&
+                                    !hideVideoCached &&
+                                    PowerSave.level.value == PowerSaveLevel.OFF &&
+                                    !lowDataModeActive &&
+                                    supportsArtworkVideo(mediaId),
                         ),
                     ).also { resolved ->
                         resolvedRequestHeaders = resolved.requestHeaders
@@ -6880,7 +7387,7 @@ class MusicService :
         ).setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy())
         // Vibra: route eligible items through enabled external audio modules before YouTube.
         return app.vibra.playback.ExternalAwareMediaSourceFactory(
-            context = this,
+            context = applicationContext,
             baseFactory = baseFactory,
             router = externalSourceRouter,
             database = database,
@@ -6899,6 +7406,16 @@ class MusicService :
                 scope.launch(Dispatchers.Main) {
                     if (currentMediaMetadata.value?.id == hybridTrackId && currentHistoryMediaId == null) {
                         beginHistorySession(resolvedVideoId, forceNew = false)
+                    }
+                }
+            },
+            localPlaybackOverrideStore = localPlaybackOverrideStore,
+            localPlaybackMatchTracker = localPlaybackMatchTracker,
+            isPreferLocalFilesEnabled = { preferLocalFilesCached },
+            onLocalFileMatched = { matchedMediaId ->
+                scope.launch(Dispatchers.Main) {
+                    if (player.currentMediaItem?.mediaId == matchedMediaId) {
+                        refreshActivePlaybackQualityAsync(matchedMediaId)
                     }
                 }
             },
@@ -6971,7 +7488,7 @@ class MusicService :
     private fun createPrimaryLoadControl(): DefaultLoadControl = buildPrimaryLoadControl()
 
     private fun createRenderersFactory(
-        dspProcessor: app.vibra.dj.dsp.DjDeckDspProcessor = deckDspProcessors[0],
+        deckIndex: Int = 0,
     ) =
         object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
@@ -6992,7 +7509,8 @@ class MusicService :
                             150.toShort(),
                         ),
                         SonicAudioProcessor(),
-                        dspProcessor,
+                        deckDspProcessors[deckIndex],
+                        deckEqProcessors[deckIndex], // Vibra: in-process 10-band EQ DSP
                     ),
                 ).build()
         }
@@ -7290,6 +7808,7 @@ class MusicService :
     }
 
     private fun checkpointPlayback() {
+        if (app.vibra.playback.TaskClearQueueRestorePolicy.shouldSkipCheckpoint(shouldRestorePersistedQueueOnBind)) return
         if (!::player.isInitialized || !queueRestoreCompleted.value || isRestoringPersistentState || isHydratingRestoredQueue) return
         val logical = player as? ProgressivePlayer ?: return
         if (logical.isPreparingSource) return
@@ -7306,7 +7825,45 @@ class MusicService :
 
     private suspend fun saveQueueToDisk() = withContext(Dispatchers.Main.immediate) { checkpointPlayback() }
 
+    // Vibra: preserve QueueContentV2 across stop-on-task-clear and restore on rebind.
+    fun stopForTaskClear() {
+        if (isServiceDestroyed) return
+        val hadQueueOrRestore =
+            app.vibra.playback.TaskClearQueueRestorePolicy.shouldPreserveOnTaskClear(
+                alreadyPendingRestore = shouldRestorePersistedQueueOnBind,
+                mediaItemCount = if (::player.isInitialized) player.mediaItemCount else 0,
+                isRestoreJobActive = persistentQueueRestoreJob?.isActive == true,
+                isRestoringPersistentState = isRestoringPersistentState,
+                isHydratingRestoredQueue = isHydratingRestoredQueue,
+                hasPersistedQueueOnDisk = hasPersistedQueueOnDisk(),
+            )
+        if (::player.isInitialized && player.mediaItemCount > 0) {
+            transitionSaveQueueJob?.cancel()
+            transitionSaveQueueJob = null
+            checkpointPlayback()
+        }
+        if (::sleepTimer.isInitialized) {
+            sleepTimer.clear()
+        }
+        shouldRestorePersistedQueueOnBind = hadQueueOrRestore
+        runCatching { stopAndClearPlayback(clearPersistentState = false) }
+        stopAfterSaveJob?.cancel()
+        stopAfterSaveJob =
+            scope.launch {
+                runCatching { QueuePersistenceWriter.get(filesDir).flush() }
+                stopForegroundAndSelfImmediately()
+            }
+    }
+
     override fun onDestroy() {
+        isServiceDestroyed = true
+        persistentQueueRestoreJob?.cancel()
+        persistentQueueRestoreJob = null
+        stopAfterSaveJob?.cancel()
+        stopAfterSaveJob = null
+        officialAudioSubstitutionJob?.cancel()
+        officialAudioSubstitutionJob = null
+        officialAudioSubstitutionPending = false
         runCatching { persistCurrentPodcastProgress(forceCompleted = false) }
         podcastProgressTickerJob?.cancel()
         podcastProgressTickerJob = null
@@ -7316,7 +7873,7 @@ class MusicService :
         widgetObservedKey = null // Vibra
         app.vibra.widget.VibraWidgetUpdater.onServiceDestroyed(applicationContext) // Vibra
         binder.release()
-        equalizerPlaybackController.detach(this)
+        vibraEqualizerEngine.setCastActive(false) // Vibra
         sponsorBlockPlaybackController.detach()
 
         super.onDestroy()
@@ -7328,6 +7885,11 @@ class MusicService :
         cancelQualityHotSwap()
         downloadedUpgradeCheckJob?.cancel()
         downloadedUpgradeCheckJob = null
+        activePlaybackQualityRefreshJob?.cancel()
+        activePlaybackQualityRefreshJob = null
+        if (::mediaNotificationProvider.isInitialized) {
+            mediaNotificationProvider.clearLatestNotification()
+        }
         externalUpgradeScopes.cancelAll()
         externalUpgradeSession.reset()
         playbackRecoveryBackoff.reset()
@@ -7355,7 +7917,7 @@ class MusicService :
         }
         abandonAudioFocus()
         try {
-            releaseAudioEffects()
+            closeAudioEffectSession()
         } catch (_: Exception) {
         }
         try {
@@ -7393,11 +7955,22 @@ class MusicService :
         cancelIdleStop()
         val result = super.onBind(intent) ?: binder
         if (player.mediaItemCount > 0 && player.currentMediaItem != null) {
+            shouldRestorePersistedQueueOnBind = false
             currentMediaMetadata.value = player.currentMetadata
             scope.launch {
                 delay(50)
                 updateNotification()
             }
+        } else if (
+            app.vibra.playback.TaskClearQueueRestorePolicy.shouldRestoreOnClientBind(
+                shouldRestorePersistedQueueOnBind = shouldRestorePersistedQueueOnBind,
+                mediaItemCount = player.mediaItemCount,
+                hasCurrentMediaItem = player.currentMediaItem != null,
+                isAppClientBind = result === binder,
+            )
+        ) {
+            shouldRestorePersistedQueueOnBind = false
+            restorePersistedStateFromDisk()
         }
         return result
     }
@@ -7411,6 +7984,19 @@ class MusicService :
     override fun onRebind(intent: Intent?) {
         boundClientCount++
         cancelIdleStop()
+        if (player.mediaItemCount > 0 && player.currentMediaItem != null) {
+            shouldRestorePersistedQueueOnBind = false
+        } else if (
+            app.vibra.playback.TaskClearQueueRestorePolicy.shouldRestoreOnClientBind(
+                shouldRestorePersistedQueueOnBind = shouldRestorePersistedQueueOnBind,
+                mediaItemCount = player.mediaItemCount,
+                hasCurrentMediaItem = player.currentMediaItem != null,
+                isAppClientBind = intent?.action == null,
+            )
+        ) {
+            shouldRestorePersistedQueueOnBind = false
+            restorePersistedStateFromDisk()
+        }
         super.onRebind(intent)
     }
 
@@ -7422,8 +8008,7 @@ class MusicService :
 
         try {
             if (stopMusicOnTaskClearEnabled) {
-                runCatching { stopAndClearPlayback(clearPersistentState = true) }
-                stopForegroundAndSelf()
+                stopForTaskClear()
                 return
             }
 
@@ -7439,18 +8024,15 @@ class MusicService :
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = mediaSession
 
     private fun handleMediaNotificationDismissed(intent: Intent) {
-        val originalDeleteIntent =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                intent.getParcelableExtra(
-                    EXTRA_MEDIA_NOTIFICATION_DELETE_INTENT,
-                    PendingIntent::class.java,
-                )
-            } else {
-                intent.getParcelableExtra(EXTRA_MEDIA_NOTIFICATION_DELETE_INTENT)
-            }
+        // Vibra: never execute caller-supplied PendingIntents from exported Intent extras;
+        // validate the per-session token and consume only the in-memory Media3 delete PendingIntent.
+        if (!::mediaNotificationProvider.isInitialized) return
+        val token = intent.getStringExtra(EXTRA_MEDIA_NOTIFICATION_DISMISS_TOKEN)
+        val notificationId = intent.getIntExtra(EXTRA_MEDIA_NOTIFICATION_ID, NOTIFICATION_ID)
+        val originalDeleteIntent = mediaNotificationProvider.consumeDeleteIntent(notificationId, token) ?: return
 
         runCatching {
-            originalDeleteIntent?.send()
+            originalDeleteIntent.send()
         }.onFailure {
         }
     }
@@ -7460,12 +8042,13 @@ class MusicService :
         flags: Int,
         startId: Int,
     ): Int {
-        isPlaybackServiceStarted = true
+        // Vibra: handle notification dismiss before mutating service start state or entering foreground.
         if (intent?.action == ACTION_MEDIA_NOTIFICATION_DISMISSED) {
             handleMediaNotificationDismissed(intent)
             return START_NOT_STICKY
         }
 
+        isPlaybackServiceStarted = true
         enterForegroundForStartCommand()
         if (!hasResumablePlaybackNotification()) {
             scheduleStopIfIdle()
@@ -7500,14 +8083,153 @@ class MusicService :
                     player.play()
                 }
             }
+
+            // Vibra: instant Quick Picks speed-dial widget playback (single track radio or shuffled mix).
+            // Defer cancelIdleStop() until a non-empty queue is confirmed so invalid/empty taps never strand FGS.
+            app.vibra.widget.VibraWidgetActionReceiver.SERVICE_ACTION_PLAY_QUICK_PICK -> {
+                handleWidgetPlayQuickPick(intent)
+            }
+
+            app.vibra.widget.VibraWidgetActionReceiver.SERVICE_ACTION_PLAY_QUICK_PICKS_SHUFFLE -> {
+                handleWidgetPlayQuickPicksShuffle()
+            }
         }
         super.onStartCommand(intent, flags, startId)
         return START_NOT_STICKY
     }
 
+    // Vibra: resolves a tapped Quick Picks widget track from Room (or Intent metadata fallback) and starts playback.
+    private fun handleWidgetPlayQuickPick(intent: Intent) {
+        val songId =
+            intent.getStringExtra(app.vibra.widget.VibraWidgetActionReceiver.EXTRA_SONG_ID)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: run {
+                    // Vibra: schedule idle stop when Quick Pick intent lacks a valid songId.
+                    scheduleStopIfIdle()
+                    return
+                }
+        val fallbackTitle =
+            intent.getStringExtra(app.vibra.widget.VibraWidgetActionReceiver.EXTRA_SONG_TITLE).orEmpty()
+        val fallbackArtist =
+            intent.getStringExtra(app.vibra.widget.VibraWidgetActionReceiver.EXTRA_SONG_ARTIST).orEmpty()
+        val fallbackArt =
+            intent.getStringExtra(app.vibra.widget.VibraWidgetActionReceiver.EXTRA_SONG_ARTWORK_URL)
+        val fallbackAlbumId =
+            intent.getStringExtra(app.vibra.widget.VibraWidgetActionReceiver.EXTRA_SONG_ALBUM_ID)
+        val fallbackAlbumTitle =
+            intent.getStringExtra(app.vibra.widget.VibraWidgetActionReceiver.EXTRA_SONG_ALBUM_TITLE)
+        val fallbackDuration =
+            intent.getIntExtra(app.vibra.widget.VibraWidgetActionReceiver.EXTRA_SONG_DURATION_SEC, -1)
+        val fallbackExplicit =
+            intent.getBooleanExtra(app.vibra.widget.VibraWidgetActionReceiver.EXTRA_SONG_EXPLICIT, false)
+
+        ensureScopesActive()
+        scope.launch(Dispatchers.IO) {
+            val dbSong = runCatching { database.song(songId).first() }.getOrNull()
+            val queue: Queue =
+                if (dbSong != null && dbSong.song.isLocal) {
+                    ListQueue(
+                        title = getString(R.string.quick_picks),
+                        items = listOf(dbSong.toMediaItem()),
+                    )
+                } else {
+                    val metadata =
+                        dbSong?.toMediaMetadata()
+                            ?: MediaMetadata(
+                                id = songId,
+                                title = fallbackTitle.ifBlank { songId },
+                                artists =
+                                    fallbackArtist
+                                        .split(",")
+                                        .map(String::trim)
+                                        .filter(String::isNotEmpty)
+                                        .map { MediaMetadata.Artist(id = null, name = it) },
+                                duration = fallbackDuration,
+                                thumbnailUrl = fallbackArt,
+                                album =
+                                    fallbackAlbumId?.takeIf { it.isNotBlank() }?.let { albId ->
+                                        MediaMetadata.Album(albId, fallbackAlbumTitle.orEmpty())
+                                    },
+                                explicit = fallbackExplicit,
+                            )
+                    YouTubeQueue.radio(metadata)
+                }
+            withContext(Dispatchers.Main) {
+                // Vibra: cancel idle shutdown only once a valid Quick Pick queue is ready to start.
+                cancelIdleStop()
+                playQueue(queue, playWhenReady = true)
+            }
+        }
+    }
+
+    // Vibra: starts a shuffled queue from the persisted Quick Picks widget pool (works offline too).
+    private fun handleWidgetPlayQuickPicksShuffle() {
+        ensureScopesActive()
+        scope.launch(Dispatchers.IO) {
+            val snapshot = app.vibra.widget.VibraQuickPicksStore.getSnapshot(applicationContext)
+            val shuffledItems = snapshot.items.shuffled()
+            if (shuffledItems.isEmpty()) {
+                val fallbackSongs = runCatching { database.quickPicks().first().shuffled().take(12) }.getOrDefault(emptyList())
+                if (fallbackSongs.isEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        // Vibra: schedule idle stop when Quick Picks pool and DB fallback are both empty.
+                        scheduleStopIfIdle()
+                    }
+                    return@launch
+                }
+                val queue =
+                    ListQueue(
+                        title = getString(R.string.quick_picks),
+                        items = fallbackSongs.map { it.toMediaItem() },
+                    )
+                withContext(Dispatchers.Main) {
+                    // Vibra: cancel idle shutdown only once a non-empty fallback queue is ready to start.
+                    cancelIdleStop()
+                    playQueue(queue, playWhenReady = true)
+                }
+                return@launch
+            }
+            val dbSongsById =
+                runCatching { database.getSongsByIds(shuffledItems.map { it.songId }).associateBy { it.id } }
+                    .getOrDefault(emptyMap())
+            val mediaItems =
+                shuffledItems.map { item ->
+                    dbSongsById[item.songId]?.toMediaItem()
+                        ?: MediaMetadata(
+                            id = item.songId,
+                            title = item.title,
+                            artists =
+                                item.artist
+                                    .split(",")
+                                    .map(String::trim)
+                                    .filter(String::isNotEmpty)
+                                    .map { MediaMetadata.Artist(id = null, name = it) },
+                            duration = item.durationSec,
+                            thumbnailUrl = item.artworkUrl ?: item.fallbackArtworkUrl,
+                            album =
+                                item.albumId?.takeIf { it.isNotBlank() }?.let { albId ->
+                                    MediaMetadata.Album(albId, item.albumTitle.orEmpty())
+                                },
+                            explicit = item.isExplicit,
+                        ).toMediaItem()
+                }
+            val queue =
+                ListQueue(
+                    title = getString(R.string.quick_picks),
+                    items = mediaItems,
+                )
+            withContext(Dispatchers.Main) {
+                // Vibra: cancel idle shutdown only once a non-empty shuffled queue is ready to start.
+                cancelIdleStop()
+                playQueue(queue, playWhenReady = true)
+            }
+        }
+    }
+
     // ── Widget Support ────────────────────────────────────────────────────────────
 
-    // Vibra: event-driven push to official 4x2 & 2x2 widgets (zero polling), resolving the app's best cover.
+    // Vibra: publish playback changes and the best available cover to the player widgets.
     fun updateWidget() {
         val mediaItem = player.currentMediaItem
         val exoMeta = mediaItem?.mediaMetadata
@@ -7543,6 +8265,12 @@ class MusicService :
             fallbackArtworkUri = fallbackUrl?.toUri(),
             isPlaying = player.isPlaying,
             hasTrack = mediaItem != null,
+            player = player, // Vibra: capture the live queue only for installed 4x4 widgets.
+        )
+        // Vibra: keep adaptive Quick Picks widget in sync with active track & recent listens.
+        app.vibra.widget.VibraQuickPicksWidgetUpdater.onPlaybackTrackChanged(
+            context = applicationContext,
+            activeMediaId = mediaItem?.mediaId,
         )
         observeBestCoverForWidget(richMeta)
     }
@@ -7729,15 +8457,18 @@ class MusicService :
         const val ONLINE_PLAYLIST = "online_playlist"
 
         private const val TAG = "MusicService"
-        private const val AUDIO_EFFECT_INITIALIZATION_MAX_ATTEMPTS = 4
-        private const val AUDIO_EFFECT_INITIALIZATION_RETRY_DELAY_MS = 250L
         private const val INFINITE_QUEUE_MAX_BOOTSTRAP_PAGES = 3
         private const val DISCORD_HOLD_TIMEOUT_MS = 7_000L
+        private const val MAX_OFFICIAL_AUDIO_SOURCES = 64
+        private const val OFFICIAL_AUDIO_CURRENT_ITEM_SWAP_WINDOW_MS = 5_000L
         const val CHANNEL_ID = "music_channel_01"
         const val ACTION_MEDIA_NOTIFICATION_DISMISSED =
             "moe.rukamori.archivetune.action.MEDIA_NOTIFICATION_DISMISSED"
-        const val EXTRA_MEDIA_NOTIFICATION_DELETE_INTENT =
-            "moe.rukamori.archivetune.extra.MEDIA_NOTIFICATION_DELETE_INTENT"
+        // Vibra: opaque per-session token and notification id used to authorize in-memory delete PendingIntent lookup.
+        internal const val EXTRA_MEDIA_NOTIFICATION_DISMISS_TOKEN =
+            "moe.rukamori.archivetune.extra.MEDIA_NOTIFICATION_DISMISS_TOKEN"
+        internal const val EXTRA_MEDIA_NOTIFICATION_ID =
+            "moe.rukamori.archivetune.extra.MEDIA_NOTIFICATION_ID"
         const val NOTIFICATION_ID = 888
         const val ERROR_CODE_NO_STREAM = 1000001
         private const val PLAYBACK_FORMAT_ID_METADATA_KEY = "archivetune_playback_format_id"
@@ -7746,10 +8477,10 @@ class MusicService :
         const val PERSISTENT_AUTOMIX_FILE = "persistent_automix.data"
         const val PERSISTENT_PLAYER_STATE_FILE = "persistent_player_state.data"
         const val AUDIO_ROUTE_CHANGE_DEBOUNCE_MS = 350L
-        const val AUDIO_EFFECT_ROUTE_REBIND_DELAY_MS = 200L
         const val AUDIO_ROUTE_RECOVERY_MIN_INTERVAL_MS = 1_500L
         const val AUDIO_ROUTE_RECOVERY_RESUME_DELAY_MS = 150L
         const val DEVICE_MUTE_PLAYBACK_NOTICE_INTERVAL_MS = 1_200L
+        const val QUEUE_LOAD_ERROR_TOAST_INTERVAL_MS = 1_500L
         const val MIN_AUDIO_FOCUS_VOLUME_FACTOR = 0.2f
         const val MIN_AUDIO_NORMALIZATION_FACTOR = 0.25f
         const val MAX_AUDIO_NORMALIZATION_FACTOR = 1.414f
@@ -7816,5 +8547,33 @@ internal suspend fun runHistoryTransactionOrReport(
     } catch (_: SQLException) {
     } catch (exception: Exception) {
         reportException(exception)
+    }
+}
+
+// Vibra: isolate blocking Room/cache lookups on ioDispatcher while keeping player/state access on caller (Main).
+internal suspend fun resolveLocalOrNativePlaybackQuality(
+    mediaId: String,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    loadFormatAndDownloaded: () -> Pair<FormatEntity?, Boolean>,
+    isStillCurrentAndNotExternal: () -> Boolean,
+    sourceLabelOverride: String? = null,
+    decodedBitDepth: Int? = null,
+    decodedSampleRateHz: Int? = null,
+    decodedBitrateBps: Int? = null,
+    onResolved: (app.vibra.playback.ActivePlaybackQualityState) -> Unit,
+) {
+    val (format, downloaded) = withContext(ioDispatcher) { loadFormatAndDownloaded() }
+    if (isStillCurrentAndNotExternal()) {
+        val baseState =
+            app.vibra.playback.ActivePlaybackQualityState.fromLocalOrNative(
+                mediaId = mediaId,
+                format = format,
+                isDownloadedLocal = downloaded,
+                sourceLabelOverride = sourceLabelOverride,
+                decodedBitDepth = decodedBitDepth,
+                decodedSampleRateHz = decodedSampleRateHz,
+                decodedBitrateBps = decodedBitrateBps,
+            )
+        onResolved(baseState)
     }
 }

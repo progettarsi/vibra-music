@@ -42,6 +42,10 @@ private fun String?.toNotificationArtworkUri() =
             ytimgResizePolicy = YtimgResizePolicy.PreserveOriginal,
         )?.toUri()
 
+// Vibra: seed MediaMetadata.durationMs so MediaSession publishes duration before stream resolution.
+internal fun notificationDurationMs(durationSeconds: Int?): Long? =
+    durationSeconds?.takeIf { it > 0 }?.toLong()?.times(1_000L)
+
 private fun MediaItem.Builder.setCacheKeyIfRemote(mediaId: String): MediaItem.Builder {
     if (!mediaId.isLocalMediaId()) {
         setCustomCacheKey(mediaId)
@@ -76,6 +80,8 @@ fun Song.toMediaItem(): MediaItem {
                 .setTrackNumber(song.trackNumber)
                 .setDiscNumber(song.discNumber)
                 .setReleaseYear(song.year)
+                // Vibra: seed MediaMetadata.durationMs so MediaSession publishes duration before stream resolution.
+                .setDurationMs(notificationDurationMs(song.duration))
                 .setIsPlayable(true)
                 .setMediaType(if (song.isPodcast) MEDIA_TYPE_PODCAST_EPISODE else MEDIA_TYPE_MUSIC)
                 .setExtras(
@@ -108,6 +114,8 @@ fun SongItem.toMediaItem() =
                         thumbnail.toNotificationArtworkUri()
                     },
                 ).setAlbumTitle(album?.name)
+                // Vibra: seed MediaMetadata.durationMs so MediaSession publishes duration before stream resolution.
+                .setDurationMs(notificationDurationMs(duration))
                 .setIsPlayable(true)
                 .setMediaType(MEDIA_TYPE_MUSIC)
                 .setExtras(
@@ -146,6 +154,8 @@ fun MediaMetadata.toMediaItem(): MediaItem {
                 .setTrackNumber(trackNumber)
                 .setDiscNumber(discNumber)
                 .setReleaseYear(year)
+                // Vibra: seed MediaMetadata.durationMs so MediaSession publishes duration before stream resolution.
+                .setDurationMs(notificationDurationMs(duration))
                 .setIsPlayable(true)
                 .setMediaType(if (isPodcast) MEDIA_TYPE_PODCAST_EPISODE else MEDIA_TYPE_MUSIC)
                 .setExtras(

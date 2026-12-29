@@ -10,7 +10,6 @@ package app.vibra.ui.search
 import android.net.Uri
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -31,6 +30,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,7 +41,8 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentSize
@@ -61,6 +62,7 @@ import androidx.compose.material3.toShape
 import app.vibra.ui.components.enrichmentLookupKeys
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -68,17 +70,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -86,6 +87,8 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -108,6 +111,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.navigation.NavController
 import app.vibra.domain.playback.LocalPlaybackFacade
 import app.vibra.domain.settings.rememberVibraSetting
+import app.vibra.mood.localizedTitle
 import app.vibra.search.RecentSearchItemsStore
 import app.vibra.search.RecentSearchMediaItem
 import app.vibra.search.ResolvedSearchOverview
@@ -117,13 +121,18 @@ import app.vibra.search.SearchPresentationMode
 import app.vibra.search.buildSearchOverview
 import app.vibra.search.buildTypingQuickMatches
 import app.vibra.search.formatSearchSubtitle
+import app.vibra.search.normalizeSearchWhitespace
 import app.vibra.search.resolveSearchPresentationMode
 import app.vibra.search.resolveTopResult
+import app.vibra.search.searchArtworkEntityKey
+import app.vibra.search.searchErrorMessageRes
+import app.vibra.search.shouldShowSearchMoodGrid
 import app.vibra.search.toRecentSearchMediaItem
 import app.vibra.ui.components.GroupedItemPosition
 import app.vibra.ui.components.LocalVibraBlurStack
 import app.vibra.ui.components.LocalVibraHazeState
 import app.vibra.ui.components.LocalVibraSharedBlur
+import app.vibra.ui.components.LocalVirtualizedGlassBackingActive
 import app.vibra.ui.components.MediaCardKind
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.EdgePosition
@@ -131,26 +140,20 @@ import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurStackContext
 import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.VibraChip
-import app.vibra.ui.components.VibraLoadingIndicator
+import app.vibra.ui.components.VibraEdgeFade
+import app.vibra.ui.components.VibraGlassItemContentType
 import app.vibra.ui.components.VibraMessageCard
 import app.vibra.ui.components.VibraPrimaryWhiteButton
-import app.vibra.ui.components.VibraRenderMode
 import app.vibra.ui.components.VibraSharedBlurLayer
 import app.vibra.ui.components.VibraSongRowSkeleton
+import app.vibra.ui.components.VibraVirtualizedGlassGroupBackdrop
 import app.vibra.ui.components.LocalChromeBlurEnabled
-import app.vibra.ui.components.rememberVibraRenderMode
 import app.vibra.ui.components.rememberVibraSharedBlurLayer
 import app.vibra.ui.components.vibraGlassCard
-import app.vibra.ui.components.vibraGlassItems
 import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.components.vibraGroupedGlassItem
 import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.dock.DockMode
-import app.vibra.ui.components.vibraSharedGraduatedEdgeSample
-import app.vibra.ui.components.vibraSharedMaskedEdgeSample
-import app.vibra.ui.detail.VibraAutoDjBlurCrossfade
-import app.vibra.ui.detail.VibraRevealTokens
-import app.vibra.ui.detail.vibraBlurRevealOnChange
 import app.vibra.ui.dock.SearchPhase
 import app.vibra.ui.dock.VibraDockState
 import app.vibra.ui.haptics.rememberVibraHaptics
@@ -169,12 +172,7 @@ import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraEmotionalShapes
 import app.vibra.ui.theme.VibraNoir
 import app.vibra.ui.theme.VibraTheme
-import dev.chrisbanes.haze.HazeInput
-import dev.chrisbanes.haze.HazePerformanceMode
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.blur.HazeBlurStyle
-import dev.chrisbanes.haze.blur.hazeBlur
-import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import moe.rukamori.archivetune.LocalDatabase
 import moe.rukamori.archivetune.R
@@ -230,28 +228,90 @@ private sealed interface RecentSearchRowModel {
     }
 }
 
+private val NoActiveTrackId: () -> String? = { null }
+private val NotPlaying: () -> Boolean = { false }
+
+private class SearchPointerTracker(
+    private val onViewportBusyChanged: (Boolean) -> Unit,
+) {
+    @Volatile var isPointerDown: Boolean = false
+        private set
+
+    @Volatile var isListBusy: Boolean = false
+        private set
+
+    private var lastReportedBusy: Boolean = false
+
+    fun updatePointerDown(down: Boolean) {
+        if (isPointerDown == down) return
+        isPointerDown = down
+        dispatch()
+    }
+
+    fun updateListBusy(busy: Boolean) {
+        if (isListBusy == busy) return
+        isListBusy = busy
+        dispatch()
+    }
+
+    fun reset() {
+        isPointerDown = false
+        isListBusy = false
+        dispatch()
+    }
+
+    private fun dispatch() {
+        val combined = isPointerDown || isListBusy
+        if (combined != lastReportedBusy) {
+            lastReportedBusy = combined
+            onViewportBusyChanged(combined)
+        }
+    }
+}
+
+@Immutable
+private data class SearchClassicResultsUiState(
+    val activeQuery: String,
+    val isSubmitted: Boolean,
+    val selectedFilter: YouTube.SearchFilter?,
+    val overview: ResolvedSearchOverview,
+    val sectionOrder: List<SearchOverviewSectionKind>,
+    val effectiveSummaryPresent: Boolean,
+    val liveLoading: Boolean,
+    val vmMatchesQuery: Boolean,
+    val activeCategoryItems: List<YTItem>,
+    val filterLoaded: Boolean,
+    val filterFailure: Int?,
+    val allFailure: Int?,
+    val loadMoreFailure: Int?,
+    val isLoadingMore: Boolean,
+    val hasExternalSearchModules: Boolean,
+    val externalTracks: List<app.vibra.modules.core.ExternalCatalogTrack>,
+    val externalLoading: Boolean,
+)
+
 /**
  * Unified Noir glass card for Search surfaces: samples the single frozen [searchBackdropBlur]
  * layer behind Search (0.00 ms per-frame blur cost!) so every card has crisp frosted glass over
  * the darkened app background while the empty margins stay darkened with 0 full-screen blur.
  */
+@Composable
 private fun Modifier.searchGlassCard(
-    shape: Shape? = null,
-    fill: Color = VibraNoir.Surface,
-): Modifier =
-    composed {
-        val resolvedShape = shape ?: LocalVibraRadii.current.glassCardShape
-        if (LocalVibraSharedBlur.current != null) {
-            this.vibraGlassSurface(
-                shape = resolvedShape,
-                blurRadius = VibraBlurTokens.SearchSurfaceBlur,
-                tint = fill,
-                strokeColor = VibraNoir.SurfaceStroke,
-            )
-        } else {
-            this.vibraGlassCard(shape = resolvedShape, fill = fill, stroke = VibraNoir.SurfaceStroke)
-        }
+    shape: Shape = LocalVibraRadii.current.glassCardShape,
+    fill: Color = VibraTheme.colors.surface,
+): Modifier {
+    val stroke = VibraTheme.colors.surfaceStroke
+    return if (LocalVibraSharedBlur.current != null) {
+        this.vibraGlassSurface(
+            shape = shape,
+            blurRadius = VibraBlurTokens.SearchSurfaceBlur,
+            tint = fill,
+            strokeColor = stroke,
+        )
+    } else {
+        this.vibraGlassCard(shape = shape, fill = fill, stroke = stroke)
     }
+}
 
 @Composable
 private fun SearchGlassCard(
@@ -295,11 +355,18 @@ fun VibraSearchLayer(
     val context = LocalContext.current
     val database = LocalDatabase.current
     val playback = LocalPlaybackFacade.current
-    val currentId = playback?.resolvedMediaMetadata?.collectAsStateWithLifecycle()?.value?.id
-    val isPlaying = playback?.isPlaying?.collectAsStateWithLifecycle()?.value == true
+    // Defer playback state reads strictly to leaf rows/buttons so track changes and play/pause
+    // never recompose the root VibraSearchLayer or list containers.
+    val currentTrackMetadataState = playback?.resolvedMediaMetadata?.collectAsStateWithLifecycle()
+    val isPlayingState = playback?.isPlaying?.collectAsStateWithLifecycle()
+    val currentTrackIdProvider: () -> String? =
+        remember(currentTrackMetadataState) { { currentTrackMetadataState?.value?.id } }
+    val isPlayingProvider: () -> Boolean =
+        remember(isPlayingState) { { isPlayingState?.value == true } }
     val actions = rememberVibraItemActions(navController, scope = suggestionViewModel.viewModelScope)
     val suggestionState by suggestionViewModel.viewState.collectAsStateWithLifecycle()
     val liveExtras by suggestionViewModel.extras.collectAsStateWithLifecycle()
+    val localAffinity by suggestionViewModel.localAffinity.collectAsStateWithLifecycle()
     val selectedFilter by resultsViewModel.filter.collectAsStateWithLifecycle()
     val pauseSearchHistory by rememberVibraSetting(PauseSearchHistoryKey, defaultValue = false)
     val recentStore = remember(context) { RecentSearchItemsStore.get(context) }
@@ -309,10 +376,18 @@ fun VibraSearchLayer(
     val view = LocalView.current
 
     val queryText = dock.query.text
-    val normalizedQuery = remember(queryText) { queryText.trim().replace(Regex("\\s+"), " ") }
+    val normalizedQuery = remember(queryText) { normalizeSearchWhitespace(queryText) }
     val isSubmitted = dock.searchPhase == SearchPhase.Results && dock.submittedQuery.isNotBlank()
 
-    LaunchedEffect(queryText) {
+    LaunchedEffect(isActive) {
+        if (!isActive) {
+            suggestionViewModel.cancel()
+            resultsViewModel.cancelSearch()
+        }
+    }
+
+    LaunchedEffect(isActive, queryText) {
+        if (!isActive) return@LaunchedEffect
         suggestionViewModel.updateQuery(queryText)
         if (dock.searchPhase != SearchPhase.Results && resultsViewModel.filter.value != null) {
             resultsViewModel.filter.value = null
@@ -320,19 +395,19 @@ fun VibraSearchLayer(
     }
     val liveSummary = liveExtras.summaryPage.takeIf { liveExtras.query == normalizedQuery }
     val liveRecommended = if (liveExtras.query == normalizedQuery) liveExtras.recommendedItems else emptyList()
-    val liveTopResult =
-        remember(normalizedQuery, liveSummary, isSubmitted) {
-            if (isSubmitted) {
-                null
-            } else {
-                resolveTopResult(normalizedQuery, liveSummary, requireLiveConfidence = true)
-            }
-        }
 
     LaunchedEffect(dock.searchPhase, dock.submittedQuery) {
         if (dock.searchPhase == SearchPhase.Results && dock.submittedQuery.isNotBlank()) {
-            val matchingSeed = liveExtras.summaryPage.takeIf { liveExtras.query.equals(dock.submittedQuery.trim(), ignoreCase = true) }
-            resultsViewModel.submitQuery(dock.submittedQuery, seedSummary = matchingSeed)
+            val normalizedSubmitted = normalizeSearchWhitespace(dock.submittedQuery)
+            val matchingSeed = liveExtras.summaryPage.takeIf { liveExtras.query.equals(normalizedSubmitted, ignoreCase = true) }
+            val matchingRecommended =
+                liveExtras.recommendedItems.takeIf { liveExtras.query.equals(normalizedSubmitted, ignoreCase = true) }.orEmpty()
+            resultsViewModel.submitQuery(
+                rawQuery = normalizedSubmitted,
+                seedSummary = matchingSeed,
+                seedRecommended = matchingRecommended,
+                seedAffinity = localAffinity,
+            )
         }
     }
 
@@ -340,16 +415,25 @@ fun VibraSearchLayer(
         resolveSearchPresentationMode(
             query = normalizedQuery,
             isSubmitted = isSubmitted,
-            hasActiveCategoryFilter = selectedFilter != null,
-            liveTopResult = liveTopResult,
+            hasActiveCategoryFilter = isSubmitted && selectedFilter != null,
         )
-    // Anti-CLS mid-tap guard: while the user is actively touching the typing suggestions card,
-    // never hijack the screen from TypingWithoutTopResult -> ClassicResults under their thumb.
-    var isOverlayPointerDown by remember { mutableStateOf(false) }
+    // Anti-CLS mid-tap guard stored off Compose snapshot state so touch down/up NEVER recomposes
+    // the Search overlay root while still preventing TypingWithoutTopResult -> ClassicResults
+    // hijacking under the user's thumb.
+    val pointerTracker = remember(resultsViewModel) { SearchPointerTracker(resultsViewModel::setViewportBusy) }
+    DisposableEffect(pointerTracker) {
+        onDispose { pointerTracker.reset() }
+    }
+    LaunchedEffect(isActive, pointerTracker) {
+        if (!isActive) {
+            pointerTracker.reset()
+        }
+    }
     var committedMode by remember { mutableStateOf(rawPresentationMode) }
-    LaunchedEffect(rawPresentationMode, isOverlayPointerDown, isSubmitted, normalizedQuery) {
+    val latestRawMode by rememberUpdatedState(rawPresentationMode)
+    LaunchedEffect(rawPresentationMode, isSubmitted, normalizedQuery) {
         val allowTransition =
-            !isOverlayPointerDown ||
+            !pointerTracker.isPointerDown ||
                 isSubmitted ||
                 rawPresentationMode == SearchPresentationMode.Idle ||
                 committedMode != SearchPresentationMode.TypingWithoutTopResult
@@ -359,105 +443,151 @@ fun VibraSearchLayer(
     }
     val presentationMode = committedMode
 
-    // Keep full category lists hydrated whenever classic results are active (submitted or live filtered).
+    // Keep full category lists hydrated strictly when submitted results are active.
     val activeQueryForResults = if (isSubmitted) dock.submittedQuery else normalizedQuery
-    LaunchedEffect(presentationMode, activeQueryForResults, selectedFilter) {
-        if (presentationMode == SearchPresentationMode.ClassicResults && activeQueryForResults.isNotBlank()) {
-            if (isSubmitted || selectedFilter != null) {
-                val matchingSeed = liveSummary.takeIf { activeQueryForResults.equals(normalizedQuery, ignoreCase = true) }
-                resultsViewModel.submitQuery(activeQueryForResults, seedSummary = matchingSeed)
-            }
+    LaunchedEffect(presentationMode, isSubmitted, activeQueryForResults, selectedFilter) {
+        if (presentationMode == SearchPresentationMode.ClassicResults && isSubmitted && activeQueryForResults.isNotBlank()) {
+            val matchingSeed = liveSummary.takeIf { activeQueryForResults.equals(normalizedQuery, ignoreCase = true) }
+            val matchingRecommended =
+                liveRecommended.takeIf { activeQueryForResults.equals(normalizedQuery, ignoreCase = true) }.orEmpty()
+            resultsViewModel.submitQuery(
+                rawQuery = activeQueryForResults,
+                seedSummary = matchingSeed,
+                seedRecommended = matchingRecommended,
+                seedAffinity = localAffinity,
+            )
         }
     }
 
-    val recordOpenedItem: (YTItem) -> Unit = { item ->
-        if (!pauseSearchHistory) {
-            item.toRecentSearchMediaItem()?.let(recentStore::record)
-        }
-    }
+    val latestPauseHistory by rememberUpdatedState(pauseSearchHistory)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val latestPlayback by rememberUpdatedState(playback)
+    val latestActiveQueryForResults by rememberUpdatedState(activeQueryForResults)
 
-    val openItemAndDismiss: (YTItem) -> Unit = { item ->
-        recordOpenedItem(item)
-        actions.open(item)
-        if (!(item is SongItem && item.id == currentId)) onDismiss()
-    }
-
-    val playTopResult: (YTItem) -> Unit = { item ->
-        recordOpenedItem(item)
-        if (item is SongItem) {
-            actions.open(item)
-            if (item.id != currentId) onDismiss()
-        } else {
-            actions.play(item)
-            onDismiss()
-        }
-    }
-
-    val openRecentMedia: (RecentSearchMediaItem) -> Unit = { media ->
-        keyboard?.hide()
-        if (!pauseSearchHistory) recentStore.record(media.copy(timestampMs = System.currentTimeMillis()))
-        when (media.kind) {
-            MediaCardKind.Artist -> {
-                navController.navigateToArtist(media.id)
-                onDismiss()
-            }
-
-            MediaCardKind.Album -> {
-                navController.navigateToAlbum(media.id)
-                onDismiss()
-            }
-
-            MediaCardKind.Playlist -> {
-                navController.navigate("online_playlist/${Uri.encode(media.id)}")
-                onDismiss()
-            }
-
-            MediaCardKind.Podcast -> {
-                navController.navigate("podcast/${Uri.encode(media.id)}")
-                onDismiss()
-            }
-
-            MediaCardKind.Song -> {
-                val songItem =
-                    SongItem(
-                        id = media.id,
-                        title = media.title,
-                        artists =
-                            media.detail
-                                .split(",")
-                                .map { it.trim() }
-                                .filter { it.isNotEmpty() }
-                                .map { Artist(name = it, id = null) },
-                        duration = null,
-                        thumbnail = media.thumbnailUrl.orEmpty(),
-                        explicit = false,
-                    )
-                actions.open(songItem)
-                if (media.id != currentId) onDismiss()
+    val recordOpenedItem: (YTItem) -> Unit =
+        remember(recentStore) {
+            { item ->
+                if (!latestPauseHistory) {
+                    item.toRecentSearchMediaItem()?.let(recentStore::record)
+                }
             }
         }
-    }
+
+    val openItemAndDismiss: (YTItem) -> Unit =
+        remember(actions, recordOpenedItem, currentTrackIdProvider) {
+            { item ->
+                recordOpenedItem(item)
+                actions.open(item)
+                if (!(item is SongItem && item.id == currentTrackIdProvider())) latestOnDismiss()
+            }
+        }
+
+    val openExternalTrackAndDismiss: (app.vibra.modules.core.ExternalCatalogTrack) -> Unit =
+        remember(actions, currentTrackIdProvider) {
+            { track ->
+                actions.playExternalTrack(track)
+                if (track.toExternalMediaId() != currentTrackIdProvider()) latestOnDismiss()
+            }
+        }
+
+    val playTopResult: (YTItem) -> Unit =
+        remember(actions, recordOpenedItem, currentTrackIdProvider) {
+            { item ->
+                recordOpenedItem(item)
+                if (item is SongItem) {
+                    actions.open(item)
+                    if (item.id != currentTrackIdProvider()) latestOnDismiss()
+                } else if (latestPlayback == null) {
+                    actions.open(item)
+                    latestOnDismiss()
+                } else {
+                    actions.play(item)
+                    latestOnDismiss()
+                }
+            }
+        }
+
+    val openRecentMedia: (RecentSearchMediaItem) -> Unit =
+        remember(keyboard, recentStore, navController, actions, currentTrackIdProvider) {
+            { media ->
+                keyboard?.hide()
+                if (!latestPauseHistory) recentStore.record(media.copy(timestampMs = System.currentTimeMillis()))
+                when (media.kind) {
+                    MediaCardKind.Artist -> {
+                        navController.navigateToArtist(media.id)
+                        latestOnDismiss()
+                    }
+
+                    MediaCardKind.Album -> {
+                        navController.navigateToAlbum(media.id)
+                        latestOnDismiss()
+                    }
+
+                    MediaCardKind.Playlist -> {
+                        navController.navigate("online_playlist/${Uri.encode(media.id)}")
+                        latestOnDismiss()
+                    }
+
+                    MediaCardKind.Podcast -> {
+                        navController.navigate("podcast/${Uri.encode(media.id)}")
+                        latestOnDismiss()
+                    }
+
+                    MediaCardKind.Song -> {
+                        val songItem =
+                            SongItem(
+                                id = media.id,
+                                title = media.title,
+                                artists =
+                                    media.detail
+                                        .split(",")
+                                        .map { it.trim() }
+                                        .filter { it.isNotEmpty() }
+                                        .map { Artist(name = it, id = null) },
+                                duration = null,
+                                thumbnail = media.thumbnailUrl.orEmpty(),
+                                explicit = false,
+                            )
+                        actions.open(songItem)
+                        if (media.id != currentTrackIdProvider()) latestOnDismiss()
+                    }
+                }
+            }
+        }
 
     val moodFlight = LocalMoodFlight.current
     val reducedMotion = rememberReducedMotion()
-    val onMoodClick: (NoirMoodSpec, Rect?, Rect?) -> Unit = { spec, shapeBounds, titleBounds ->
-        keyboard?.hide()
-        moodFlight?.startEntry(
-            descriptor = spec.descriptor,
-            shapeStartBounds = shapeBounds,
-            titleStartBounds = titleBounds,
-            reducedMotion = reducedMotion,
-        )
-        navController.navigate(VibraRoutes.mood(spec.id))
-        onDismiss()
-    }
-
-    val selectCategoryFilter: (YouTube.SearchFilter?) -> Unit = { filter ->
-        if (activeQueryForResults.isNotBlank() && resultsViewModel.query != activeQueryForResults) {
-            resultsViewModel.submitQuery(activeQueryForResults)
+    val latestReducedMotion by rememberUpdatedState(reducedMotion)
+    val onMoodClick: (NoirMoodSpec, Rect?, Rect?) -> Unit =
+        remember(keyboard, moodFlight, navController) {
+            { spec, shapeBounds, titleBounds ->
+                keyboard?.hide()
+                moodFlight?.startEntry(
+                    descriptor = spec.descriptor,
+                    shapeStartBounds = shapeBounds,
+                    titleStartBounds = titleBounds,
+                    reducedMotion = latestReducedMotion,
+                )
+                navController.navigate(VibraRoutes.mood(spec.id))
+                latestOnDismiss()
+            }
         }
-        resultsViewModel.filter.value = filter
-    }
+
+    val selectCategoryFilter: (YouTube.SearchFilter?) -> Unit =
+        remember(resultsViewModel) {
+            { filter ->
+                val normalizedTarget = normalizeSearchWhitespace(latestActiveQueryForResults)
+                if (normalizedTarget.isNotBlank() && !resultsViewModel.query.equals(normalizedTarget, ignoreCase = true)) {
+                    resultsViewModel.submitQuery(normalizedTarget)
+                }
+                resultsViewModel.filter.value = filter
+            }
+        }
+
+    val onItemLongClick: (YTItem) -> Unit =
+        remember(actions) {
+            { item -> actions.showMenu(item, onDismissed = { latestOnDismiss() }) }
+        }
 
     val recentRows =
         remember(suggestionState.history, recentMedia) {
@@ -465,6 +595,8 @@ fun VibraSearchLayer(
         }
 
     val interceptSearchInput = shouldInterceptSearchInput(isActive)
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val modeFadeSpec = VibraMotion.fadeFast<Float>()
     CompositionLocalProvider(
         LocalVibraSharedBlur provides searchBackdropBlur,
         LocalSearchLayerInteractive provides interceptSearchInput,
@@ -473,16 +605,24 @@ fun VibraSearchLayer(
         modifier =
             Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
                 .then(
                     if (interceptSearchInput) {
-                        Modifier.pointerInput(Unit) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Final)
-                                    isOverlayPointerDown = event.changes.any { it.pressed }
+                        Modifier.pointerInput(pointerTracker) {
+                            try {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Final)
+                                        val nowDown = event.changes.any { it.pressed }
+                                        val wasDown = pointerTracker.isPointerDown
+                                        pointerTracker.updatePointerDown(nowDown)
+                                        if (wasDown && !nowDown && committedMode != latestRawMode) {
+                                            committedMode = latestRawMode
+                                        }
+                                    }
                                 }
+                            } finally {
+                                pointerTracker.updatePointerDown(false)
                             }
                         }
                     } else {
@@ -490,21 +630,24 @@ fun VibraSearchLayer(
                     },
                 ),
     ) {
-        VibraAutoDjBlurCrossfade(
+        AnimatedContent(
             targetState = presentationMode,
-            modifier = Modifier.fillMaxSize(),
+            transitionSpec = { fadeIn(modeFadeSpec) togetherWith fadeOut(modeFadeSpec) },
             contentAlignment = Alignment.TopStart,
-            maxBlur = VibraRevealTokens.RevealBlur,
-            drift = VibraRevealTokens.SubtleDrift,
-            durationMs = VibraRevealTokens.FastCrossfadeDurationMs,
+            label = "searchPresentationMode",
+            modifier = Modifier.fillMaxSize(),
         ) { mode ->
+            val isActiveBlurSource = mode == presentationMode
             when (mode) {
                 SearchPresentationMode.Idle -> {
                     SearchIdleContent(
                         recentRows = recentRows,
+                        topPadding = statusTop,
                         bottomPadding = bottomDockPadding,
+                        imeVisible = imeVisible,
                         searchFeedHaze = searchFeedHaze,
                         searchFeedSharedBlur = searchFeedSharedBlur,
+                        isActiveBlurSource = isActiveBlurSource,
                         onClickQuery = { q ->
                             keyboard?.hide()
                             onSubmitQuery(q)
@@ -518,7 +661,7 @@ fun VibraSearchLayer(
                                         message = row.history.query,
                                         undoLabel = view.context.getString(R.string.vibra_undo),
                                         announcement = row.history.query,
-                                        onUndo = { database.query { insert(SearchHistory(query = row.history.query)) } },
+                                        onUndo = { database.query { upsertSearchHistory(row.history.query) } },
                                     )
                                 }
 
@@ -545,7 +688,7 @@ fun VibraSearchLayer(
                                     onUndo = {
                                         recentStore.restore(mediaSnapshot)
                                         database.query {
-                                            historySnapshot.forEach { insert(SearchHistory(query = it.query)) }
+                                            historySnapshot.forEach { upsertSearchHistory(it.query) }
                                         }
                                     },
                                 )
@@ -557,21 +700,28 @@ fun VibraSearchLayer(
 
                 SearchPresentationMode.TypingWithoutTopResult -> {
                     val quickMatches =
-                        remember(liveRecommended, suggestionState.items) {
+                        remember(normalizedQuery, liveRecommended, suggestionState.items, localAffinity) {
                             buildTypingQuickMatches(
                                 recommendedItems = liveRecommended,
                                 summaryItems = suggestionState.items,
-                                limit = 4,
+                                limit = 5,
+                                query = normalizedQuery,
+                                affinity = localAffinity,
                             )
                         }
                     SearchTypingSuggestionsContent(
+                        query = normalizedQuery,
                         suggestions = suggestionState.suggestions.take(4),
                         quickMatches = quickMatches,
                         isLoading = suggestionState.isLoading || suggestionState.suggestionsLoading,
                         hasError = suggestionState.hasError && suggestionState.suggestionsError,
+                        errorMessageRes = searchErrorMessageRes(suggestionState.error ?: suggestionState.suggestionsErrorCause),
+                        topPadding = statusTop,
                         bottomPadding = bottomDockPadding,
+                        imeVisible = imeVisible,
                         searchFeedHaze = searchFeedHaze,
                         searchFeedSharedBlur = searchFeedSharedBlur,
+                        isActiveBlurSource = isActiveBlurSource,
                         onFillQuery = { text ->
                             dock.onQueryChanged(TextFieldValue(text, TextRange(text.length)))
                         },
@@ -580,7 +730,7 @@ fun VibraSearchLayer(
                             onSubmitQuery(text)
                         },
                         onItemClick = openItemAndDismiss,
-                        onItemLongClick = { item -> actions.showMenu(item, onDismissed = onDismiss) },
+                        onItemLongClick = onItemLongClick,
                         onRetry = suggestionViewModel::retry,
                         onBackdropTap = {
                             if (imeVisible) keyboard?.hide() else onDismiss()
@@ -589,24 +739,40 @@ fun VibraSearchLayer(
                 }
 
                 SearchPresentationMode.ClassicResults -> {
+                    val classicUiState =
+                        rememberSearchClassicResultsUiState(
+                            activeQuery = activeQueryForResults,
+                            isSubmitted = isSubmitted,
+                            liveSummary = liveSummary,
+                            liveRecommended = liveRecommended,
+                            localAffinity = localAffinity,
+                            liveLoading = suggestionState.isLoading,
+                            viewModel = resultsViewModel,
+                        )
+                    val onRetryResults = remember(resultsViewModel) { resultsViewModel::retry }
+                    val onLoadMoreResults: (Boolean) -> Unit =
+                        remember(resultsViewModel) { { isRetry -> resultsViewModel.loadMore(isRetry = isRetry) } }
+                    val onListBusyChanged: (Boolean) -> Unit =
+                        remember(pointerTracker) { pointerTracker::updateListBusy }
                     SearchClassicResultsContent(
-                        activeQuery = activeQueryForResults,
-                        isSubmitted = isSubmitted,
-                        liveSummary = liveSummary,
-                        liveTopResult = liveTopResult,
-                        liveLoading = suggestionState.isLoading,
-                        viewModel = resultsViewModel,
-                        currentId = currentId,
-                        isPlaying = isPlaying,
+                        uiState = classicUiState,
+                        currentTrackIdProvider = currentTrackIdProvider,
+                        isPlayingProvider = isPlayingProvider,
+                        topPadding = statusTop,
                         bottomPadding = bottomDockPadding,
+                        imeVisible = imeVisible,
                         searchFeedHaze = searchFeedHaze,
                         searchFeedSharedBlur = searchFeedSharedBlur,
+                        isActiveBlurSource = isActiveBlurSource,
                         onSelectFilter = selectCategoryFilter,
+                        onRetry = onRetryResults,
+                        onLoadMore = onLoadMoreResults,
+                        onListBusyChanged = onListBusyChanged,
                         onItemClick = openItemAndDismiss,
+                        onExternalTrackClick = openExternalTrackAndDismiss,
                         onPlayTopResult = playTopResult,
-                        onItemLongClick = { item -> actions.showMenu(item, onDismissed = onDismiss) },
+                        onItemLongClick = onItemLongClick,
                         onMoodClick = onMoodClick,
-                        isPointerDown = isOverlayPointerDown,
                     )
                 }
             }
@@ -638,11 +804,31 @@ private fun buildRecentRows(
 }
 
 @Composable
+private fun rememberSearchTopEdgeAlpha(
+    listState: androidx.compose.foundation.lazy.LazyListState,
+): () -> Float {
+    val rampPx = with(LocalDensity.current) { 24.dp.toPx().coerceAtLeast(1f) }
+    return remember(listState, rampPx) {
+        {
+            when {
+                listState.firstVisibleItemIndex > 0 -> 1f
+                listState.firstVisibleItemScrollOffset > 0 ->
+                    (listState.firstVisibleItemScrollOffset / rampPx).coerceIn(0f, 1f)
+                else -> 0f
+            }
+        }
+    }
+}
+
+@Composable
 private fun SearchIdleContent(
     recentRows: List<RecentSearchRowModel>,
+    topPadding: Dp,
     bottomPadding: Dp,
+    imeVisible: Boolean,
     searchFeedHaze: HazeState,
     searchFeedSharedBlur: VibraSharedBlurLayer,
+    isActiveBlurSource: Boolean,
     onClickQuery: (String) -> Unit,
     onClickMedia: (RecentSearchMediaItem) -> Unit,
     onRemoveRow: (RecentSearchRowModel) -> Unit,
@@ -652,8 +838,12 @@ private fun SearchIdleContent(
     val interactive = LocalSearchLayerInteractive.current
     val moodSpecs = rememberNoirMoods()
     val haptics = rememberVibraHaptics()
+    val keyboard = LocalSoftwareKeyboardController.current
     val listState = rememberLazyListState()
-    val showTopBlur by remember { derivedStateOf { listState.canScrollBackward } }
+    val topEdgeAlpha = rememberSearchTopEdgeAlpha(listState)
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) keyboard?.hide()
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -663,23 +853,41 @@ private fun SearchIdleContent(
                 PaddingValues(
                     start = VibraDimens.Gutter,
                     end = VibraDimens.Gutter,
-                    top = 14.dp,
+                    top = topPadding + 14.dp,
                     bottom = bottomPadding + 20.dp,
                 ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .vibraSharedBlurSource(searchFeedSharedBlur),
+                    .then(
+                        if (isActiveBlurSource) {
+                            Modifier.vibraSharedBlurSource(searchFeedSharedBlur)
+                        } else {
+                            Modifier
+                        },
+                    ),
         ) {
             if (recentRows.isEmpty()) {
                 item(key = "first_use_hint") {
-                    Text(
-                        text = stringResource(R.string.vibra_search_first_use),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = VibraNoir.Muted,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                    )
+                    SearchGlassCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            SearchBadgeCircle(icon = VibraIcons.Search)
+                            Text(
+                                text = stringResource(R.string.vibra_search_first_use),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = VibraNoir.Secondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
             } else {
                 item(key = "recent_card") {
@@ -688,7 +896,7 @@ private fun SearchIdleContent(
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 10.dp, top = 14.dp, bottom = 6.dp),
+                                    .padding(start = 16.dp, end = 6.dp, top = 2.dp, bottom = 0.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -699,18 +907,23 @@ private fun SearchIdleContent(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Text(
-                                text = stringResource(R.string.vibra_search_clear_recent),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = VibraNoir.Muted,
+                            Box(
                                 modifier =
                                     Modifier
+                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                         .clip(CircleShape)
                                         .clickable(enabled = interactive, role = Role.Button) {
                                             haptics.press()
                                             onClearAll()
-                                        }.padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
+                                        }.padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.vibra_search_clear_recent),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = VibraNoir.Muted,
+                                )
+                            }
                         }
 
                         Column(
@@ -745,19 +958,19 @@ private fun SearchIdleContent(
             )
         }
 
-        if (showTopBlur) {
-            SearchTopEdgeBlur(
-                hazeState = searchFeedHaze,
-                sharedBlur = searchFeedSharedBlur,
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
-        }
+        SearchTopEdgeBlur(
+            hazeState = searchFeedHaze,
+            sharedBlur = searchFeedSharedBlur,
+            height = topPadding + SearchTopEdgeFeatherReach,
+            visibilityAlpha = topEdgeAlpha,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
 
         // Single-pass 20 dp frosted blur band behind the Dock so scrolled mood cards blur through the glass pills
         SearchBottomEdgeBlur(
             hazeState = searchFeedHaze,
             sharedBlur = searchFeedSharedBlur,
-            height = bottomPadding + 34.dp,
+            height = if (imeVisible) bottomPadding + 10.dp else bottomPadding + 34.dp,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
@@ -771,13 +984,9 @@ private fun RecentSearchEntryRow(
 ) {
     val interactive = LocalSearchLayerInteractive.current
     val radii = LocalVibraRadii.current
+    val hairlineStroke = VibraTheme.colors.cardHairlineStroke
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed && interactive) 0.98f else 1f,
-        animationSpec = VibraMotion.press(),
-        label = "recentRowScale",
-    )
     val removeDesc = stringResource(R.string.vibra_search_remove_recent, row.label)
 
     Row(
@@ -785,10 +994,8 @@ private fun RecentSearchEntryRow(
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = 56.dp)
-                .graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
-                }.clip(radii.glassRowShape)
+                .vibraPressScale(pressed && interactive, VibraPressScale.Row)
+                .clip(radii.glassRowShape)
                 .background(if (pressed && interactive) VibraNoir.TappedSurface else Color.Transparent)
                 .clickable(
                     interactionSource = interactionSource,
@@ -814,7 +1021,7 @@ private fun RecentSearchEntryRow(
 
             is RecentSearchRowModel.Media -> {
                 val isArtist = row.item.kind == MediaCardKind.Artist
-                val thumbShape = if (isArtist) CircleShape else app.vibra.ui.theme.LocalVibraRadii.current.glassThumbShape
+                val thumbShape = if (isArtist) CircleShape else radii.glassThumbShape
                 val enrichKey =
                     when (row.item.kind) {
                         MediaCardKind.Artist -> app.vibra.metadata.MetadataNormalization.artistEntityKey(row.item.id)
@@ -838,10 +1045,17 @@ private fun RecentSearchEntryRow(
                     shape = thumbShape,
                     sizePx = SmallArtworkPx,
                     fallbackIcon = row.item.kind.defaultFallbackIcon,
+                    entityKey = searchArtworkEntityKey(row.item),
                     modifier =
                         Modifier
                             .size(44.dp)
-                            .border(0.5.dp, VibraNoir.SurfaceStroke, thumbShape),
+                            .then(
+                                if (hairlineStroke.alpha > 0f) {
+                                    Modifier.border(0.5.dp, hairlineStroke, thumbShape)
+                                } else {
+                                    Modifier
+                                },
+                            ),
                 )
                 Column(
                     modifier = Modifier.weight(1f),
@@ -868,7 +1082,7 @@ private fun RecentSearchEntryRow(
         Box(
             modifier =
                 Modifier
-                    .size(40.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .clickable(enabled = interactive, role = Role.Button, onClick = onRemove)
                     .semantics { contentDescription = removeDesc },
@@ -886,13 +1100,18 @@ private fun RecentSearchEntryRow(
 
 @Composable
 private fun SearchTypingSuggestionsContent(
+    query: String,
     suggestions: List<String>,
     quickMatches: List<YTItem>,
     isLoading: Boolean,
     hasError: Boolean,
+    errorMessageRes: Int,
+    topPadding: Dp,
     bottomPadding: Dp,
+    imeVisible: Boolean,
     searchFeedHaze: HazeState,
     searchFeedSharedBlur: VibraSharedBlurLayer,
+    isActiveBlurSource: Boolean,
     onFillQuery: (String) -> Unit,
     onSubmitText: (String) -> Unit,
     onItemClick: (YTItem) -> Unit,
@@ -903,8 +1122,13 @@ private fun SearchTypingSuggestionsContent(
     val interactive = LocalSearchLayerInteractive.current
     val radii = LocalVibraRadii.current
     val haptics = rememberVibraHaptics()
+    val keyboard = LocalSoftwareKeyboardController.current
     val listState = rememberLazyListState()
+    val topEdgeAlpha = rememberSearchTopEdgeAlpha(listState)
     val hasContent = suggestions.isNotEmpty() || quickMatches.isNotEmpty()
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) keyboard?.hide()
+    }
 
     Box(
         modifier =
@@ -920,14 +1144,6 @@ private fun SearchTypingSuggestionsContent(
                     },
                 ),
     ) {
-        val typingPhase =
-            when {
-                hasContent -> 1
-                isLoading -> 0
-                hasError -> 2
-                else -> 3
-            }
-
         // Scrollable LazyColumn anchored toward the bottom thumb zone when content fits the viewport.
         LazyColumn(
             state = listState,
@@ -936,19 +1152,19 @@ private fun SearchTypingSuggestionsContent(
                 PaddingValues(
                     start = VibraDimens.Gutter,
                     end = VibraDimens.Gutter,
-                    top = 14.dp,
+                    top = topPadding + 14.dp,
                     bottom = bottomPadding + 14.dp,
                 ),
             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .vibraSharedBlurSource(searchFeedSharedBlur)
-                    .vibraBlurRevealOnChange(
-                        triggerKey = typingPhase,
-                        maxBlur = VibraRevealTokens.SubtleBlur,
-                        drift = VibraRevealTokens.SubtleDrift,
-                        durationMs = VibraRevealTokens.FastCrossfadeDurationMs,
+                    .then(
+                        if (isActiveBlurSource) {
+                            Modifier.vibraSharedBlurSource(searchFeedSharedBlur)
+                        } else {
+                            Modifier
+                        },
                     ),
         ) {
             if (hasContent) {
@@ -993,7 +1209,7 @@ private fun SearchTypingSuggestionsContent(
                                     Box(
                                         modifier =
                                             Modifier
-                                                .size(42.dp)
+                                                .size(48.dp)
                                                 .clip(CircleShape)
                                                 .clickable(enabled = interactive, role = Role.Button) {
                                                     haptics.press()
@@ -1015,7 +1231,8 @@ private fun SearchTypingSuggestionsContent(
                                 key("qm_${item::class.simpleName}_${item.id}") {
                                     SearchResultItemRow(
                                         item = item,
-                                        isActive = false,
+                                        currentTrackIdProvider = NoActiveTrackId,
+                                        isPlayingProvider = NotPlaying,
                                         thumbSize = 44.dp,
                                         onClick = { onItemClick(item) },
                                         onLongClick = { onItemLongClick(item) },
@@ -1037,7 +1254,7 @@ private fun SearchTypingSuggestionsContent(
                 item(key = "typing_error") {
                     VibraMessageCard(
                         title = stringResource(R.string.vibra_search_online_error),
-                        body = stringResource(R.string.error_no_internet),
+                        body = stringResource(errorMessageRes),
                         action = {
                             VibraPrimaryWhiteButton(
                                 text = stringResource(R.string.vibra_search_retry),
@@ -1046,89 +1263,99 @@ private fun SearchTypingSuggestionsContent(
                         },
                     )
                 }
+            } else if (query.isNotBlank()) {
+                item(key = "typing_direct_search") {
+                    SearchGlassCard(modifier = Modifier.fillMaxWidth()) {
+                        val interactionSource = remember { MutableInteractionSource() }
+                        val pressed by interactionSource.collectIsPressedAsState()
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 8.dp)
+                                    .heightIn(min = 54.dp)
+                                    .vibraPressScale(pressed && interactive, VibraPressScale.Row)
+                                    .clip(radii.glassRowShape)
+                                    .background(if (pressed && interactive) VibraNoir.TappedSurface else Color.Transparent)
+                                    .clickable(
+                                        interactionSource = interactionSource,
+                                        indication = null,
+                                        enabled = interactive,
+                                        role = Role.Button,
+                                    ) {
+                                        haptics.press()
+                                        onSubmitText(query)
+                                    }.padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            SearchBadgeCircle(icon = VibraIcons.Search)
+                            Text(
+                                text = stringResource(R.string.vibra_search_for_query, query),
+                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                                color = VibraNoir.Accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
             }
         }
+
+        SearchTopEdgeBlur(
+            hazeState = searchFeedHaze,
+            sharedBlur = searchFeedSharedBlur,
+            height = topPadding + SearchTopEdgeFeatherReach,
+            visibilityAlpha = topEdgeAlpha,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
 
         SearchBottomEdgeBlur(
             hazeState = searchFeedHaze,
             sharedBlur = searchFeedSharedBlur,
-            height = bottomPadding + 24.dp,
+            height = if (imeVisible) bottomPadding + 8.dp else bottomPadding + 24.dp,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
 }
 
 @Composable
-private fun SearchClassicResultsContent(
+private fun rememberSearchClassicResultsUiState(
     activeQuery: String,
     isSubmitted: Boolean,
     liveSummary: moe.rukamori.archivetune.innertube.pages.SearchSummaryPage?,
-    liveTopResult: YTItem?,
+    liveRecommended: List<YTItem>,
+    localAffinity: app.vibra.search.SearchLocalAffinity,
     liveLoading: Boolean,
     viewModel: OnlineSearchViewModel,
-    currentId: String?,
-    isPlaying: Boolean,
-    bottomPadding: Dp,
-    searchFeedHaze: HazeState,
-    searchFeedSharedBlur: VibraSharedBlurLayer,
-    onSelectFilter: (YouTube.SearchFilter?) -> Unit,
-    onItemClick: (YTItem) -> Unit,
-    onPlayTopResult: (YTItem) -> Unit,
-    onItemLongClick: (YTItem) -> Unit,
-    onMoodClick: (NoirMoodSpec, Rect?, Rect?) -> Unit,
-    isPointerDown: Boolean = false,
-) {
+): SearchClassicResultsUiState {
     val selectedFilter by viewModel.filter.collectAsStateWithLifecycle()
     val allSnapshot by viewModel.allSnapshot.collectAsStateWithLifecycle()
-    val view = LocalView.current
-    val radii = LocalVibraRadii.current
-    val moodSpecs = rememberNoirMoods()
-    val listState = rememberLazyListState()
-    val showTopBlur by remember { derivedStateOf { listState.canScrollBackward } }
-    val viewportBusy by remember(isPointerDown) {
-        derivedStateOf {
-            isPointerDown || listState.isScrollInProgress || listState.firstVisibleItemIndex > 0
-        }
-    }
-    LaunchedEffect(viewportBusy) {
-        viewModel.setViewportBusy(viewportBusy)
-    }
-
-    // Scroll cleanly back to the top whenever the active category chip changes.
-    LaunchedEffect(selectedFilter) {
-        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
-            listState.scrollToItem(0)
-        }
-    }
-
-    val normalizedActive = remember(activeQuery) { activeQuery.trim().replace(Regex("\\s+"), " ") }
+    val normalizedActive = remember(activeQuery) { normalizeSearchWhitespace(activeQuery) }
     val vmMatchesQuery = viewModel.query.equals(normalizedActive, ignoreCase = true)
     val snapshotMatchesQuery =
         allSnapshot.hasInitialCommit && allSnapshot.query.equals(normalizedActive, ignoreCase = true)
 
-    // Atomic Anti-CLS overview:
-    // - When OnlineSearchViewModel has committed its atomic snapshot (Top Result + sections together),
-    //   use it directly so late filters NEVER inject Top Result above visible rows or reorder items.
-    // - Before commit (e.g. live typing mode with confident liveTopResult), render liveSummary cleanly.
     val liveFallbackOverview: ResolvedSearchOverview =
-        remember(normalizedActive, liveSummary, liveTopResult, isSubmitted) {
+        remember(normalizedActive, liveSummary, liveRecommended, localAffinity, isSubmitted) {
             val resolvedTop =
                 resolveTopResult(
                     query = normalizedActive,
                     summaryPage = liveSummary,
                     requireLiveConfidence = !isSubmitted,
-                ) ?: liveTopResult
+                )
             buildSearchOverview(
                 topResult = resolvedTop,
                 summaryPage = liveSummary,
+                recommendedItems = liveRecommended,
+                query = normalizedActive,
+                affinity = localAffinity,
             )
         }
     val overview: ResolvedSearchOverview =
-        if (snapshotMatchesQuery) {
-            allSnapshot.overview
-        } else {
-            liveFallbackOverview
-        }
+        if (snapshotMatchesQuery) allSnapshot.overview else liveFallbackOverview
     val sectionOrder: List<SearchOverviewSectionKind> =
         if (snapshotMatchesQuery) {
             allSnapshot.sectionOrder
@@ -1143,26 +1370,130 @@ private fun SearchClassicResultsContent(
             }
         }
     val effectiveSummary = (if (vmMatchesQuery) viewModel.summaryPage else null) ?: liveSummary
-
     val isAllMode = selectedFilter == null
     val activeCategoryItems: List<YTItem> =
         if (!isAllMode && selectedFilter?.value != OnlineSearchViewModel.EXTERNAL_FILTER_VALUE) {
-            val fromVm = if (vmMatchesQuery) viewModel.viewStateMap[selectedFilter?.value]?.items else null
-            fromVm ?: when (selectedFilter) {
-                YouTube.SearchFilter.FILTER_SONG -> overview.songs
-                YouTube.SearchFilter.FILTER_ARTIST -> overview.artists
-                YouTube.SearchFilter.FILTER_ALBUM -> overview.albums
-                YouTube.SearchFilter.FILTER_COMMUNITY_PLAYLIST -> overview.playlists
-                else -> emptyList()
+            if (selectedFilter?.value == OnlineSearchViewModel.COMBINED_PLAYLISTS_FILTER_VALUE) {
+                val fromVm = if (vmMatchesQuery) viewModel.combinedPlaylistItems() else emptyList()
+                if (fromVm.isNotEmpty() || (vmMatchesQuery && viewModel.isCombinedPlaylistsLoaded())) {
+                    fromVm
+                } else {
+                    overview.playlists
+                }
+            } else {
+                val fromVm = if (vmMatchesQuery) viewModel.viewStateMap[selectedFilter?.value]?.items else null
+                fromVm ?: when (selectedFilter) {
+                    YouTube.SearchFilter.FILTER_SONG -> overview.songs
+                    YouTube.SearchFilter.FILTER_ARTIST -> overview.artists
+                    YouTube.SearchFilter.FILTER_ALBUM -> overview.albums
+                    YouTube.SearchFilter.FILTER_COMMUNITY_PLAYLIST -> overview.playlists
+                    else -> emptyList()
+                }
             }
         } else {
             emptyList()
         }
+    val filterLoaded =
+        vmMatchesQuery &&
+            selectedFilter != null &&
+            if (selectedFilter?.value == OnlineSearchViewModel.COMBINED_PLAYLISTS_FILTER_VALUE) {
+                viewModel.isCombinedPlaylistsLoaded()
+            } else {
+                viewModel.viewStateMap.containsKey(selectedFilter?.value)
+            }
+    val currentFilter = selectedFilter
+    val filterFailure =
+        if (vmMatchesQuery && currentFilter != null && currentFilter.value != OnlineSearchViewModel.EXTERNAL_FILTER_VALUE) {
+            viewModel.failureOf(currentFilter)
+        } else {
+            null
+        }
+    return SearchClassicResultsUiState(
+        activeQuery = activeQuery,
+        isSubmitted = isSubmitted,
+        selectedFilter = selectedFilter,
+        overview = overview,
+        sectionOrder = sectionOrder,
+        effectiveSummaryPresent = effectiveSummary != null,
+        liveLoading = liveLoading,
+        vmMatchesQuery = vmMatchesQuery,
+        activeCategoryItems = activeCategoryItems,
+        filterLoaded = filterLoaded,
+        filterFailure = filterFailure,
+        allFailure = if (vmMatchesQuery) viewModel.allModeFailure() else null,
+        loadMoreFailure = if (vmMatchesQuery) viewModel.loadMoreFailureOf(selectedFilter) else null,
+        isLoadingMore = if (vmMatchesQuery) viewModel.isLoadingMore(selectedFilter) else false,
+        hasExternalSearchModules = viewModel.hasExternalSearchModules,
+        externalTracks = viewModel.externalTracks,
+        externalLoading = viewModel.externalLoading,
+    )
+}
+
+@Composable
+private fun SearchClassicResultsContent(
+    uiState: SearchClassicResultsUiState,
+    currentTrackIdProvider: () -> String?,
+    isPlayingProvider: () -> Boolean,
+    topPadding: Dp,
+    bottomPadding: Dp,
+    imeVisible: Boolean,
+    searchFeedHaze: HazeState,
+    searchFeedSharedBlur: VibraSharedBlurLayer,
+    isActiveBlurSource: Boolean,
+    onSelectFilter: (YouTube.SearchFilter?) -> Unit,
+    onRetry: () -> Unit,
+    onLoadMore: (isRetry: Boolean) -> Unit,
+    onListBusyChanged: (Boolean) -> Unit,
+    onItemClick: (YTItem) -> Unit,
+    onExternalTrackClick: (app.vibra.modules.core.ExternalCatalogTrack) -> Unit,
+    onPlayTopResult: (YTItem) -> Unit,
+    onItemLongClick: (YTItem) -> Unit,
+    onMoodClick: (NoirMoodSpec, Rect?, Rect?) -> Unit,
+) {
+    val selectedFilter = uiState.selectedFilter
+    val overview = uiState.overview
+    val sectionOrder = uiState.sectionOrder
+    val activeCategoryItems = uiState.activeCategoryItems
+    val isAllMode = selectedFilter == null
+    val isGroupedFilteredTab =
+        !isAllMode &&
+            selectedFilter != YouTube.SearchFilter.FILTER_SONG &&
+            selectedFilter.value != OnlineSearchViewModel.EXTERNAL_FILTER_VALUE
+    val view = LocalView.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val radii = LocalVibraRadii.current
+    val searchGlassFill = VibraTheme.colors.searchGlassFill
+    val moodSpecs = rememberNoirMoods()
+    val listState = rememberLazyListState()
+    val topEdgeAlpha = rememberSearchTopEdgeAlpha(listState)
+    val listBusy by remember(listState) {
+        derivedStateOf { listState.isScrollInProgress || listState.firstVisibleItemIndex > 0 }
+    }
+    LaunchedEffect(listBusy) {
+        onListBusyChanged(listBusy)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onListBusyChanged(false) }
+    }
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) keyboard?.hide()
+    }
+
+    // Scroll cleanly back to the top whenever the active category chip changes.
+    LaunchedEffect(selectedFilter) {
+        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+            listState.scrollToItem(0)
+        }
+    }
 
     val shouldLoadMore by
-        remember(listState, selectedFilter, activeCategoryItems.size) {
+        remember(listState, selectedFilter, activeCategoryItems.size, uiState.loadMoreFailure, uiState.isLoadingMore) {
             derivedStateOf {
-                if (selectedFilter == null || selectedFilter?.value == OnlineSearchViewModel.EXTERNAL_FILTER_VALUE) {
+                if (selectedFilter == null ||
+                    selectedFilter.value == OnlineSearchViewModel.EXTERNAL_FILTER_VALUE ||
+                    uiState.loadMoreFailure != null ||
+                    uiState.isLoadingMore
+                ) {
                     false
                 } else {
                     val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -1170,12 +1501,13 @@ private fun SearchClassicResultsContent(
                 }
             }
         }
-    LaunchedEffect(shouldLoadMore, selectedFilter) {
-        if (shouldLoadMore && vmMatchesQuery) {
-            viewModel.loadMore()
+    LaunchedEffect(shouldLoadMore, selectedFilter, uiState.vmMatchesQuery) {
+        if (shouldLoadMore && uiState.vmMatchesQuery) {
+            onLoadMore(false)
         }
     }
 
+    val resources = LocalResources.current
     val totalCount =
         if (isAllMode) {
             (if (overview.topResult != null) 1 else 0) +
@@ -1186,58 +1518,53 @@ private fun SearchClassicResultsContent(
         } else {
             activeCategoryItems.size
         }
-    LaunchedEffect(totalCount, activeQuery) {
+    LaunchedEffect(totalCount, uiState.activeQuery) {
         if (totalCount > 0) {
-            view.announceForAccessibility("$totalCount")
+            val announcement =
+                resources.getQuantityString(R.plurals.vibra_search_results_count, totalCount, totalCount)
+            view.announceForAccessibility(announcement)
         }
     }
 
     val chipsBottomClearance = bottomPadding + VibraDimens.ChipHeight + 28.dp
-    val allFailure = if (vmMatchesQuery) viewModel.allModeFailure() else null
-    val resultsRevealKey =
-        when {
-            isAllMode -> {
-                val stillLoadingAll = !overview.hasAnyResult && (effectiveSummary == null || liveLoading) && allFailure == null
-                "all_${if (stillLoadingAll) "loading" else if (overview.hasAnyResult) "ready" else "empty"}"
-            }
-
-            selectedFilter?.value == OnlineSearchViewModel.EXTERNAL_FILTER_VALUE -> {
-                val loadingExt = viewModel.externalLoading && viewModel.externalTracks.isEmpty()
-                "ext_${if (loadingExt) "loading" else "ready"}"
-            }
-
-            else -> {
-                val activeFilter = selectedFilter
-                val filterLoaded = vmMatchesQuery && activeFilter != null && viewModel.viewStateMap.containsKey(activeFilter.value)
-                val loadingCat = activeCategoryItems.isEmpty() && !filterLoaded
-                "flt_${activeFilter?.value}_${if (loadingCat) "loading" else "ready"}"
-            }
-        }
-
+    val allFailure = uiState.allFailure
     val interactive = LocalSearchLayerInteractive.current
+    val feedTopPadding = topPadding + 14.dp
     Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            userScrollEnabled = interactive,
-            contentPadding =
-                PaddingValues(
-                    start = VibraDimens.Gutter,
-                    end = VibraDimens.Gutter,
-                    top = 14.dp,
-                    bottom = chipsBottomClearance,
-                ),
-            verticalArrangement = if (isAllMode) Arrangement.spacedBy(12.dp) else Arrangement.Top,
+        Box(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .vibraSharedBlurSource(searchFeedSharedBlur)
-                    .vibraBlurRevealOnChange(
-                        triggerKey = resultsRevealKey,
-                        maxBlur = VibraRevealTokens.RevealBlur,
-                        drift = VibraRevealTokens.SubtleDrift,
-                        durationMs = VibraRevealTokens.FastCrossfadeDurationMs,
+                    .then(
+                        if (isActiveBlurSource) {
+                            Modifier.vibraSharedBlurSource(searchFeedSharedBlur)
+                        } else {
+                            Modifier
+                        },
                     ),
         ) {
+            if (isGroupedFilteredTab && activeCategoryItems.isNotEmpty()) {
+                VibraVirtualizedGlassGroupBackdrop(
+                    listState = listState,
+                    horizontalPadding = VibraDimens.Gutter,
+                    topContentPadding = feedTopPadding,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            CompositionLocalProvider(LocalVirtualizedGlassBackingActive provides isGroupedFilteredTab) {
+                LazyColumn(
+                    state = listState,
+                    userScrollEnabled = interactive,
+                    contentPadding =
+                        PaddingValues(
+                            start = VibraDimens.Gutter,
+                            end = VibraDimens.Gutter,
+                            top = feedTopPadding,
+                            bottom = chipsBottomClearance,
+                        ),
+                    verticalArrangement = if (isAllMode) Arrangement.spacedBy(12.dp) else Arrangement.Top,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
             if (isAllMode && allFailure != null && !overview.hasAnyResult) {
                 item(key = "offline_error", contentType = "message") {
                     VibraMessageCard(
@@ -1246,7 +1573,7 @@ private fun SearchClassicResultsContent(
                         action = {
                             VibraPrimaryWhiteButton(
                                 text = stringResource(R.string.vibra_search_retry),
-                                onClick = { viewModel.retry() },
+                                onClick = onRetry,
                             )
                         },
                     )
@@ -1256,7 +1583,8 @@ private fun SearchClassicResultsContent(
                     item(key = "top_result_${overview.topResult.id}", contentType = "top_result") {
                         TopResultGlassCard(
                             item = overview.topResult,
-                            isCurrentPlaying = overview.topResult is SongItem && overview.topResult.id == currentId && isPlaying,
+                            currentTrackIdProvider = currentTrackIdProvider,
+                            isPlayingProvider = isPlayingProvider,
                             onClick = { onItemClick(overview.topResult) },
                             onPlayClick = { onPlayTopResult(overview.topResult) },
                             onLongClick = { onItemLongClick(overview.topResult) },
@@ -1274,8 +1602,9 @@ private fun SearchClassicResultsContent(
                                     SearchSectionGlassCard(
                                         title = stringResource(R.string.songs),
                                         items = overview.songs.take(4),
-                                        showSeeAll = overview.songs.size > 3 || isSubmitted,
-                                        currentId = currentId,
+                                        showSeeAll = overview.songs.size > 3 || uiState.isSubmitted,
+                                        currentTrackIdProvider = currentTrackIdProvider,
+                                        isPlayingProvider = isPlayingProvider,
                                         onSeeAll = { onSelectFilter(YouTube.SearchFilter.FILTER_SONG) },
                                         onItemClick = onItemClick,
                                         onItemLongClick = onItemLongClick,
@@ -1290,8 +1619,9 @@ private fun SearchClassicResultsContent(
                                     SearchSectionGlassCard(
                                         title = stringResource(R.string.artists),
                                         items = overview.artists.take(3),
-                                        showSeeAll = overview.artists.size > 2 || isSubmitted,
-                                        currentId = currentId,
+                                        showSeeAll = overview.artists.size > 2 || uiState.isSubmitted,
+                                        currentTrackIdProvider = currentTrackIdProvider,
+                                        isPlayingProvider = isPlayingProvider,
                                         onSeeAll = { onSelectFilter(YouTube.SearchFilter.FILTER_ARTIST) },
                                         onItemClick = onItemClick,
                                         onItemLongClick = onItemLongClick,
@@ -1306,8 +1636,9 @@ private fun SearchClassicResultsContent(
                                     SearchSectionGlassCard(
                                         title = stringResource(R.string.albums),
                                         items = overview.albums.take(4),
-                                        showSeeAll = overview.albums.size > 3 || isSubmitted,
-                                        currentId = currentId,
+                                        showSeeAll = overview.albums.size > 3 || uiState.isSubmitted,
+                                        currentTrackIdProvider = currentTrackIdProvider,
+                                        isPlayingProvider = isPlayingProvider,
                                         onSeeAll = { onSelectFilter(YouTube.SearchFilter.FILTER_ALBUM) },
                                         onItemClick = onItemClick,
                                         onItemLongClick = onItemLongClick,
@@ -1322,9 +1653,14 @@ private fun SearchClassicResultsContent(
                                     SearchSectionGlassCard(
                                         title = stringResource(R.string.playlists),
                                         items = overview.playlists.take(4),
-                                        showSeeAll = overview.playlists.size > 3 || isSubmitted,
-                                        currentId = currentId,
-                                        onSeeAll = { onSelectFilter(YouTube.SearchFilter.FILTER_COMMUNITY_PLAYLIST) },
+                                        showSeeAll = overview.playlists.size > 3 || uiState.isSubmitted,
+                                        currentTrackIdProvider = currentTrackIdProvider,
+                                        isPlayingProvider = isPlayingProvider,
+                                        onSeeAll = {
+                                            onSelectFilter(
+                                                YouTube.SearchFilter(OnlineSearchViewModel.COMBINED_PLAYLISTS_FILTER_VALUE),
+                                            )
+                                        },
                                         onItemClick = onItemClick,
                                         onItemLongClick = onItemLongClick,
                                     )
@@ -1334,7 +1670,8 @@ private fun SearchClassicResultsContent(
                     }
                 }
 
-                val stillLoadingAll = !overview.hasAnyResult && (effectiveSummary == null || liveLoading) && allFailure == null
+                val stillLoadingAll =
+                    !overview.hasAnyResult && (!uiState.effectiveSummaryPresent || uiState.liveLoading) && allFailure == null
                 if (stillLoadingAll) {
                     item(key = "loading_results", contentType = "loading_skeleton") {
                         SearchGlassCard(modifier = Modifier.fillMaxWidth()) {
@@ -1351,14 +1688,14 @@ private fun SearchClassicResultsContent(
                         )
                     }
                 }
-            } else if (selectedFilter?.value == OnlineSearchViewModel.EXTERNAL_FILTER_VALUE) {
-                if (viewModel.externalLoading && viewModel.externalTracks.isEmpty()) {
-                    item(key = "ext_loading", contentType = "loading_indicator") {
-                        Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                            VibraLoadingIndicator()
+            } else if (selectedFilter.value == OnlineSearchViewModel.EXTERNAL_FILTER_VALUE) {
+                if (uiState.externalLoading && uiState.externalTracks.isEmpty()) {
+                    item(key = "ext_loading", contentType = "loading_skeleton") {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            repeat(6) { VibraSongRowSkeleton() }
                         }
                     }
-                } else if (viewModel.externalTracks.isEmpty()) {
+                } else if (uiState.externalTracks.isEmpty()) {
                     item(key = "ext_empty", contentType = "message") {
                         VibraMessageCard(
                             title = stringResource(R.string.vibra_search_no_results),
@@ -1366,33 +1703,47 @@ private fun SearchClassicResultsContent(
                         )
                     }
                 } else {
+                    item(key = "ext_hdr", contentType = "filtered_header") {
+                        Text(
+                            text = stringResource(R.string.vibra_filter_external),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = VibraNoir.Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 6.dp),
+                        )
+                    }
                     items(
-                        items = viewModel.externalTracks,
+                        items = uiState.externalTracks,
                         key = { "ext_${it.moduleId}_${it.trackId}" },
                         contentType = { "vibra_search_naked_song" },
                     ) { ext ->
-                        val songItem =
-                            SongItem(
-                                id = ext.trackId,
-                                title = ext.title,
-                                artists = listOf(Artist(ext.artist, null)),
-                                duration = ext.durationMs?.let { (it / 1000L).toInt() },
-                                thumbnail = ext.artworkUrl.orEmpty(),
-                                explicit = false,
-                            )
+                        val displaySong =
+                            remember(ext) {
+                                SongItem(
+                                    id = ext.toExternalMediaId(),
+                                    title = ext.title,
+                                    artists = listOf(Artist(ext.artist, null)),
+                                    duration = ext.durationMs?.let { (it / 1000L).toInt() },
+                                    thumbnail = ext.artworkUrl.orEmpty(),
+                                    explicit = false,
+                                )
+                            }
                         SearchNakedMediaRow(
-                            item = songItem,
-                            isActive = songItem.id == currentId,
-                            onClick = { onItemClick(songItem) },
-                            onLongClick = { onItemLongClick(songItem) },
+                            item = displaySong,
+                            currentTrackIdProvider = currentTrackIdProvider,
+                            isPlayingProvider = isPlayingProvider,
+                            artworkEntityKey = searchArtworkEntityKey(ext),
+                            onClick = { onExternalTrackClick(ext) },
+                            onLongClick = null,
                         )
                     }
                 }
             } else {
                 val activeFilter = selectedFilter
                 val isSongsOnlyFilter = activeFilter == YouTube.SearchFilter.FILTER_SONG
-                val filterFailure = if (vmMatchesQuery && activeFilter != null) viewModel.failureOf(activeFilter) else null
-                val filterLoaded = vmMatchesQuery && activeFilter != null && viewModel.viewStateMap.containsKey(activeFilter.value)
+                val filterFailure = uiState.filterFailure
+                val filterLoaded = uiState.filterLoaded
 
                 if (filterFailure != null && activeCategoryItems.isEmpty()) {
                     item(key = "flt_error", contentType = "message") {
@@ -1402,7 +1753,7 @@ private fun SearchClassicResultsContent(
                             action = {
                                 VibraPrimaryWhiteButton(
                                     text = stringResource(R.string.vibra_search_retry),
-                                    onClick = { viewModel.retry() },
+                                    onClick = onRetry,
                                 )
                             },
                         )
@@ -1447,21 +1798,26 @@ private fun SearchClassicResultsContent(
                         val item = activeCategoryItems[idx]
                         SearchNakedMediaRow(
                             item = item,
-                            isActive = item.id == currentId,
+                            currentTrackIdProvider = currentTrackIdProvider,
+                            isPlayingProvider = isPlayingProvider,
                             onClick = { onItemClick(item) },
                             onLongClick = { onItemLongClick(item) },
                         )
                     }
                 } else {
                     val categoryTitleRes =
-                        when (activeFilter) {
-                            YouTube.SearchFilter.FILTER_SONG -> R.string.songs
-                            YouTube.SearchFilter.FILTER_ARTIST -> R.string.artists
-                            YouTube.SearchFilter.FILTER_ALBUM -> R.string.albums
-                            YouTube.SearchFilter.FILTER_COMMUNITY_PLAYLIST -> R.string.playlists
+                        when {
+                            activeFilter == YouTube.SearchFilter.FILTER_SONG -> R.string.songs
+                            activeFilter == YouTube.SearchFilter.FILTER_ARTIST -> R.string.artists
+                            activeFilter == YouTube.SearchFilter.FILTER_ALBUM -> R.string.albums
+                            activeFilter == YouTube.SearchFilter.FILTER_COMMUNITY_PLAYLIST ||
+                                activeFilter.value == OnlineSearchViewModel.COMBINED_PLAYLISTS_FILTER_VALUE -> R.string.playlists
                             else -> R.string.vibra_filter_all
                         }
-                    item(key = "flt_card_hdr_${activeFilter?.value}", contentType = "filtered_header") {
+                    item(
+                        key = "flt_card_hdr_${activeFilter.value}",
+                        contentType = VibraGlassItemContentType(GroupedItemPosition.First, "filtered_header"),
+                    ) {
                         Box(
                             modifier =
                                 Modifier
@@ -1469,7 +1825,7 @@ private fun SearchClassicResultsContent(
                                     .vibraGroupedGlassItem(
                                         position = GroupedItemPosition.First,
                                         radius = radii.glassCard,
-                                        fill = VibraNoir.SearchGlassFill,
+                                        fill = searchGlassFill,
                                         showTopHairline = false,
                                     ).padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
                         ) {
@@ -1484,8 +1840,16 @@ private fun SearchClassicResultsContent(
                     }
                     items(
                         count = activeCategoryItems.size,
-                        key = { idx -> "flt_${activeFilter?.value}_${activeCategoryItems[idx].id}" },
-                        contentType = { "vibra_search_filtered_row" },
+                        key = { idx -> "flt_${activeFilter.value}_${activeCategoryItems[idx].id}" },
+                        contentType = { idx ->
+                            val pos =
+                                if (idx == activeCategoryItems.lastIndex) {
+                                    GroupedItemPosition.Last
+                                } else {
+                                    GroupedItemPosition.Middle
+                                }
+                            VibraGlassItemContentType(pos, "vibra_search_filtered_row")
+                        },
                     ) { idx ->
                         val item = activeCategoryItems[idx]
                         val pos =
@@ -1497,40 +1861,71 @@ private fun SearchClassicResultsContent(
                         SearchGroupedMediaRow(
                             item = item,
                             position = pos,
-                            isActive = item.id == currentId,
+                            currentTrackIdProvider = currentTrackIdProvider,
+                            isPlayingProvider = isPlayingProvider,
                             onClick = { onItemClick(item) },
                             onLongClick = { onItemLongClick(item) },
                         )
                     }
                 }
-            }
 
-            // Mood cards grid at the bottom of the scrollable results list
-            if (!isAllMode) {
-                item(key = "res_mood_spacer", contentType = "spacer") {
-                    Spacer(Modifier.height(12.dp))
+                val loadMoreFailure = uiState.loadMoreFailure
+                if (loadMoreFailure != null && activeCategoryItems.isNotEmpty()) {
+                    item(key = "flt_load_more_error_${activeFilter.value}", contentType = "message") {
+                        Spacer(Modifier.height(12.dp))
+                        VibraMessageCard(
+                            title = stringResource(R.string.vibra_search_online_error),
+                            body = stringResource(loadMoreFailure),
+                            action = {
+                                VibraPrimaryWhiteButton(
+                                    text = stringResource(R.string.vibra_search_retry),
+                                    onClick = { onLoadMore(true) },
+                                )
+                            },
+                        )
+                    }
+                } else if (uiState.isLoadingMore && activeCategoryItems.isNotEmpty()) {
+                    item(key = "flt_load_more_skeleton_${activeFilter.value}", contentType = "loading_skeleton") {
+                        if (isSongsOnlyFilter) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                                repeat(3) { VibraSongRowSkeleton() }
+                            }
+                        } else {
+                            Spacer(Modifier.height(12.dp))
+                            SearchGlassCard(modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(8.dp)) {
+                                    repeat(3) { VibraSongRowSkeleton() }
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            moodGridItems(
-                moodSpecs = moodSpecs,
-                keyPrefix = "res_mood",
-                onMoodClick = onMoodClick,
-            )
+
+            if (shouldShowSearchMoodGrid(SearchPresentationMode.ClassicResults, !isAllMode)) {
+                moodGridItems(
+                    moodSpecs = moodSpecs,
+                    keyPrefix = "res_mood",
+                    onMoodClick = onMoodClick,
+                )
+            }
+                }
+            }
         }
 
-        if (showTopBlur) {
-            SearchTopEdgeBlur(
-                hazeState = searchFeedHaze,
-                sharedBlur = searchFeedSharedBlur,
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
-        }
+        SearchTopEdgeBlur(
+            hazeState = searchFeedHaze,
+            sharedBlur = searchFeedSharedBlur,
+            height = topPadding + SearchTopEdgeFeatherReach,
+            visibilityAlpha = topEdgeAlpha,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
 
         // Pure backColor bottom fade behind the Dock and Category Chips (zero blur behind Dock)
         SearchBottomEdgeBlur(
             hazeState = searchFeedHaze,
             sharedBlur = searchFeedSharedBlur,
-            height = bottomPadding + VibraDimens.ChipHeight + 40.dp,
+            height = if (imeVisible) bottomPadding + VibraDimens.ChipHeight + 28.dp else bottomPadding + VibraDimens.ChipHeight + 40.dp,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
 
@@ -1570,7 +1965,7 @@ private fun SearchClassicResultsContent(
                         YouTube.SearchFilter.FILTER_SONG to R.string.songs,
                         YouTube.SearchFilter.FILTER_ARTIST to R.string.artists,
                         YouTube.SearchFilter.FILTER_ALBUM to R.string.albums,
-                        YouTube.SearchFilter.FILTER_COMMUNITY_PLAYLIST to R.string.playlists,
+                        YouTube.SearchFilter(OnlineSearchViewModel.COMBINED_PLAYLISTS_FILTER_VALUE) to R.string.playlists,
                     )
                 items(filters, key = { it.first.value }) { (filter, labelRes) ->
                     VibraChip(
@@ -1582,7 +1977,7 @@ private fun SearchClassicResultsContent(
                         enabled = interactive,
                     )
                 }
-                if (viewModel.hasExternalSearchModules) {
+                if (uiState.hasExternalSearchModules) {
                     item(key = "f_external") {
                         VibraChip(
                             label = stringResource(R.string.vibra_filter_external),
@@ -1611,42 +2006,35 @@ private fun SearchClassicResultsContent(
 @Composable
 private fun TopResultGlassCard(
     item: YTItem,
-    isCurrentPlaying: Boolean,
+    currentTrackIdProvider: () -> String?,
+    isPlayingProvider: () -> Boolean,
     onClick: () -> Unit,
     onPlayClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
     val radii = LocalVibraRadii.current
+    val hairlineStroke = VibraTheme.colors.cardHairlineStroke
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed) 0.97f else 1f,
-        animationSpec = VibraMotion.press(),
-        label = "topResultScale",
-    )
 
     val kind = item.toMediaCardKind()
     val isArtist = kind == MediaCardKind.Artist
-    val artworkShape = if (isArtist) CircleShape else app.vibra.ui.theme.LocalVibraRadii.current.glassRowShape
+    val artworkShape = if (isArtist) CircleShape else radii.glassRowShape
     val kindLabel = kindLabelFor(kind)
     val contextualSubtitle =
         formatSearchSubtitle(
             kindLabel = kindLabel,
             secondaryDetail = item.subtitleText(),
         )
-    val playIcon = if (isCurrentPlaying) VibraIcons.Pause else VibraIcons.Play
-    val playDesc = stringResource(if (isCurrentPlaying) R.string.pause else R.string.play)
 
     val interactive = LocalSearchLayerInteractive.current
     Row(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
-                }.searchGlassCard(shape = radii.glassCardShape)
+                .vibraPressScale(pressed && interactive, VibraPressScale.Card)
+                .searchGlassCard(shape = radii.glassCardShape)
                 .combinedClickable(
                     interactionSource = interactionSource,
                     indication = null,
@@ -1676,10 +2064,17 @@ private fun TopResultGlassCard(
             shape = artworkShape,
             sizePx = 480,
             fallbackIcon = kind.defaultFallbackIcon,
+            entityKey = searchArtworkEntityKey(item),
             modifier =
                 Modifier
                     .size(76.dp)
-                    .border(1.dp, VibraNoir.SurfaceStroke, artworkShape),
+                    .then(
+                        if (hairlineStroke.alpha > 0f) {
+                            Modifier.border(1.dp, hairlineStroke, artworkShape)
+                        } else {
+                            Modifier
+                        },
+                    ),
         )
 
         Column(
@@ -1697,12 +2092,12 @@ private fun TopResultGlassCard(
                 text = item.title,
                 style =
                     MaterialTheme.typography.headlineSmall.copy(
-                        fontSize = 22.sp,
-                        lineHeight = 26.sp,
+                        fontSize = 20.sp,
+                        lineHeight = 24.sp,
                         fontWeight = FontWeight.Bold,
                     ),
                 color = VibraNoir.Accent,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Row(
@@ -1726,8 +2121,9 @@ private fun TopResultGlassCard(
         }
 
         TopResultActionCircle(
-            icon = playIcon,
-            contentDescription = playDesc,
+            trackId = (item as? SongItem)?.id,
+            currentTrackIdProvider = currentTrackIdProvider,
+            isPlayingProvider = isPlayingProvider,
             onClick = onPlayClick,
         )
     }
@@ -1735,30 +2131,37 @@ private fun TopResultGlassCard(
 
 @Composable
 private fun TopResultActionCircle(
-    @DrawableRes icon: Int,
-    contentDescription: String,
+    trackId: String?,
+    currentTrackIdProvider: () -> String?,
+    isPlayingProvider: () -> Boolean,
     onClick: () -> Unit,
 ) {
+    val isCurrentPlaying by
+        remember(trackId, currentTrackIdProvider, isPlayingProvider) {
+            derivedStateOf { trackId != null && currentTrackIdProvider() == trackId && isPlayingProvider() }
+        }
+    val icon = if (isCurrentPlaying) VibraIcons.Pause else VibraIcons.Play
+    val contentDescription = stringResource(if (isCurrentPlaying) R.string.pause else R.string.play)
     val haptics = rememberVibraHaptics()
+    val colors = VibraTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed) 0.90f else 1f,
-        animationSpec = VibraMotion.press(),
-        label = "topResultPlayScale",
-    )
     val interactive = LocalSearchLayerInteractive.current
     Box(
         modifier =
             Modifier
                 .size(48.dp)
-                .graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
-                }.vibraGlassCard(
-                    shape = CircleShape,
-                    fill = if (pressed && interactive) VibraNoir.TappedSurface else VibraNoir.Surface,
-                    stroke = VibraNoir.SurfaceStroke,
+                .vibraPressScale(pressed && interactive, VibraPressScale.Icon)
+                .clip(CircleShape)
+                .background(
+                    if (pressed && interactive) colors.nestedTapped else colors.controlSurface,
+                    CircleShape,
+                ).then(
+                    if (colors.surfaceStroke.alpha > 0f) {
+                        Modifier.border(1.dp, colors.surfaceStroke, CircleShape)
+                    } else {
+                        Modifier
+                    },
                 )
                 .clickable(
                     interactionSource = interactionSource,
@@ -1786,7 +2189,8 @@ private fun SearchSectionGlassCard(
     title: String,
     items: List<YTItem>,
     showSeeAll: Boolean,
-    currentId: String?,
+    currentTrackIdProvider: () -> String?,
+    isPlayingProvider: () -> Boolean,
     onSeeAll: () -> Unit,
     onItemClick: (YTItem) -> Unit,
     onItemLongClick: (YTItem) -> Unit,
@@ -1798,7 +2202,13 @@ private fun SearchSectionGlassCard(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 10.dp, top = 14.dp, bottom = 6.dp),
+                    .heightIn(min = 48.dp)
+                    .padding(
+                        start = 16.dp,
+                        end = if (showSeeAll) 6.dp else 16.dp,
+                        top = 2.dp,
+                        bottom = 0.dp,
+                    ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -1813,18 +2223,23 @@ private fun SearchSectionGlassCard(
                 modifier = Modifier.weight(1f, fill = false),
             )
             if (showSeeAll) {
-                Text(
-                    text = stringResource(R.string.vibra_see_all),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = VibraNoir.Muted,
+                Box(
                     modifier =
                         Modifier
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(CircleShape)
                             .clickable(enabled = interactive, role = Role.Button) {
                                 haptics.press()
                                 onSeeAll()
-                            }.padding(horizontal = 8.dp, vertical = 4.dp),
-                )
+                            }.padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(R.string.vibra_see_all),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = VibraNoir.Muted,
+                    )
+                }
             }
         }
 
@@ -1836,7 +2251,8 @@ private fun SearchSectionGlassCard(
                 key("sec_row_${item::class.simpleName}_${item.id}") {
                     SearchResultItemRow(
                         item = item,
-                        isActive = item.id == currentId,
+                        currentTrackIdProvider = currentTrackIdProvider,
+                        isPlayingProvider = isPlayingProvider,
                         thumbSize = 44.dp,
                         onClick = { onItemClick(item) },
                         onLongClick = { onItemLongClick(item) },
@@ -1850,22 +2266,24 @@ private fun SearchSectionGlassCard(
 @Composable
 private fun SearchResultItemRow(
     item: YTItem,
-    isActive: Boolean,
+    currentTrackIdProvider: () -> String?,
+    isPlayingProvider: () -> Boolean,
     thumbSize: Dp,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    artworkEntityKey: String = searchArtworkEntityKey(item),
 ) {
     val interactive = LocalSearchLayerInteractive.current
     val radii = LocalVibraRadii.current
+    val hairlineStroke = VibraTheme.colors.cardHairlineStroke
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed && interactive) 0.98f else 1f,
-        animationSpec = VibraMotion.press(),
-        label = "searchRowScale",
-    )
+    val isActive by
+        remember(item.id, currentTrackIdProvider) {
+            derivedStateOf { currentTrackIdProvider() == item.id }
+        }
     val kind = item.toMediaCardKind()
     val isArtist = kind == MediaCardKind.Artist
     val thumbShape = if (isArtist) CircleShape else radii.glassThumbShape
@@ -1876,11 +2294,15 @@ private fun SearchResultItemRow(
             modifier
                 .fillMaxWidth()
                 .heightIn(min = 58.dp)
-                .graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
-                }.clip(radii.glassRowShape)
-                .background(if (isActive || (pressed && interactive)) VibraNoir.TappedSurface else Color.Transparent)
+                .vibraPressScale(pressed && interactive, VibraPressScale.Row)
+                .clip(radii.glassRowShape)
+                .background(
+                    when {
+                        pressed && interactive -> VibraNoir.TappedSurface
+                        isActive -> Color.White.copy(alpha = 0.08f)
+                        else -> Color.Transparent
+                    },
+                )
                 .combinedClickable(
                     interactionSource = interactionSource,
                     indication = null,
@@ -1889,10 +2311,13 @@ private fun SearchResultItemRow(
                         haptics.press()
                         onClick()
                     },
-                    onLongClick = {
-                        haptics.longPress()
-                        onLongClick()
-                    },
+                    onLongClick =
+                        onLongClick?.let { longAction ->
+                            {
+                                haptics.longPress()
+                                longAction()
+                            }
+                        },
                 ).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1904,16 +2329,46 @@ private fun SearchResultItemRow(
                 fallbackUrl = item.thumbnail,
                 lookupAlias = rowAlias,
             )
-        VibraArtwork(
-            url = resolvedRowThumb,
-            shape = thumbShape,
-            sizePx = SmallArtworkPx,
-            fallbackIcon = kind.defaultFallbackIcon,
+        Box(
             modifier =
                 Modifier
                     .size(thumbSize)
-                    .border(0.5.dp, VibraNoir.SurfaceStroke, thumbShape),
-        )
+                    .clip(thumbShape)
+                    .then(
+                        if (hairlineStroke.alpha > 0f) {
+                            Modifier.border(0.5.dp, hairlineStroke, thumbShape)
+                        } else {
+                            Modifier
+                        },
+                    ),
+            contentAlignment = Alignment.Center,
+        ) {
+            VibraArtwork(
+                url = resolvedRowThumb,
+                shape = thumbShape,
+                sizePx = SmallArtworkPx,
+                fallbackIcon = kind.defaultFallbackIcon,
+                entityKey = artworkEntityKey,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (isActive && item is SongItem) {
+                val activeColor = app.vibra.ui.components.vibraNowPlayingAccentColor()
+                val playing by remember(isPlayingProvider) { derivedStateOf { isPlayingProvider() } }
+                Box(
+                    modifier =
+                        Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.52f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    app.vibra.ui.components.VibraNowPlayingEqualizer(
+                        isPlaying = playing,
+                        color = activeColor,
+                        size = 16.dp,
+                    )
+                }
+            }
+        }
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(1.dp),
@@ -1921,7 +2376,12 @@ private fun SearchResultItemRow(
             Text(
                 text = item.title,
                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                color = VibraNoir.Accent,
+                color =
+                    if (isActive && item is SongItem) {
+                        app.vibra.ui.components.vibraNowPlayingAccentColor()
+                    } else {
+                        VibraNoir.Accent
+                    },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1949,9 +2409,11 @@ private fun SearchResultItemRow(
 @Composable
 private fun SearchNakedMediaRow(
     item: YTItem,
-    isActive: Boolean,
+    currentTrackIdProvider: () -> String?,
+    isPlayingProvider: () -> Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
+    artworkEntityKey: String = searchArtworkEntityKey(item),
 ) {
     val highlightBleed = 8.dp
     Box(
@@ -1990,10 +2452,12 @@ private fun SearchNakedMediaRow(
     ) {
         SearchResultItemRow(
             item = item,
-            isActive = isActive,
+            currentTrackIdProvider = currentTrackIdProvider,
+            isPlayingProvider = isPlayingProvider,
             thumbSize = 44.dp,
             onClick = onClick,
             onLongClick = onLongClick,
+            artworkEntityKey = artworkEntityKey,
         )
     }
 }
@@ -2002,11 +2466,13 @@ private fun SearchNakedMediaRow(
 private fun SearchGroupedMediaRow(
     item: YTItem,
     position: GroupedItemPosition,
-    isActive: Boolean,
+    currentTrackIdProvider: () -> String?,
+    isPlayingProvider: () -> Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
     val radii = LocalVibraRadii.current
+    val searchGlassFill = VibraTheme.colors.searchGlassFill
     Box(
         modifier =
             Modifier
@@ -2014,7 +2480,7 @@ private fun SearchGroupedMediaRow(
                 .vibraGroupedGlassItem(
                     position = position,
                     radius = radii.glassCard,
-                    fill = VibraNoir.SearchGlassFill,
+                    fill = searchGlassFill,
                     showTopHairline = false,
                 ).padding(
                     start = 8.dp,
@@ -2025,7 +2491,8 @@ private fun SearchGroupedMediaRow(
     ) {
         SearchResultItemRow(
             item = item,
-            isActive = isActive,
+            currentTrackIdProvider = currentTrackIdProvider,
+            isPlayingProvider = isPlayingProvider,
             thumbSize = 44.dp,
             onClick = onClick,
             onLongClick = onLongClick,
@@ -2037,13 +2504,20 @@ private fun SearchGroupedMediaRow(
 private fun SearchBadgeCircle(
     @DrawableRes icon: Int,
 ) {
+    val hairlineStroke = VibraTheme.colors.cardHairlineStroke
     Box(
         modifier =
             Modifier
                 .size(44.dp)
                 .clip(CircleShape)
                 .background(VibraNoir.BadgeFill, CircleShape)
-                .border(0.5.dp, VibraNoir.SurfaceStroke, CircleShape),
+                .then(
+                    if (hairlineStroke.alpha > 0f) {
+                        Modifier.border(0.5.dp, hairlineStroke, CircleShape)
+                    } else {
+                        Modifier
+                    },
+                ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -2055,89 +2529,34 @@ private fun SearchBadgeCircle(
     }
 }
 
+private val SearchTopEdgeFeatherReach = 68.dp
+
 /**
- * Single-pass masked hardware Haze 2.0.1 top edge blur (mounted only while scrolled).
+ * Unified progressive top edge blur + strong Noir scrim spanning edge-to-edge behind the status
+ * bar via [VibraEdgeFade], matching Home / Profile / Browse / Detail screens across VIBRA.
  */
 @Composable
 private fun SearchTopEdgeBlur(
     hazeState: HazeState,
     sharedBlur: VibraSharedBlurLayer,
+    height: Dp,
+    visibilityAlpha: () -> Float,
     modifier: Modifier = Modifier,
 ) {
-    val renderMode = rememberVibraRenderMode()
-    val realBlur = renderMode == VibraRenderMode.FULL && LocalChromeBlurEnabled.current
-    val topMask =
-        remember {
-            Brush.verticalGradient(
-                0.00f to Color.White,
-                0.45f to Color.White.copy(alpha = 0.65f),
-                1.00f to Color.Transparent,
-            )
-        }
-    val backColor = VibraTheme.colors.back
-    val topGradient =
-        remember(backColor, realBlur) {
-            if (realBlur) {
-                Brush.verticalGradient(
-                    0.00f to backColor.copy(alpha = 0.56f),
-                    0.55f to backColor.copy(alpha = 0.18f),
-                    1.00f to Color.Transparent,
-                )
-            } else {
-                Brush.verticalGradient(
-                    0.00f to backColor.copy(alpha = 0.88f),
-                    0.55f to backColor.copy(alpha = 0.36f),
-                    1.00f to Color.Transparent,
-                )
-            }
-        }
-    val blurMod =
-        when {
-            realBlur &&
-                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU ->
-                Modifier.vibraSharedGraduatedEdgeSample(
-                    layer = sharedBlur,
-                    edge = EdgePosition.Top,
-                    maxBlurRadius = VibraBlurTokens.EdgeFadeBlur,
-                    backgroundColor = backColor,
-                )
-
-            realBlur && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S ->
-                Modifier.vibraSharedMaskedEdgeSample(
-                    layer = sharedBlur,
-                    blurRadius = VibraBlurTokens.EdgeFadeBlur,
-                    backgroundColor = backColor,
-                    alphaMask = topMask,
-                )
-
-            realBlur -> {
-                val style =
-                    remember(topMask, backColor) {
-                        HazeBlurStyle {
-                            blurEnabled(true)
-                            blurRadius(VibraBlurTokens.EdgeFadeBlur)
-                            noiseFactor(0f)
-                            backgroundColor(backColor)
-                            mask(topMask)
-                        }
-                    }
-                Modifier.hazeBlur(
-                    input = HazeInput.Sources(hazeState),
-                    style = style,
-                    performanceMode = HazePerformanceMode.Performance,
-                )
-            }
-
-            else -> Modifier
-        }
-    Box(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .height(36.dp)
-                .then(blurMod)
-                .background(topGradient),
-    )
+    val chromeBlurEnabled = LocalChromeBlurEnabled.current
+    CompositionLocalProvider(
+        LocalVibraHazeState provides hazeState,
+        LocalVibraSharedBlur provides sharedBlur,
+    ) {
+        VibraEdgeFade(
+            edge = EdgePosition.Top,
+            height = height,
+            visibilityAlpha = visibilityAlpha,
+            aggressiveTopScrim = true,
+            enableBlur = chromeBlurEnabled,
+            modifier = modifier,
+        )
+    }
 }
 
 /**
@@ -2227,21 +2646,14 @@ private fun MoodGlassCard(
     val boundsHolder = remember(mood.id) { MoodCardBoundsHolder() }
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val pressScale by animateFloatAsState(
-        targetValue = if (pressed) 0.96f else 1f,
-        animationSpec = VibraMotion.press(),
-        label = "moodCardScale",
-    )
 
     val interactive = LocalSearchLayerInteractive.current
     Box(
         modifier =
             modifier
                 .height(90.dp)
-                .graphicsLayer {
-                    scaleX = pressScale
-                    scaleY = pressScale
-                }.searchGlassCard(shape = radii.glassCardShape)
+                .vibraPressScale(pressed && interactive, VibraPressScale.Card)
+                .searchGlassCard(shape = radii.glassCardShape)
                 .clickable(
                     interactionSource = interactionSource,
                     indication = null,
@@ -2263,7 +2675,7 @@ private fun MoodGlassCard(
             modifier =
                 Modifier
                     .align(Alignment.BottomStart)
-                    .offset(x = (-42).dp, y = 34.dp)
+                    .offset(x = (-46).dp, y = 34.dp)
                     .wrapContentSize(align = Alignment.BottomStart, unbounded = true)
                     .size(124.dp)
                     .onPlaced { coords ->
@@ -2276,15 +2688,15 @@ private fun MoodGlassCard(
             modifier =
                 Modifier
                     .fillMaxSize()
-                    .padding(start = 78.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+                    .padding(start = 84.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = mood.title,
                 style =
                     MaterialTheme.typography.titleLarge.copy(
-                        fontSize = 18.sp,
-                        lineHeight = 22.sp,
+                        fontSize = 17.sp,
+                        lineHeight = 20.sp,
                         fontWeight = FontWeight.Medium,
                         letterSpacing = (-0.2).sp,
                     ),
@@ -2322,15 +2734,17 @@ private fun kindLabelFor(kind: MediaCardKind): String =
 @Composable
 private fun rememberNoirMoods(): List<NoirMoodSpec> {
     val presets = VibraEmotionalShapes.SearchMoodPresets
-    return remember(presets) {
-        presets.map { preset ->
+    val descriptors = remember(presets) { presets.map { MoodDescriptor.fromPreset(it) } }
+    val localizedTitles = descriptors.map { it.localizedTitle() }
+    return remember(presets, localizedTitles) {
+        presets.mapIndexed { index, preset ->
             NoirMoodSpec(
                 id = preset.id,
-                title = preset.title,
+                title = localizedTitles[index],
                 baseColor = preset.base,
                 highlightColor = preset.highlight,
                 polygon = preset.polygon,
-                descriptor = MoodDescriptor.fromPreset(preset),
+                descriptor = descriptors[index],
             )
         }
     }

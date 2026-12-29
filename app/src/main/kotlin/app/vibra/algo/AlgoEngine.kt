@@ -104,6 +104,18 @@ class AlgoEngine @Inject constructor(
 
     val active get() = enabled.value
 
+    val mode: StateFlow<AlgoMode> =
+        context.dataStore.data
+            .catch { emit(emptyPreferences()) }
+            .map { AlgoMode.fromPreference(it[AlgoModeKey]) }
+            .distinctUntilChanged()
+            .stateIn(main, SharingStarted.Eagerly, AlgoMode.DYNAMIC)
+
+    val currentMode: AlgoMode get() = mode.value
+
+    private val _resetEpoch = MutableStateFlow(0L)
+    val resetEpoch: StateFlow<Long> = _resetEpoch.asStateFlow()
+
     val profile = ProfileStore(database.algo)
     val features = FeatureStore(database.algo)
 
@@ -149,6 +161,7 @@ class AlgoEngine @Inject constructor(
         val now = System.currentTimeMillis()
         dao.pruneSignals(now - AlgoTuning.SIGNAL_RETENTION_MS)
         dao.pruneAffinities(now - AlgoTuning.AFFINITY_RETENTION_MS, AlgoTuning.AFFINITY_FLOOR)
+        dao.pruneHomeImpressions(now - AlgoTuning.HOME_IMPRESSION_RETENTION_MS)
         pool.maintain(now)
     }
 
@@ -283,7 +296,8 @@ class AlgoEngine @Inject constructor(
         // Read before the play is noted: was this song already heard in the last days?
         val stale = profile.stale(raw.songId, raw.at)
         if (!discovery) profile.addRepeat(bucket, repeatEvidence(outcome, raw.source, stale), raw.at)
-        if (outcome.endsPlay) profile.notePlay(raw.songId, artistIds, raw.at, heard = outcome.heard)
+        val voluntary = raw.source == SignalSource.USER_PICK || outcome == Outcome.REPLAYED
+        if (outcome.endsPlay) profile.notePlay(raw.songId, artistIds, raw.at, heard = outcome.heard, voluntary = voluntary)
         dao.insertSignal(
             AlgoSignal(
                 songId = raw.songId,
@@ -394,6 +408,7 @@ class AlgoEngine @Inject constructor(
             profile.clear()
             session = SessionState()
             _inspector.value = emptyList()
+            _resetEpoch.value += 1L
         }.join()
     }
 }

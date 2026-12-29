@@ -43,7 +43,7 @@ object VibraWidgetArtworkLoader {
     const val MAX_ARTWORK_PX = 384
     internal const val FETCH_SIZE_PX = 544
     private const val MAX_ANALYSIS_SIDE_PX = 320
-    private const val MAX_DISK_CACHE_FILES = 6
+    private const val MAX_DISK_CACHE_FILES = 24
     private const val CACHE_DIR_NAME = "vibra_widget_art"
     private const val CACHE_FILE_PREFIX = "art_v2_"
 
@@ -61,9 +61,9 @@ object VibraWidgetArtworkLoader {
     private val USUAL_CONTENT_ASPECTS = floatArrayOf(1f, 4f / 3f, 16f / 10f, 16f / 9f, 1.85f, 2f, 2.35f, 2.39f)
     private val YTIMG_VIDEO_ID_REGEX = Regex("/vi/([a-zA-Z0-9_-]{11})(?:/([^/?#]+))?")
 
-    // Holds up to ~3 scaled 384x384 RGB_565 covers (~864 KB) so Play/Pause toggles avoid disk I/O.
+    // Holds scaled RGB_565 covers (~2 MB) so 4x2/2x2 toggles and 9-tile Quick Picks grids avoid disk I/O.
     private val memoryCache =
-        object : LruCache<String, Bitmap>(1024 * 1024) {
+        object : LruCache<String, Bitmap>(2 * 1024 * 1024) {
             override fun sizeOf(
                 key: String,
                 value: Bitmap,

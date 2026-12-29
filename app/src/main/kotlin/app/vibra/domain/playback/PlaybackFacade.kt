@@ -30,6 +30,8 @@ import moe.rukamori.archivetune.ui.player.commitLogicalDrag
 interface PlaybackFacade {
     val isDisposed: Boolean
     val player: Player
+    val activePlayerOrNull: Player?
+        get() = if (isDisposed) null else player
     val sleepTimer: SleepTimer
 
     val mediaMetadata: StateFlow<MediaMetadata?>
@@ -91,6 +93,9 @@ class PlayerConnectionPlaybackFacade(
 
     override val player: Player
         get() = connection.player
+
+    override val activePlayerOrNull: Player?
+        get() = connection.activePlayerOrNull
 
     override val sleepTimer: SleepTimer
         get() = connection.service.sleepTimer

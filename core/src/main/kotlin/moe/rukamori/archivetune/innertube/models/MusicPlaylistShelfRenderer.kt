@@ -9,9 +9,10 @@ package moe.rukamori.archivetune.innertube.models
 
 import kotlinx.serialization.Serializable
 
+// Vibra: default optional playlistId so shelves without playlistId deserialize cleanly.
 @Serializable
 data class MusicPlaylistShelfRenderer(
-    val playlistId: String?,
+    val playlistId: String? = null,
     val contents: List<MusicShelfRenderer.Content> = emptyList(),
     val collapsedItemCount: Int? = null,
     val continuations: List<Continuation>? = null,

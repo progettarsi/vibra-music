@@ -28,6 +28,8 @@ val DarkModeKey = stringPreferencesKey("darkMode")
 val DarkModeDefault = DarkMode.ON
 val PureBlackKey = booleanPreferencesKey("pureBlack")
 val SurfaceStrokeEnabledKey = booleanPreferencesKey("surfaceStrokeEnabled")
+// Vibra: explicit render-mode override (AUTO / FULL / LITE); defaults to AUTO.
+val RenderModePreferenceKey = stringPreferencesKey("renderModePreference")
 
 /** Vibra main colour chosen in the profile's edit mode ("#RRGGBB", or "default"). */
 val CustomThemeColorKey = stringPreferencesKey("customThemeColor")
@@ -72,16 +74,22 @@ val EnableLrcLibKey = booleanPreferencesKey("enableLrclib")
 val EnableBetterLyricsKey = booleanPreferencesKey("enableBetterLyrics")
 val EnableBetterLyricsPortatoKey = booleanPreferencesKey("enableBetterLyricsPortato")
 val EnableYouLyPlusLyricsKey = booleanPreferencesKey("enableYouLyPlusLyrics")
+// Vibra: LastWave word-sync fallback lyrics provider toggle.
+val EnableLastWaveLyricsKey = booleanPreferencesKey("enableLastWaveLyrics")
 val EnableSimpMusicLyricsKey = booleanPreferencesKey("enableSimpMusicLyrics")
 val EnableMegalobizLyricsKey = booleanPreferencesKey("enableMegalobizLyrics")
-val EnablePaxsenixLyricsKey = booleanPreferencesKey("enablePaxsenixLyrics")
-val PaxsenixApiKeyKey = stringPreferencesKey("paxsenixApiKey")
-val EnablePaxsenixAppleMusicLyricsKey = booleanPreferencesKey("enablePaxsenixAppleMusicLyrics")
-val EnablePaxsenixSpotifyLyricsKey = booleanPreferencesKey("enablePaxsenixSpotifyLyrics")
-val EnablePaxsenixMusixmatchLyricsKey = booleanPreferencesKey("enablePaxsenixMusixmatchLyrics")
 val EnableUnisonLyricsKey = booleanPreferencesKey("enableUnisonLyrics")
 val HideExplicitKey = booleanPreferencesKey("hideExplicit")
 val HideVideoKey = booleanPreferencesKey("hideVideo")
+val PlayVideoAsOfficialAudioKey = booleanPreferencesKey("playVideoAsOfficialAudio")
+// Vibra: controls video playback in the player artwork independently from animated covers (Canvas) and HideVideoKey.
+val PlayerArtworkVideoEnabledKey = booleanPreferencesKey("playerArtworkVideoEnabled")
+// Vibra: hides the Android status bar while the full player is expanded, preserving top spacing.
+val HidePlayerStatusBarKey = booleanPreferencesKey("hidePlayerStatusBar")
+// Vibra: automatically play matching device-local audio files for online/playlist tracks, prioritizing higher quality.
+val PreferLocalFilesForPlaybackKey = booleanPreferencesKey("preferLocalFilesForPlayback")
+// Vibra: experimental beta opt-in for declarative Mochy player skin modules (default off).
+val EnableMochyPlayerModsKey = booleanPreferencesKey("enableMochyPlayerMods")
 val AiContentFilterEnabledKey = booleanPreferencesKey("aiContentFilterEnabled")
 val AiContentFilterIncludeModerateKey = booleanPreferencesKey("aiContentFilterIncludeModerate")
 val AiContentFilterLastUpdatedKey = longPreferencesKey("aiContentFilterLastUpdated")
@@ -178,6 +186,7 @@ val CrossfadeEnabledKey = booleanPreferencesKey("crossfadeEnabled")
 val CrossfadeDurationKey = floatPreferencesKey("crossfadeDuration")
 val CrossfadeGaplessKey = booleanPreferencesKey("crossfadeGapless")
 val AutoDjEnabledKey = booleanPreferencesKey("autoDjEnabled")
+val AutoDjStyleKey = stringPreferencesKey("autoDjStyle") // Vibra: Auto DJ mixing personality
 val TransitionSectionsKey = stringSetPreferencesKey("transitionSections")
 val AutoLoadMoreKey = booleanPreferencesKey("autoLoadMore")
 val PauseOnDeviceMuteKey = booleanPreferencesKey("pauseOnDeviceMute")
@@ -413,14 +422,13 @@ enum class PreferredLyricsProvider {
     BETTER_LYRICS,
     BETTER_LYRICS_PORTATO,
     YOULY_PLUS,
+    // Vibra: LastWave secondary word-sync provider.
+    LASTWAVE,
     LRCLIB,
     KUGOU,
     MEGALOBIZ,
     SIMPMUSIC,
     UNISON,
-    PAXSENIX_APPLE_MUSIC,
-    PAXSENIX_SPOTIFY,
-    PAXSENIX_MUSIXMATCH,
 }
 
 val DefaultLyricsProviderOrder =
@@ -428,14 +436,19 @@ val DefaultLyricsProviderOrder =
         PreferredLyricsProvider.BETTER_LYRICS,
         PreferredLyricsProvider.BETTER_LYRICS_PORTATO,
         PreferredLyricsProvider.YOULY_PLUS,
+        PreferredLyricsProvider.LASTWAVE,
         PreferredLyricsProvider.LRCLIB,
         PreferredLyricsProvider.KUGOU,
         PreferredLyricsProvider.MEGALOBIZ,
         PreferredLyricsProvider.SIMPMUSIC,
         PreferredLyricsProvider.UNISON,
-        PreferredLyricsProvider.PAXSENIX_APPLE_MUSIC,
-        PreferredLyricsProvider.PAXSENIX_SPOTIFY,
-        PreferredLyricsProvider.PAXSENIX_MUSIXMATCH,
+    )
+
+private val PrimaryWordSyncLyricsProviders =
+    setOf(
+        PreferredLyricsProvider.BETTER_LYRICS,
+        PreferredLyricsProvider.BETTER_LYRICS_PORTATO,
+        PreferredLyricsProvider.YOULY_PLUS,
     )
 
 fun deserializeLyricsProviderOrder(orderStr: String?): List<PreferredLyricsProvider> {
@@ -461,8 +474,17 @@ fun deserializeLyricsProviderOrder(orderStr: String?): List<PreferredLyricsProvi
             else -> parsed
         }
 
-    val missing = DefaultLyricsProviderOrder.filterNot { it in normalized }
-    return normalized + missing
+    // Vibra: reconcile newly added LASTWAVE into existing saved orders right after primary word-sync providers.
+    val reconciled = normalized.toMutableList()
+    if (PreferredLyricsProvider.LASTWAVE !in reconciled) {
+        val lastPrimaryIndex = reconciled.indexOfLast { it in PrimaryWordSyncLyricsProviders }
+        if (lastPrimaryIndex >= 0) {
+            reconciled.add(lastPrimaryIndex + 1, PreferredLyricsProvider.LASTWAVE)
+        }
+    }
+
+    val missing = DefaultLyricsProviderOrder.filterNot { it in reconciled }
+    return reconciled + missing
 }
 
 enum class PlayerDesignStyle {
@@ -714,6 +736,14 @@ enum class HomeStyle {
 val HomeStyleKey = stringPreferencesKey("vibraHomeStyle")
 val HomeShowSectionTitlesKey = booleanPreferencesKey("vibraHomeShowSectionTitles")
 val HomeSeparatePodcastsKey = booleanPreferencesKey("vibraHomeSeparatePodcasts")
+
+// Vibra: dual player visual preset (vibra expressive default vs Classic Apple-style).
+enum class PlayerStyle {
+    VIBRA,
+    CLASSIC,
+}
+
+val PlayerStyleKey = stringPreferencesKey("vibraPlayerStyle")
 
 enum class UpdateChannel {
     STABLE,

@@ -179,13 +179,15 @@ data class PlaybackProgress(
  */
 @Stable
 class PlaybackPositionState internal constructor(
-    private val player: Player,
+    private val playerProvider: () -> Player?,
 ) {
-    var progress by mutableStateOf(sample())
+    internal constructor(player: Player) : this({ player })
+
+    var progress by mutableStateOf(sample() ?: PlaybackProgress(0L, 0L))
         private set
 
     fun resample() {
-        progress = sample()
+        sample()?.let { progress = it }
     }
 
     /** Updates [progress] immediately on user seek to prevent a 1-frame snap-back before ExoPlayer reports the new position. */
@@ -198,28 +200,31 @@ class PlaybackPositionState internal constructor(
         progress = progress.copy(positionMs = clamped, durationMs = duration)
     }
 
-    private fun sample() =
-        PlaybackProgress(
+    private fun sample(): PlaybackProgress? {
+        val player = playerProvider() ?: return null
+        return PlaybackProgress(
             positionMs = player.currentPosition.coerceAtLeast(0L),
             durationMs = player.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0L) ?: 0L,
         )
+    }
 }
 
 /** @param active false while nobody can see the position (e.g. the closed player): no sampling. */
 @Composable
 fun rememberPlaybackPosition(
-    player: Player,
+    connection: PlaybackFacade,
     isPlaying: Boolean,
     mediaId: String?,
     active: () -> Boolean = { true },
 ): PlaybackPositionState {
-    val state = remember(player) { PlaybackPositionState(player) }
+    val state = remember(connection) { PlaybackPositionState { connection.activePlayerOrNull } }
     val shown by rememberUpdatedState(active)
     val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(lifecycleOwner, state, isPlaying, mediaId) {
+    LaunchedEffect(lifecycleOwner, state, connection, isPlaying, mediaId) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            snapshotFlow { shown() }.collectLatest { activeNow ->
+            snapshotFlow { shown() && !connection.isDisposed }.collectLatest { activeNow ->
                 if (!activeNow) return@collectLatest
+                val player = connection.activePlayerOrNull ?: return@collectLatest
                 val listener = object : Player.Listener {
                     override fun onEvents(player: Player, events: Player.Events) {
                         if (events.containsAny(

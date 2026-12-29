@@ -134,6 +134,31 @@ class CoverExtensionTest {
     }
 
     @Test
+    fun playerScrimGrainMask_protectsUpperArtworkAndRisesSmoothlyIntoBottomScrim() {
+        // Upper 80% of the cover stays completely grain-free.
+        assertEquals(0f, playerScrimGrainMaskAt(0f, height, slot), 0.0001f)
+        assertEquals(0f, playerScrimGrainMaskAt(slot.top + slot.height * 0.79f, height, slot), 0.0001f)
+        // Monotonic rise from cover dissolve zone to full bottom scrim.
+        var prev = 0f
+        for (i in 0..100) {
+            val m = playerScrimGrainMaskAt(height * (i / 100f), height, slot)
+            assertTrue("grain mask out of bounds at $i%: $m", m in 0f..1f)
+            assertTrue("grain mask dropped at $i%", m >= prev - 1e-6f)
+            prev = m
+        }
+        // Subtle texture is already present across the cover's lower fade-out edge.
+        val atCoverBottom = playerScrimGrainMaskAt(slot.bottom, height, slot)
+        assertTrue("expected non-zero grain at cover bottom merge, got $atCoverBottom", atCoverBottom in 0.05f..0.5f)
+        // Settles cleanly at full normalized mask by StudioAVeilEndFraction.
+        assertEquals(1f, playerScrimGrainMaskAt(height * StudioAVeilEndFraction, height, slot), 0.001f)
+        assertEquals(1f, playerScrimGrainMaskAt(height, height, slot), 0.001f)
+        // Degenerate / null-slot safety.
+        assertEquals(0f, playerScrimGrainMaskAt(height * 0.40f, height, null), 0.0001f)
+        assertEquals(1f, playerScrimGrainMaskAt(height * StudioAVeilEndFraction, height, null), 0.001f)
+        assertEquals(0f, playerScrimGrainMaskAt(100f, 0f, slot), 0.0001f)
+    }
+
+    @Test
     fun studioAToneMap_preservesWhiteContrastAndChromaOnHarshColors() {
         val whitePixel = androidx.compose.ui.graphics.Color.White
         val cobalt = androidx.compose.ui.graphics.Color(0.08f, 0.27f, 0.79f)

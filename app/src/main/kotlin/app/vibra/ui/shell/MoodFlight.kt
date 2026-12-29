@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import app.vibra.mood.MoodDescriptor
+import app.vibra.mood.localizedTitle
 import app.vibra.ui.components.VibraElevation
 import app.vibra.ui.components.shadowBleedFor
 import app.vibra.ui.components.vibraOuterShadow
@@ -301,7 +302,7 @@ private fun MoodEntryFlightLayer(
             val endTitleCenter = endTitleRect.center - offset
             val titleStartScale = (startTitleRect.height / endTitleRect.height.coerceAtLeast(1f)).coerceIn(0.32f, 1.2f)
             Text(
-                text = session.descriptor.title,
+                text = session.descriptor.localizedTitle(),
                 style =
                     MaterialTheme.typography.displaySmall.copy(
                         fontSize = 42.sp,

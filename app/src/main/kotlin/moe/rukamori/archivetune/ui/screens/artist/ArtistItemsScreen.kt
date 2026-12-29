@@ -34,6 +34,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.vibra.playback.lazyMediaItems
 import app.vibra.playback.metadataOf
+import app.vibra.ui.browse.VibraBrowseStateCard
 import app.vibra.ui.components.MediaCardKind
 import app.vibra.ui.components.VibraAlbumCover
 import app.vibra.ui.components.vibraGlassItems
@@ -153,6 +154,15 @@ fun ArtistItemsScreen(
                 item(key = "artist_items_list_skeleton") {
                     VibraArtistSubListSkeleton(rows = 8)
                 }
+            } else if (songs.isEmpty()) {
+                // Vibra: Noir empty state when remote artist song list returns empty.
+                item(key = "artist_items_list_empty", contentType = "empty_state") {
+                    VibraBrowseStateCard(
+                        title = stringResource(R.string.no_results_found),
+                        body = stringResource(R.string.browse_empty_description),
+                        iconRes = R.drawable.ic_solar_music_note,
+                    )
+                }
             } else {
                 vibraGlassItems(
                     items = songs,
@@ -230,50 +240,65 @@ fun ArtistItemsScreen(
             onBackLongClick = { navController.backToMain() },
             isLoading = isLoading,
         ) {
-            items(
-                items = allItems,
-                key = { item -> "artist_items_grid_${item.id}" },
-            ) { item ->
-                val kind =
-                    when (item) {
-                        is ArtistItem -> MediaCardKind.Artist
-                        is AlbumItem -> MediaCardKind.Album
-                        is PlaylistItem -> MediaCardKind.Playlist
-                        else -> MediaCardKind.Song
-                    }
-                val itemSubtitle =
-                    when (item) {
-                        is AlbumItem -> item.year?.toString()
-                        is PlaylistItem -> item.author?.name
-                        is SongItem -> item.artists.joinToString { it.name }.takeIf { it.isNotBlank() }
-                        else -> null
-                    }
-                VibraAlbumCover(
-                    title = item.title,
-                    subtitle = itemSubtitle,
-                    artworkUrl = item.thumbnail,
-                    kind = kind,
-                    cornerRadius = VibraDimens.GlassRadius,
-                    onClick = { itemActions.open(item) },
-                    onLongClick = { itemActions.showMenu(item) },
-                    modifier =
-                        Modifier
-                            .fillMaxWidth()
-                            .vibraRevealOnEnter(
-                                itemKey = "artist_items_grid_${item.id}",
-                                session = gridRevealSession,
-                                drift = 12.dp,
-                                durationMs = 300,
-                            ),
-                )
-            }
-
-            if (itemsPage?.continuation != null) {
-                item(key = "loading", span = { GridItemSpan(1) }) {
-                    VibraArtistGridTileSkeleton(circular = isArtistsOnly)
+            // Vibra: Noir empty state when remote artist grid returns empty.
+            if (!isLoading && allItems.isEmpty()) {
+                item(
+                    key = "artist_items_grid_empty",
+                    contentType = "empty_state",
+                    span = { GridItemSpan(maxLineSpan) },
+                ) {
+                    VibraBrowseStateCard(
+                        title = stringResource(R.string.no_results_found),
+                        body = stringResource(R.string.browse_empty_description),
+                        iconRes = R.drawable.ic_solar_vinyl,
+                    )
                 }
-                item(key = "loading_2", span = { GridItemSpan(1) }) {
-                    VibraArtistGridTileSkeleton(circular = isArtistsOnly)
+            } else {
+                items(
+                    items = allItems,
+                    key = { item -> "artist_items_grid_${item.id}" },
+                ) { item ->
+                    val kind =
+                        when (item) {
+                            is ArtistItem -> MediaCardKind.Artist
+                            is AlbumItem -> MediaCardKind.Album
+                            is PlaylistItem -> MediaCardKind.Playlist
+                            else -> MediaCardKind.Song
+                        }
+                    val itemSubtitle =
+                        when (item) {
+                            is AlbumItem -> item.year?.toString()
+                            is PlaylistItem -> item.author?.name
+                            is SongItem -> item.artists.joinToString { it.name }.takeIf { it.isNotBlank() }
+                            else -> null
+                        }
+                    VibraAlbumCover(
+                        title = item.title,
+                        subtitle = itemSubtitle,
+                        artworkUrl = item.thumbnail,
+                        kind = kind,
+                        cornerRadius = VibraDimens.GlassRadius,
+                        onClick = { itemActions.open(item) },
+                        onLongClick = { itemActions.showMenu(item) },
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .vibraRevealOnEnter(
+                                    itemKey = "artist_items_grid_${item.id}",
+                                    session = gridRevealSession,
+                                    drift = 12.dp,
+                                    durationMs = 300,
+                                ),
+                    )
+                }
+
+                if (itemsPage?.continuation != null) {
+                    item(key = "loading", span = { GridItemSpan(1) }) {
+                        VibraArtistGridTileSkeleton(circular = isArtistsOnly)
+                    }
+                    item(key = "loading_2", span = { GridItemSpan(1) }) {
+                        VibraArtistGridTileSkeleton(circular = isArtistsOnly)
+                    }
                 }
             }
         }

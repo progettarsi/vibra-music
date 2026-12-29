@@ -2,6 +2,20 @@
 <!-- Vibra (2026) - GPL-3.0 License. Derived from ArchiveTune c Rukamori. -->
 <resources>
     <string name="canvas_section">Canvas</string>
-    <string name="canvas_enabled">Animated covers</string>
-    <string name="canvas_enabled_desc">Plays a short looping video in place of the cover when one exists for the track. It is looked up online: turning this off also stops those requests.</string>
+    <string name="canvas_enabled">Player Canvas</string>
+    <string name="canvas_enabled_desc">Plays a short looping video or animated cover in the player when available. Turning this off also stops online lookups.</string>
+    <string name="album_motion_enabled">Animated album covers</string>
+    <string name="album_motion_enabled_desc">Shows editorial motion artwork on album pages when available, fading smoothly from the static cover.</string>
+    <string name="canvas_format_priority_title">Canvas format priority</string>
+    <string name="canvas_format_priority_desc">Choose which animated artwork format to prefer when multiple sources match.</string>
+    <string name="canvas_format_priority_auto">Auto Best Match</string>
+    <string name="canvas_format_priority_apple_tall">Apple Music Tall (3:4)</string>
+    <string name="canvas_format_priority_spotify">Spotify Canvas (9:16)</string>
+    <string name="canvas_format_priority_square">Square Cover (1:1)</string>
+    <string name="vibra_stats_canvas_title">Canvas &amp; Motion</string>
+    <string name="vibra_stats_canvas_provider">Provider</string>
+    <string name="vibra_stats_canvas_asset">Asset</string>
+    <string name="vibra_stats_canvas_cache">Cache</string>
+    <string name="vibra_stats_canvas_latency">Lookup</string>
+    <string name="vibra_stats_canvas_codec">Video &amp; Codec</string>
 </resources>

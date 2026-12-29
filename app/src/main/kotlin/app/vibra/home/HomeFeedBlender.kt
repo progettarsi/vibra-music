@@ -7,6 +7,7 @@ package app.vibra.home
 import app.vibra.algo.home.itemTaste
 import app.vibra.algo.profile.AffinityKind
 import app.vibra.algo.profile.ProfileView
+import app.vibra.ui.home.HomeItemTarget
 import moe.rukamori.archivetune.db.entities.Album
 import moe.rukamori.archivetune.db.entities.Artist
 import moe.rukamori.archivetune.db.entities.LocalItem
@@ -99,9 +100,16 @@ data class HomeFeedFreshnessContext(
     val shownItemKeys: Set<String> = emptySet(),
     val refreshSeed: Long = 0L,
     val cooldownMs: Long = DEFAULT_SHELF_COOLDOWN_MS,
+    /** Persistent ignored exposure counts per canonical identity key (from Room `algo_home_impression`). */
+    val ignoredItemCounts: Map<String, Int> = emptyMap(),
+    val ignorePenaltyStep: Double = 0.20,
+    val ignoreCooldownThreshold: Int = 3,
 ) {
     val isActive: Boolean
         get() = shownShelvesAtMs.isNotEmpty() || shownItemKeys.isNotEmpty() || refreshSeed != 0L
+
+    val hasIgnoredFeedback: Boolean
+        get() = ignoredItemCounts.isNotEmpty()
 
     companion object {
         const val DEFAULT_SHELF_COOLDOWN_MS: Long = 3L * 60L * 60L * 1_000L
@@ -173,7 +181,7 @@ object HomeFeedBlender {
     private const val NATIVE_POSITION_WEIGHT = 0.14
     private const val CORE_SPOTIFY_MIX_PRIOR = 0.38
     private const val MADE_FOR_SPOTIFY_PRIOR = 0.26
-    private const val EDITORIAL_SPOTIFY_PRIOR = 0.06
+    private const val EDITORIAL_SPOTIFY_PRIOR = 0.04
     private const val TOP_SPOTIFY_MIN_SLOT = 2
     private const val FRESH_UNSEEN_SHELF_BONUS = 0.28
     private const val MAX_SHELF_IMPRESSION_PENALTY = 0.46
@@ -201,13 +209,25 @@ object HomeFeedBlender {
             "global top",
         )
 
-    /** True when a shelf is a generic global chart / trending / editorial hits bucket. */
+    private val SEASONAL_HOLIDAY_PLAYLIST_REGEX =
+        Regex(
+            """(?iu)(?:^|[^\p{L}\p{N}])(?:christmas|xmas|x-mas|natale|nataliz[iaeo]|navidad|navideñ[ao]|weihnacht\p{L}*|babbo\s+natale|santa\s+claus|jingle\s+bells|happy\s+holidays?|holiday\s+(?:hits|classics|music|mix|party|playlist|favorites|favourites|cheer|vibes|songs|tunes|pop|jazz|rock|season|spirit)|festive\s+(?:hits|classics|music|mix|party|playlist|favorites|favourites|vibes|songs)|(?:canzoni|musiche|canti|classici|hit|hits|mix|playlist)\s+(?:di\s+|del\s+)?natale|(?:spirito|magia|musica|musiche|canzoni|playlist|classici|atmosfera)\s+delle\s+feste|(?:joyeux|chansons\s+de|musique\s+de|classiques\s+de)\s+no[eë]l)(?:$|[^\p{L}\p{N}])""",
+        )
+
+    /** True when a playlist title is a generic seasonal/holiday compilation (e.g. Christmas/Natale). */
+    fun isGenericSeasonalOrHolidayPlaylist(title: String?): Boolean {
+        if (title.isNullOrBlank()) return false
+        return SEASONAL_HOLIDAY_PLAYLIST_REGEX.containsMatchIn(title)
+    }
+
+    /** True when a shelf is a generic global chart / trending / seasonal / editorial hits bucket. */
     fun isGenericChartOrTrendingShelf(shelf: HomeShelf): Boolean {
         val browse = shelf.browseId?.lowercase(Locale.ROOT).orEmpty()
         if ("charts" in browse || "trending" in browse || "moods_and_genres" in browse) return true
         val title = shelf.title?.lowercase(Locale.ROOT).orEmpty()
         if (title.isEmpty()) return false
-        return GENERIC_OUT_OF_CONTEXT_SHELF_KEYWORDS.any { it in title }
+        return GENERIC_OUT_OF_CONTEXT_SHELF_KEYWORDS.any { it in title } ||
+            isGenericSeasonalOrHolidayPlaylist(title)
     }
 
     private val EXCLUDED_SPOTIFY_TYPENAMES =
@@ -443,8 +463,10 @@ object HomeFeedBlender {
                 item.artists.maxOfOrNull { artistScore(it.id, it.name) } ?: 0.0
             is SpotifyHomeFeedItem.Playlist -> {
                 val lowerName = item.name.lowercase(Locale.ROOT)
+                val isSeasonal = isGenericSeasonalOrHolidayPlaylist(item.name)
                 val prior =
                     when {
+                        isSeasonal -> 0.0
                         CORE_PERSONAL_MIX_KEYWORDS.any { it in lowerName } -> CORE_SPOTIFY_MIX_PRIOR
                         !item.madeForUsername.isNullOrBlank() || SECONDARY_PERSONAL_MIX_KEYWORDS.any { it in lowerName } ->
                             MADE_FOR_SPOTIFY_PRIOR
@@ -518,7 +540,7 @@ object HomeFeedBlender {
 
         if (effectiveSp.isEmpty()) {
             val rankedYt =
-                if (profile != null || freshness.isActive) {
+                if (profile != null || freshness.isActive || freshness.hasIgnoredFeedback) {
                     scoreAndOrderSingleSource(effectiveYt, profile, bucket, now, artistLookup, freshness)
                 } else {
                     effectiveYt
@@ -541,7 +563,7 @@ object HomeFeedBlender {
                     .sortedByDescending { it.score }
                     .map { it.shelf }
             val rankedYt =
-                if (profile != null || freshness.isActive) {
+                if (profile != null || freshness.isActive || freshness.hasIgnoredFeedback) {
                     scoreAndOrderSingleSource(effectiveYt, profile, bucket, now, artistLookup, freshness)
                 } else {
                     effectiveYt
@@ -627,6 +649,8 @@ object HomeFeedBlender {
         spotifyNewReleases: List<SpotifyAlbum> = emptyList(),
         newReleasesTitle: String = "New releases",
         blockedArtistNames: Set<String> = emptySet(),
+        freshness: HomeFeedFreshnessContext = HomeFeedFreshnessContext.NONE,
+        minRelevanceThreshold: Double = 0.0,
     ): List<HomeShelf> {
         if (spotifyShelves.isEmpty() && spotifyNewReleases.isEmpty()) return currentShelves
         val safePrefix = lockedPrefixCount.coerceIn(0, currentShelves.size)
@@ -652,6 +676,8 @@ object HomeFeedBlender {
                 spotifyNewReleases = spotifyNewReleases,
                 newReleasesTitle = newReleasesTitle,
                 blockedArtistNames = blockedArtistNames,
+                freshness = freshness,
+                minRelevanceThreshold = minRelevanceThreshold,
             )
         return lockedHead + blendedTail
     }
@@ -694,6 +720,7 @@ object HomeFeedBlender {
         if (limit <= 0) return emptyList()
         val ytCandidates =
             youtubeMixes
+                .filterNot { isGenericSeasonalOrHolidayPlaylist(it.title) }
                 .distinctBy { it.id }
                 .map { ForYouMixCandidate.YouTube(it) }
         val spCandidates =
@@ -731,6 +758,22 @@ object HomeFeedBlender {
     /** Canonical identity keys for already-surfaced local items (e.g. Keep Listening). */
     fun canonicalKeysForLocalItems(items: List<LocalItem>): Set<String> =
         items.mapNotNull(::canonicalIdentityKey).toSet()
+
+    /** Canonical cross-source identity key for any interactive Home target. */
+    fun canonicalIdentityKey(target: HomeItemTarget): String? =
+        when (target) {
+            is HomeItemTarget.YouTube -> canonicalIdentityKey(target.item)
+            is HomeItemTarget.Spotify -> canonicalIdentityKey(target.item)
+            is HomeItemTarget.Local -> canonicalIdentityKey(target.item)
+            is HomeItemTarget.AlgoPick -> {
+                val title = SpotifyMapper.normalizeTitle(target.song.title)
+                val artist = SpotifyMapper.normalizeArtist(target.song.artists.firstOrNull()?.name.orEmpty())
+                if (title.isEmpty()) null else "song:$title|$artist"
+            }
+            is HomeItemTarget.Browse ->
+                target.browseId.removePrefix("VL").takeIf { it.isNotBlank() }?.let { "browse:$it" }
+            is HomeItemTarget.LocalRoute -> null
+        }
 
     /** Canonical cross-source identity key for deduplicating YouTube and Spotify items. */
     fun canonicalIdentityKey(item: HomeShelfItem): String? =
@@ -808,29 +851,65 @@ object HomeFeedBlender {
         if (shelves.isEmpty()) return emptyList()
 
         // Step 1: Rotate unseen items ahead of recently shown items inside each shelf,
-        // and prune clearly disliked/negative-affinity items when a taste profile is active.
+        // apply persistent ignore cooldown/demotion, and prune clearly disliked items when active.
         val refined =
             shelves.mapNotNull { shelf ->
                 val filteredItems =
                     if (profile != null && minRelevanceThreshold > 0.0) {
                         shelf.items.filter { item ->
-                            shelfItemTaste(item, profile, bucket, now, artistLookup) >= NEGATIVE_ITEM_TASTE_CUTOFF
+                            val taste = shelfItemTaste(item, profile, bucket, now, artistLookup)
+                            if (taste < NEGATIVE_ITEM_TASTE_CUTOFF) return@filter false
+                            val seasonalPlaylistTitle =
+                                when (item) {
+                                    is HomeShelfItem.YouTube -> (item.item as? PlaylistItem)?.title
+                                    is HomeShelfItem.Spotify -> (item.item as? SpotifyHomeFeedItem.Playlist)?.name
+                                }
+                            if (isGenericSeasonalOrHolidayPlaylist(seasonalPlaylistTitle) && taste < minRelevanceThreshold) {
+                                return@filter false
+                            }
+                            true
                         }
                     } else {
                         shelf.items
                     }
                 if (filteredItems.isEmpty()) return@mapNotNull null
 
-                val orderedItems =
-                    if (freshness.shownItemKeys.isNotEmpty() && filteredItems.size > 1) {
-                        val (unseen, seen) =
-                            filteredItems.partition { item ->
+                val cooledItems =
+                    if (profile != null && freshness.hasIgnoredFeedback) {
+                        val threshold = freshness.ignoreCooldownThreshold.coerceAtLeast(1)
+                        val active =
+                            filteredItems.filter { item ->
                                 val key = canonicalIdentityKey(item)
-                                key == null || key !in freshness.shownItemKeys
+                                (key?.let { freshness.ignoredItemCounts[it] } ?: 0) < threshold
                             }
-                        if (unseen.isNotEmpty()) unseen + seen else filteredItems
+                        // Never empty an entire shelf if all items are cooled down; keep least-ignored tail.
+                        if (active.isNotEmpty()) active else filteredItems
                     } else {
                         filteredItems
+                    }
+
+                val orderedItems =
+                    if (cooledItems.size > 1 && (freshness.shownItemKeys.isNotEmpty() || (profile != null && freshness.hasIgnoredFeedback))) {
+                        cooledItems
+                            .withIndex()
+                            .sortedWith(
+                                compareBy<IndexedValue<HomeShelfItem>>(
+                                    { indexed ->
+                                        if (profile != null && freshness.hasIgnoredFeedback) {
+                                            canonicalIdentityKey(indexed.value)?.let { freshness.ignoredItemCounts[it] } ?: 0
+                                        } else {
+                                            0
+                                        }
+                                    },
+                                    { indexed ->
+                                        val key = canonicalIdentityKey(indexed.value)
+                                        if (key != null && key in freshness.shownItemKeys) 1 else 0
+                                    },
+                                    { indexed -> indexed.index },
+                                ),
+                            ).map { it.value }
+                    } else {
+                        cooledItems
                     }
                 if (orderedItems === shelf.items) shelf else shelf.copy(items = orderedItems)
             }
@@ -918,6 +997,20 @@ object HomeFeedBlender {
         return unit * 2.0 - 1.0
     }
 
+    private fun ignoredShelfPenalty(
+        shelf: HomeShelf,
+        freshness: HomeFeedFreshnessContext,
+    ): Double {
+        if (!freshness.hasIgnoredFeedback || shelf.items.isEmpty()) return 0.0
+        val sample = shelf.items.take(4)
+        val avgIgnored =
+            sample.map { item ->
+                val count = canonicalIdentityKey(item)?.let { freshness.ignoredItemCounts[it] } ?: 0
+                (count.coerceAtMost(5) * freshness.ignorePenaltyStep)
+            }.average()
+        return avgIgnored.coerceIn(0.0, 0.90)
+    }
+
     private fun scoreAndOrderSingleSource(
         shelves: List<HomeShelf>,
         profile: ProfileView?,
@@ -936,13 +1029,19 @@ object HomeFeedBlender {
                         emptyList()
                     }
                 val taste = if (best.isEmpty()) 0.0 else best.average()
-                val posPrior = if (freshness.isActive) NATIVE_POSITION_WEIGHT * (1.0 - idx.toDouble() / count.toDouble()) else 0.0
+                val posPrior =
+                    if (freshness.isActive || freshness.hasIgnoredFeedback) {
+                        NATIVE_POSITION_WEIGHT * (1.0 - idx.toDouble() / count.toDouble())
+                    } else {
+                        0.0
+                    }
                 val freshDelta = shelfFreshnessDelta(shelf, now, freshness)
+                val ignorePenalty = if (profile != null) ignoredShelfPenalty(shelf, freshness) else 0.0
                 val genericPenalty = if (profile != null && isGenericChartOrTrendingShelf(shelf) && taste <= 0.0) OUT_OF_CONTEXT_DEMOTION else 0.0
-                Triple(shelf, taste, taste + posPrior + freshDelta - genericPenalty)
+                Triple(shelf, taste, taste + posPrior + freshDelta - ignorePenalty - genericPenalty)
             }
-        // Preserve original feed order if neither profile nor freshness has any signal.
-        if (!freshness.isActive && rawTaste.none { it.second != 0.0 }) return shelves
+        // Preserve original feed order if neither profile nor freshness nor ignored feedback has any signal.
+        if (!freshness.isActive && !freshness.hasIgnoredFeedback && rawTaste.none { it.second != 0.0 }) return shelves
         return rawTaste.sortedByDescending { it.third }.map { it.first }
     }
 
@@ -964,8 +1063,9 @@ object HomeFeedBlender {
                     val taste = if (best.isEmpty()) 0.0 else best.average()
                     val posPrior = NATIVE_POSITION_WEIGHT * (1.0 - rankFraction)
                     val mixBonus = if (shelf.isPersonalMixShelf) PERSONAL_MIX_SHELF_BONUS else 0.0
+                    val ignorePenalty = ignoredShelfPenalty(shelf, freshness)
                     val genericPenalty = if (isGenericChartOrTrendingShelf(shelf) && taste <= 0.0) OUT_OF_CONTEXT_DEMOTION else 0.0
-                    taste + posPrior + mixBonus + freshDelta - genericPenalty
+                    taste + posPrior + mixBonus + freshDelta - ignorePenalty - genericPenalty
                 } else {
                     val posScore = 1.0 - rankFraction
                     val mixBonus = if (shelf.isPersonalMixShelf) 0.15 else 0.0
@@ -997,6 +1097,7 @@ object HomeFeedBlender {
     }
 
     private fun spotifyMixPriority(playlist: SpotifyHomeFeedItem.Playlist): Int {
+        if (isGenericSeasonalOrHolidayPlaylist(playlist.name)) return 0
         val lower = playlist.name.lowercase(Locale.ROOT)
         return when {
             "daylist" in lower -> 100
@@ -1012,6 +1113,7 @@ object HomeFeedBlender {
 
     private fun isPersonalMixSection(section: SpotifyHomeFeedSection): Boolean {
         val title = section.title?.lowercase(Locale.ROOT).orEmpty()
+        if (isGenericSeasonalOrHolidayPlaylist(title)) return false
         if (SECONDARY_PERSONAL_MIX_KEYWORDS.any { it in title } || CORE_PERSONAL_MIX_KEYWORDS.any { it in title }) {
             return true
         }
@@ -1019,8 +1121,11 @@ object HomeFeedBlender {
         if (playlists.isEmpty()) return false
         val personalCount =
             playlists.count { pl ->
-                !pl.madeForUsername.isNullOrBlank() ||
-                    CORE_PERSONAL_MIX_KEYWORDS.any { it in pl.name.lowercase(Locale.ROOT) }
+                !isGenericSeasonalOrHolidayPlaylist(pl.name) &&
+                    (
+                        !pl.madeForUsername.isNullOrBlank() ||
+                            CORE_PERSONAL_MIX_KEYWORDS.any { it in pl.name.lowercase(Locale.ROOT) }
+                    )
             }
         return personalCount * 2 >= section.items.size
     }

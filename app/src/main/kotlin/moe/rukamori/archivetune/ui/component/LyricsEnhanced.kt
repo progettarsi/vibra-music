@@ -61,9 +61,11 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -81,6 +83,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -113,11 +116,15 @@ import app.vibra.ui.components.rememberVibraSharedBlurLayer
 import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.lyrics.LyricsEntrance
 import app.vibra.ui.lyrics.LyricsCardContent
+import app.vibra.ui.lyrics.LyricsCardContentSaver
+import app.vibra.ui.lyrics.LyricsCardVerse
 import app.vibra.ui.lyrics.LyricsExportDialog
 import app.vibra.ui.lyrics.LyricsSelectionBar
 import app.vibra.ui.lyrics.MaxExportVerses
 import app.vibra.ui.lyrics.VibraLyricsList
 import app.vibra.ui.lyrics.VibraLyricsSkeleton
+import app.vibra.ui.lyrics.buildLyricsCardSubtitle
+import app.vibra.ui.lyrics.copyLyricsTextToClipboard
 import app.vibra.ui.lyrics.rememberLyricsEntrance
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidSpeed
@@ -129,6 +136,8 @@ import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeLine
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeSyllable
 import com.mocharealm.accompanist.lyrics.core.model.synced.SyncedLine
 import kotlin.math.roundToInt
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import moe.rukamori.archivetune.LocalAnimationsDisabled
@@ -160,7 +169,7 @@ fun LyricsEnhanced(
     lyricsState: LyricsRenderScreenState,
     sliderPositionProvider: () -> Long?,
     lyricsSyncOffset: Int,
-    saveLegacy: suspend (Bitmap) -> Unit,
+    saveLegacy: suspend (Bitmap, String) -> Unit,
     exportTint: Color,
     modifier: Modifier = Modifier,
     textColorOverride: Color? = null,
@@ -171,9 +180,10 @@ fun LyricsEnhanced(
     topInset: Dp = 0.dp,
     horizontalPadding: Dp = VibraDimens.Gutter,
     onTopEdgeFractionChange: (Float) -> Unit = {},
+    // Vibra: incremented from LyricsMenu to immediately enter verse share selection.
+    shareSelectionTrigger: Int = 0,
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
-    val player = playerConnection.player
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -251,7 +261,8 @@ fun LyricsEnhanced(
     val plainLyricsListState = key(lyricsSessionKey) { rememberLazyListState() }
 
     var selectedIndices by remember(lyricsSessionKey) { mutableStateOf(emptySet<Int>()) }
-    var preview by remember(lyricsSessionKey) { mutableStateOf<LyricsCardContent?>(null) }
+    // Vibra: persist open export preview across track changes and screen rotation.
+    var preview by rememberSaveable(stateSaver = LyricsCardContentSaver) { mutableStateOf<LyricsCardContent?>(null) }
     val selecting = selectedIndices.isNotEmpty()
     BackHandler(enabled = selecting && preview == null) { selectedIndices = emptySet() }
 
@@ -270,50 +281,64 @@ fun LyricsEnhanced(
         }
     }
 
-    DisposableEffect(player, lyricsRenderViewModel) {
-        val listener =
-            object : Player.Listener {
-                override fun onEvents(player: Player, events: Player.Events) {
-                    if (
-                        events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
-                        events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) ||
-                        events.contains(Player.EVENT_IS_PLAYING_CHANGED) ||
-                        events.contains(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED)
-                    ) {
-                        lyricsRenderViewModel.onPlaybackPositionChanged(
-                            latestSliderPositionProvider.value() ?: player.currentPosition,
-                        )
+    // Vibra: observe !playerConnection.isDisposed and activePlayerOrNull so MusicService/Player is never retained across disposal.
+    LaunchedEffect(playerConnection, lyricsRenderViewModel) {
+        snapshotFlow { !playerConnection.isDisposed }.collectLatest { active ->
+            if (!active) return@collectLatest
+            val activePlayer = playerConnection.activePlayerOrNull ?: return@collectLatest
+            val listener =
+                object : Player.Listener {
+                    override fun onEvents(player: Player, events: Player.Events) {
+                        if (
+                            events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
+                            events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) ||
+                            events.contains(Player.EVENT_IS_PLAYING_CHANGED) ||
+                            events.contains(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED)
+                        ) {
+                            lyricsRenderViewModel.onPlaybackPositionChanged(
+                                latestSliderPositionProvider.value() ?: player.currentPosition,
+                            )
+                        }
                     }
                 }
+            activePlayer.addListener(listener)
+            try {
+                awaitCancellation()
+            } finally {
+                activePlayer.removeListener(listener)
             }
-        player.addListener(listener)
-        onDispose { player.removeListener(listener) }
+        }
     }
 
-    LaunchedEffect(player, lifecycleOwner, lyricsRenderViewModel, isSynced, paneActive, isPlaying) {
+    LaunchedEffect(playerConnection, lifecycleOwner, lyricsRenderViewModel, isSynced, paneActive, isPlaying) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            lyricsRenderViewModel.onPlaybackPositionChanged(
-                latestSliderPositionProvider.value() ?: player.currentPosition,
-            )
-            if (!isSynced || !paneActive) return@repeatOnLifecycle
-            if (!isPlaying) {
-                snapshotFlow { latestSliderPositionProvider.value() }.collect { sliderPosition ->
-                    if (sliderPosition != null) {
-                        lyricsRenderViewModel.onPlaybackPositionChanged(sliderPosition)
+            snapshotFlow { !playerConnection.isDisposed }.collectLatest { active ->
+                if (!active) return@collectLatest
+                val initialPlayer = playerConnection.activePlayerOrNull ?: return@collectLatest
+                lyricsRenderViewModel.onPlaybackPositionChanged(
+                    latestSliderPositionProvider.value() ?: initialPlayer.currentPosition,
+                )
+                if (!isSynced || !paneActive) return@collectLatest
+                if (!isPlaying) {
+                    snapshotFlow { latestSliderPositionProvider.value() }.collect { sliderPosition ->
+                        if (sliderPosition != null) {
+                            lyricsRenderViewModel.onPlaybackPositionChanged(sliderPosition)
+                        }
                     }
+                    return@collectLatest
                 }
-                return@repeatOnLifecycle
-            }
-            while (isActive) {
-                withFrameNanos {
-                    val sliderPosition = latestSliderPositionProvider.value()
-                    lyricsRenderViewModel.onPlaybackFrame(
-                        positionMs = sliderPosition ?: player.currentPosition,
-                        sampleTimeNanos = SystemClock.elapsedRealtimeNanos(),
-                        playbackSpeed = player.playbackParameters.speed,
-                        isAdvancing = player.isPlaying && sliderPosition == null,
-                        durationMs = player.duration,
-                    )
+                while (isActive) {
+                    withFrameNanos {
+                        val activePlayer = playerConnection.activePlayerOrNull ?: return@withFrameNanos
+                        val sliderPosition = latestSliderPositionProvider.value()
+                        lyricsRenderViewModel.onPlaybackFrame(
+                            positionMs = sliderPosition ?: activePlayer.currentPosition,
+                            sampleTimeNanos = SystemClock.elapsedRealtimeNanos(),
+                            playbackSpeed = activePlayer.playbackParameters.speed,
+                            isAdvancing = activePlayer.isPlaying && sliderPosition == null,
+                            durationMs = activePlayer.duration,
+                        )
+                    }
                 }
             }
         }
@@ -357,28 +382,91 @@ fun LyricsEnhanced(
                         emptyList()
                     } else {
                         lyricsEntries.mapIndexedNotNull { index, entry ->
-                            entry.text.trim().takeIf(String::isNotBlank)?.let { PlainLyricLine(index, it) }
+                            entry.text.trim().takeIf(String::isNotBlank)?.let { text ->
+                                // Vibra: preserve per-line translation for plain-lyrics export cards.
+                                val translation =
+                                    providedTranslationTextForEntry(entry)?.trim()?.takeIf(String::isNotEmpty)
+                                PlainLyricLine(index = index, text = text, translation = translation)
+                            }
                         }
                     },
             )
         }
+    // Vibra: menu-triggered share selection pre-selects the active synced line or first non-blank verse,
+    // remembering the last handled trigger so composition recreation never re-opens selection.
+    var lastHandledShareTrigger by rememberSaveable(mediaMetadata?.id) { mutableIntStateOf(shareSelectionTrigger) }
+    LaunchedEffect(shareSelectionTrigger) {
+        if (shareSelectionTrigger <= lastHandledShareTrigger) return@LaunchedEffect
+        lastHandledShareTrigger = shareSelectionTrigger
+        if (selectedIndices.isNotEmpty()) return@LaunchedEffect
+        val initialIndex =
+            if (isSynced) {
+                val pos = playbackSyncPosition()
+                val lines = syncedLyrics.lines
+                lines
+                    .indexOfLast { line ->
+                        line.lineText().isNotBlank() && pos in line.start..line.end
+                    }.takeIf { it >= 0 }
+                    ?: lines
+                        .indexOfLast { line ->
+                            line.lineText().isNotBlank() && line.start <= pos
+                        }.takeIf { it >= 0 }
+                    ?: lines.indexOfFirst { it.lineText().isNotBlank() }.takeIf { it >= 0 }
+            } else {
+                plainLyrics.items.firstOrNull { it.text.isNotBlank() }?.index
+            }
+        if (initialIndex != null) {
+            selectedIndices = setOf(initialIndex)
+        }
+    }
     fun selectedCard(): LyricsCardContent? {
         val metadata = mediaMetadata ?: return null
+        val sortedIndices = selectedIndices.sorted()
+        var prevIndex: Int? = null
         val verses =
             if (isSynced) {
-                selectedIndices.sorted().mapNotNull { index ->
-                    syncedLyrics.lines.getOrNull(index)?.lineText()?.takeIf(String::isNotBlank)
+                sortedIndices.mapNotNull { index ->
+                    val line = syncedLyrics.lines.getOrNull(index) ?: return@mapNotNull null
+                    val text = line.lineText().trim().takeIf(String::isNotEmpty) ?: return@mapNotNull null
+                    // Vibra: mark a gap only when at least one non-empty lyric line lies between selected verses.
+                    val hasGapBefore =
+                        prevIndex?.let { prev ->
+                            ((prev + 1) until index).any { between ->
+                                syncedLyrics.lines.getOrNull(between)?.lineText()?.isNotBlank() == true
+                            }
+                        } == true
+                    prevIndex = index
+                    LyricsCardVerse(
+                        text = text,
+                        translation = line.lineTranslation(),
+                        hasGapBefore = hasGapBefore,
+                    )
                 }
             } else {
-                plainLyrics.items.filter { it.index in selectedIndices }.map { it.text }
+                val plainByIndex = plainLyrics.items.associateBy { it.index }
+                sortedIndices.mapNotNull { index ->
+                    val item = plainByIndex[index] ?: return@mapNotNull null
+                    val text = item.text.trim().takeIf(String::isNotEmpty) ?: return@mapNotNull null
+                    val hasGapBefore =
+                        prevIndex?.let { prev ->
+                            plainLyrics.items.any { it.index in (prev + 1) until index && it.text.isNotBlank() }
+                        } == true
+                    prevIndex = index
+                    LyricsCardVerse(
+                        text = text,
+                        translation = item.translation,
+                        hasGapBefore = hasGapBefore,
+                    )
+                }
             }
         if (verses.isEmpty()) return null
         return LyricsCardContent(
             title = metadata.title,
-            subtitle = metadata.album?.title?.takeIf { it.isNotBlank() && it != metadata.title }
-                ?: metadata.artists.joinToString { it.name },
+            // Vibra: artist primary, album fallback only if artist is blank.
+            subtitle = buildLyricsCardSubtitle(metadata.artists.map { it.name }, metadata.album?.title),
             coverUrl = metadata.thumbnailUrl,
             verses = verses,
+            rawCoverColor = exportTint.toArgb(),
         )
     }
 
@@ -653,17 +741,22 @@ fun LyricsEnhanced(
                                                 }
                                                 lyricsClick && line.start >= 0 -> {
                                                     // Vibra: map lyric timestamp back to player timeline across SponsorBlock skips.
-                                                    val maxDur =
-                                                        player.duration.takeIf {
-                                                            it > 0L && it != androidx.media3.common.C.TIME_UNSET
-                                                        } ?: Long.MAX_VALUE
-                                                    player.seekTo(
-                                                        lyricsRenderViewModel.toPlayerPositionMs(
-                                                            line.start.toLong(),
-                                                            maxDur,
-                                                        ),
-                                                    )
-                                                    true
+                                                    val activePlayer = playerConnection.activePlayerOrNull
+                                                    if (activePlayer != null) {
+                                                        val maxDur =
+                                                            activePlayer.duration.takeIf {
+                                                                it > 0L && it != androidx.media3.common.C.TIME_UNSET
+                                                            } ?: Long.MAX_VALUE
+                                                        activePlayer.seekTo(
+                                                            lyricsRenderViewModel.toPlayerPositionMs(
+                                                                line.start.toLong(),
+                                                                maxDur,
+                                                            ),
+                                                        )
+                                                        true
+                                                    } else {
+                                                        false
+                                                    }
                                                 }
                                                 else -> false
                                             }
@@ -739,9 +832,16 @@ fun LyricsEnhanced(
                             .padding(bottom = 14.dp),
                 ) {
                     LyricsSelectionBar(
-                        exportTint = exportTint,
                         selectedCount = selectedIndices.size,
+                        maxCount = MaxExportVerses,
                         onCancel = { selectedIndices = emptySet() },
+                        onCopyText = {
+                            selectedCard()?.asPlainText(includeTranslation = showTranslations)?.let { text ->
+                                copyLyricsTextToClipboard(context, text)
+                                Toast.makeText(context, R.string.vibra_lyrics_copied, Toast.LENGTH_SHORT).show()
+                                selectedIndices = emptySet()
+                            }
+                        },
                         onPreview = { preview = selectedCard() },
                     )
                 }
@@ -754,6 +854,7 @@ fun LyricsEnhanced(
             content = content,
             // Taken once when the card opens, so the preview is not redrawn while the accent fades.
             accent = remember(content) { artworkAccent(exportTint) },
+            defaultIncludeTranslation = showTranslations && content.hasTranslations,
             onDismiss = { preview = null },
             saveLegacy = saveLegacy,
         )
@@ -808,7 +909,11 @@ private fun LyricsMissing(textColor: Color) {
 }
 
 @Immutable
-private data class PlainLyricLine(val index: Int, val text: String)
+private data class PlainLyricLine(
+    val index: Int,
+    val text: String,
+    val translation: String? = null,
+)
 
 @Composable
 private fun PlainLyricsView(
@@ -946,6 +1051,14 @@ private fun ISyncedLine.lineText(): String =
         is SyncedLine -> content
         else -> ""
     }
+
+// Vibra: extract trimmed translation from synced/karaoke lines for lyrics export cards.
+private fun ISyncedLine.lineTranslation(): String? =
+    when (this) {
+        is KaraokeLine -> translation
+        is SyncedLine -> translation
+        else -> null
+    }?.trim()?.takeIf(String::isNotEmpty)
 
 private fun List<WordTimestamp>.toKaraokeSyllables(phonetics: List<String?>): List<KaraokeSyllable> =
     mapIndexed { index, word ->

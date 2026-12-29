@@ -44,3 +44,25 @@ internal val ALGO_SCHEMA = listOf(
         "PRIMARY KEY(`songId`))",
     "CREATE INDEX IF NOT EXISTS `index_algo_candidate_servedAt` ON `algo_candidate` (`servedAt`)",
 )
+
+/**
+ * Vibra v48 migration: adds persistent Home impression/ignore tracking (`algo_home_impression`).
+ * Strictly additive and idempotent so existing user library and algo tables are untouched.
+ */
+internal val ALGO_HOME_IMPRESSION_MIGRATION_47_48: Migration =
+    object : Migration(47, 48) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `algo_home_impression` (" +
+                    "`canonicalKey` TEXT NOT NULL, " +
+                    "`ignoredCount` INTEGER NOT NULL, " +
+                    "`lastShownAt` INTEGER NOT NULL, " +
+                    "`lastClickedAt` INTEGER, " +
+                    "PRIMARY KEY(`canonicalKey`))",
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_algo_home_impression_lastShownAt` " +
+                    "ON `algo_home_impression` (`lastShownAt`)",
+            )
+        }
+    }

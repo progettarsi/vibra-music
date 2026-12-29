@@ -91,8 +91,10 @@ fun Modifier.tapBounceLayer(
     }
 
 /** Only the press tracking of [bounce], for a layer placed further out ([tapBounceLayer]). */
-fun Modifier.tapBounceInput(bounce: TapBounce): Modifier =
-    this.then(TapBounceInputElement(bounce))
+fun Modifier.tapBounceInput(
+    bounce: TapBounce,
+    enabled: Boolean = true,
+): Modifier = this.then(TapBounceInputElement(bounce, enabled))
 
 /** Taps that start on this part of a [tapBounce] element leave the element still. */
 fun Modifier.noTapBounce(bounce: TapBounce): Modifier =
@@ -211,27 +213,33 @@ private class TapBounceLayerNode(
 
 private class TapBounceInputElement(
     private val bounce: TapBounce,
+    private val enabled: Boolean,
 ) : ModifierNodeElement<TapBounceInputNode>() {
-    override fun create(): TapBounceInputNode = TapBounceInputNode(bounce)
+    override fun create(): TapBounceInputNode = TapBounceInputNode(bounce, enabled)
 
     override fun update(node: TapBounceInputNode) {
         if (node.bounce !== bounce) {
             node.cancelTracking()
             node.bounce = bounce
         }
+        if (node.enabled != enabled) {
+            node.enabled = enabled
+            if (!enabled) node.cancelTracking()
+        }
     }
 
     override fun InspectorInfo.inspectableProperties() {
         name = "tapBounceInput"
+        properties["enabled"] = enabled
     }
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is TapBounceInputElement) return false
-        return bounce === other.bounce
+        return bounce === other.bounce && enabled == other.enabled
     }
 
-    override fun hashCode(): Int = System.identityHashCode(bounce)
+    override fun hashCode(): Int = 31 * System.identityHashCode(bounce) + enabled.hashCode()
 }
 
 private abstract class BaseTapBouncePointerNode :
@@ -345,24 +353,31 @@ private abstract class BaseTapBouncePointerNode :
         trackedBounce = null
     }
 
+    protected open fun boundBounceForDetach(): TapBounce? = trackedBounce
+
     override fun onCancelPointerInput() {
         cancelTracking()
     }
 
     override fun onDetach() {
+        val bounceToReset = boundBounceForDetach()
         cancelTracking()
+        bounceToReset?.nudge?.resetIfBoundTo(coroutineScope)
     }
 }
 
 private class TapBounceInputNode(
     var bounce: TapBounce,
+    var enabled: Boolean,
 ) : BaseTapBouncePointerNode() {
+    override fun boundBounceForDetach(): TapBounce = bounce
+
     override fun onPointerEvent(
         pointerEvent: PointerEvent,
         pass: PointerEventPass,
         bounds: IntSize,
     ) {
-        handlePointerEvent(bounce, pointerEvent, pass)
+        handlePointerEvent(if (enabled) bounce else null, pointerEvent, pass)
     }
 }
 
@@ -434,15 +449,22 @@ private class SharedTapBounceNode(
     var enabled: Boolean,
 ) : BaseTapBouncePointerNode(), LayoutModifierNode {
     private var ownBounce: TapBounce? = null
+    private var lastBoundBounce: TapBounce? = null
 
     private fun resolveTargetBounce(): Pair<TapBounce?, Boolean> {
         if (!enabled) return null to false
         val host = currentValueOf(LocalTapBounceHost)
-        if (host != null) return host to false
+        if (host != null) {
+            lastBoundBounce = host
+            return host to false
+        }
         if (currentValueOf(LocalHasTapBounce)) return null to false
         val local = ownBounce ?: TapBounce().also { ownBounce = it }
+        lastBoundBounce = local
         return local to true
     }
+
+    override fun boundBounceForDetach(): TapBounce? = lastBoundBounce ?: ownBounce
 
     override fun onPointerEvent(
         pointerEvent: PointerEvent,

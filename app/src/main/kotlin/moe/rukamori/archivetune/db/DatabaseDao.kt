@@ -90,6 +90,18 @@ interface DatabaseDao {
     @Query("SELECT * FROM library_mutation WHERE account = :account AND target = :target AND targetId = :targetId")
     suspend fun libraryMutation(account: String, target: String, targetId: String): app.vibra.library.LibraryMutation?
 
+    // Vibra: observe active streaming import of a multi-page remote playlist (excluding backed-off retries).
+    @Query(
+        """
+        SELECT EXISTS(
+            SELECT 1 FROM library_mutation
+            WHERE account = '' AND target = 'contents' AND localId = :playlistId
+              AND desired = 1 AND completedAt IS NULL AND rejected = 0 AND nextAttemptAt IS NULL
+        )
+        """,
+    )
+    fun observePlaylistContentsPending(playlistId: String): Flow<Boolean>
+
     @Query("""
         SELECT EXISTS(SELECT 1 FROM library_mutation
         WHERE account = :account AND (localId = :localId OR (target = :target AND targetId = :targetId))
@@ -174,6 +186,14 @@ interface DatabaseDao {
     @Query("SELECT * FROM playlist_song_map WHERE playlistId = :id ORDER BY position")
     suspend fun playlistEntries(id: String): List<PlaylistSongMap>
 
+    // Vibra: identify device-local songs inside a playlist so remote YTM sync preserves them in-place.
+    @Query(
+        "SELECT DISTINCT psm.songId FROM playlist_song_map psm " +
+            "INNER JOIN song s ON s.id = psm.songId " +
+            "WHERE psm.playlistId = :playlistId AND s.isLocal = 1",
+    )
+    suspend fun playlistLocalSongIds(playlistId: String): List<String>
+
     @Insert
     suspend fun insertPlaylistEntry(map: PlaylistSongMap): Long
 
@@ -199,8 +219,18 @@ interface DatabaseDao {
     @Query("SELECT localId FROM spotify_import WHERE kind = :kind AND sourceId = :sourceId LIMIT 1")
     suspend fun spotifyImportValue(kind: String, sourceId: String): String?
 
+    // Vibra: restrict reverse lookup to song/top-song mappings where sourceId differs from localId.
+    @Query(
+        "SELECT sourceId FROM spotify_import WHERE kind IN ('song', 'top_song') AND localId = :localId AND sourceId != :localId ORDER BY updatedAt DESC LIMIT 1",
+    )
+    suspend fun spotifyImportSourceIdForLocal(localId: String): String?
+
     @Query("DELETE FROM spotify_import WHERE kind = :kind AND sourceId = :sourceId")
     suspend fun deleteSpotifyImportBySource(kind: String, sourceId: String)
+
+    // Vibra: preserve Spotify playlist import provenance when deduplicating PL/VLPL playlist rows.
+    @Query("UPDATE spotify_import SET localId = :toId WHERE kind = 'playlist' AND localId = :fromId")
+    suspend fun remapSpotifyPlaylistImportLocalId(fromId: String, toId: String)
 
     @Transaction
     @Query("SELECT song.* FROM song INNER JOIN format ON format.id = song.id WHERE song.isLocal = 0")
@@ -933,6 +963,18 @@ interface DatabaseDao {
 
     @Query("SELECT sum(count) from playCount WHERE song = :songId")
     fun getLifetimePlayCount(songId: String?): Flow<Int>
+
+    // Vibra: unified personal listening stats for a single track (ShowMediaInfo).
+    @Query(
+        """
+        SELECT
+            (SELECT COUNT(*) FROM event WHERE songId = :songId) AS eventCount,
+            (SELECT COALESCE(SUM(playTime), 0) FROM event WHERE songId = :songId) AS eventPlayTimeMs,
+            (SELECT MAX(timestamp) FROM event WHERE songId = :songId) AS lastPlayedEpochMillis,
+            (SELECT COALESCE(SUM(count), 0) FROM playCount WHERE song = :songId) AS lifetimePlayCount
+        """,
+    )
+    fun observeSongListeningStats(songId: String): Flow<app.vibra.mediainfo.SongListeningStatsRow>
 
     @Query("SELECT sum(count) from playCount WHERE song = :songId AND year = :year")
     fun getPlayCountByYear(
@@ -1693,13 +1735,45 @@ interface DatabaseDao {
     fun playlistPlayCounts(): Flow<List<PlaylistPlayCount>>
 
     @Transaction
+    // Vibra: match both canonical browseId and legacy VL-prefixed rows deterministically so Save/Saved state never desyncs.
     @Query(
-        "SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE browseId = :browseId",
+        """
+        SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount
+        FROM playlist
+        WHERE browseId = :browseId OR browseId = 'VL' || :browseId
+        ORDER BY CASE WHEN browseId = :browseId THEN 0 ELSE 1 END, bookmarkedAt DESC
+        LIMIT 1
+        """,
     )
     fun playlistByBrowseId(browseId: String): Flow<Playlist?>
 
     @Query("SELECT * FROM playlist WHERE browseId = :browseId LIMIT 1")
     fun playlistEntityByBrowseId(browseId: String): PlaylistEntity?
+
+    // Vibra: fetch all remote-backed playlists (bookmarked or not) so PL/VLPL dedup can merge without losing bookmarked copies.
+    @Transaction
+    @Query(
+        """
+        SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount
+        FROM playlist
+        WHERE browseId IS NOT NULL AND TRIM(browseId) != ''
+        ORDER BY name
+        """,
+    )
+    suspend fun playlistsWithBrowseId(): List<Playlist>
+
+    // Vibra: re-read fresh PL/VLPL duplicate rows inside a transaction before merging.
+    @Transaction
+    @Query(
+        """
+        SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount
+        FROM playlist
+        WHERE browseId IS NOT NULL AND (
+            TRIM(browseId) = :normalizedBrowseId OR TRIM(browseId) = 'VL' || :normalizedBrowseId
+        )
+        """,
+    )
+    suspend fun playlistsByNormalizedBrowseId(normalizedBrowseId: String): List<Playlist>
 
     @Transaction
     @Query("SELECT COUNT(*) from playlist_song_map WHERE playlistId = :playlistId AND songId = :songId LIMIT 1")
@@ -1747,60 +1821,137 @@ interface DatabaseDao {
     }
 
     @Transaction
-    @Query("SELECT * FROM song WHERE title LIKE '%' || :query || '%' AND (inLibrary IS NOT NULL OR isLocal = 1) LIMIT :previewSize")
+    @Query("SELECT * FROM song WHERE title LIKE '%' || :escapedQuery || '%' ESCAPE '\\' AND (inLibrary IS NOT NULL OR isLocal = 1) LIMIT :previewSize")
+    fun searchSongsRaw(
+        escapedQuery: String,
+        previewSize: Int = Int.MAX_VALUE,
+    ): Flow<List<Song>>
+
+    // Vibra: single-escape wrapper so LIKE wildcards (%, _, \) match literally across all callers.
     fun searchSongs(
         query: String,
         previewSize: Int = Int.MAX_VALUE,
-    ): Flow<List<Song>>
+    ): Flow<List<Song>> = searchSongsRaw(app.vibra.search.escapeSqlLikeQuery(query), previewSize)
 
     @Transaction
     @Query("SELECT * FROM song WHERE inLibrary IS NOT NULL OR isLocal ORDER BY rowId")
     fun importSongCandidates(): Flow<List<Song>>
 
-    @Query("SELECT COUNT(1) FROM song WHERE title LIKE '%' || :query || '%' AND (inLibrary IS NOT NULL OR isLocal = 1)")
-    suspend fun searchSongsCount(query: String): Int
+    @Query("SELECT COUNT(1) FROM song WHERE title LIKE '%' || :escapedQuery || '%' ESCAPE '\\' AND (inLibrary IS NOT NULL OR isLocal = 1)")
+    suspend fun searchSongsCountRaw(escapedQuery: String): Int
+
+    suspend fun searchSongsCount(query: String): Int =
+        searchSongsCountRaw(app.vibra.search.escapeSqlLikeQuery(query))
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query(
-        "SELECT *, (SELECT COUNT(1) FROM library_song_artist_map JOIN song ON library_song_artist_map.songId = song.id WHERE artistId = artist.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1)) AS songCount FROM artist WHERE name LIKE '%' || :query || '%' AND songCount > 0 LIMIT :previewSize",
+        "SELECT *, (SELECT COUNT(1) FROM library_song_artist_map JOIN song ON library_song_artist_map.songId = song.id WHERE artistId = artist.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1)) AS songCount FROM artist WHERE name LIKE '%' || :escapedQuery || '%' ESCAPE '\\' AND songCount > 0 LIMIT :previewSize",
     )
-    fun searchArtists(
-        query: String,
+    fun searchArtistsRaw(
+        escapedQuery: String,
         previewSize: Int = Int.MAX_VALUE,
     ): Flow<List<Artist>>
 
+    fun searchArtists(
+        query: String,
+        previewSize: Int = Int.MAX_VALUE,
+    ): Flow<List<Artist>> = searchArtistsRaw(app.vibra.search.escapeSqlLikeQuery(query), previewSize)
+
     @Query(
-        "SELECT COUNT(1) FROM artist WHERE name LIKE '%' || :query || '%' AND EXISTS(SELECT 1 FROM library_song_artist_map JOIN song ON library_song_artist_map.songId = song.id WHERE artistId = artist.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1))",
+        "SELECT COUNT(1) FROM artist WHERE name LIKE '%' || :escapedQuery || '%' ESCAPE '\\' AND EXISTS(SELECT 1 FROM library_song_artist_map JOIN song ON library_song_artist_map.songId = song.id WHERE artistId = artist.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1))",
     )
-    suspend fun searchArtistsCount(query: String): Int
+    suspend fun searchArtistsCountRaw(escapedQuery: String): Int
+
+    suspend fun searchArtistsCount(query: String): Int =
+        searchArtistsCountRaw(app.vibra.search.escapeSqlLikeQuery(query))
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query(
-        "SELECT * FROM album WHERE title LIKE '%' || :query || '%' AND EXISTS(SELECT * FROM song WHERE song.albumId = album.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1)) LIMIT :previewSize",
+        "SELECT * FROM album WHERE title LIKE '%' || :escapedQuery || '%' ESCAPE '\\' AND EXISTS(SELECT * FROM song WHERE song.albumId = album.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1)) LIMIT :previewSize",
     )
-    fun searchAlbums(
-        query: String,
+    fun searchAlbumsRaw(
+        escapedQuery: String,
         previewSize: Int = Int.MAX_VALUE,
     ): Flow<List<Album>>
 
+    fun searchAlbums(
+        query: String,
+        previewSize: Int = Int.MAX_VALUE,
+    ): Flow<List<Album>> = searchAlbumsRaw(app.vibra.search.escapeSqlLikeQuery(query), previewSize)
+
     @Query(
-        "SELECT COUNT(1) FROM album WHERE title LIKE '%' || :query || '%' AND EXISTS(SELECT 1 FROM song WHERE song.albumId = album.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1))",
+        "SELECT COUNT(1) FROM album WHERE title LIKE '%' || :escapedQuery || '%' ESCAPE '\\' AND EXISTS(SELECT 1 FROM song WHERE song.albumId = album.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1))",
     )
-    suspend fun searchAlbumsCount(query: String): Int
+    suspend fun searchAlbumsCountRaw(escapedQuery: String): Int
+
+    suspend fun searchAlbumsCount(query: String): Int =
+        searchAlbumsCountRaw(app.vibra.search.escapeSqlLikeQuery(query))
 
     @Transaction
     @Query(
-        "SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE name LIKE '%' || :query || '%' LIMIT :previewSize",
+        "SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE name LIKE '%' || :escapedQuery || '%' ESCAPE '\\' LIMIT :previewSize",
     )
-    fun searchPlaylists(
-        query: String,
+    fun searchPlaylistsRaw(
+        escapedQuery: String,
         previewSize: Int = Int.MAX_VALUE,
     ): Flow<List<Playlist>>
 
-    @Query("SELECT COUNT(1) FROM playlist WHERE name LIKE '%' || :query || '%'")
-    suspend fun searchPlaylistsCount(query: String): Int
+    fun searchPlaylists(
+        query: String,
+        previewSize: Int = Int.MAX_VALUE,
+    ): Flow<List<Playlist>> = searchPlaylistsRaw(app.vibra.search.escapeSqlLikeQuery(query), previewSize)
+
+    @Query("SELECT COUNT(1) FROM playlist WHERE name LIKE '%' || :escapedQuery || '%' ESCAPE '\\'")
+    suspend fun searchPlaylistsCountRaw(escapedQuery: String): Int
+
+    suspend fun searchPlaylistsCount(query: String): Int =
+        searchPlaylistsCountRaw(app.vibra.search.escapeSqlLikeQuery(query))
+
+    // Vibra: lightweight local listening/library affinity queries for client-side search personalization
+    // (zero YouTube account history impact).
+    @Query(
+        """
+        SELECT id, liked, (inLibrary IS NOT NULL) AS inLibrary, totalPlayTime
+        FROM song
+        WHERE liked = 1 OR inLibrary IS NOT NULL OR totalPlayTime > 0
+        ORDER BY liked DESC, totalPlayTime DESC
+        LIMIT 500
+        """,
+    )
+    suspend fun searchSongAffinityRows(): List<app.vibra.search.SearchSongAffinityRow>
+
+    @Query(
+        """
+        SELECT artist.id AS id,
+               artist.name AS name,
+               (artist.bookmarkedAt IS NOT NULL) AS bookmarked,
+               COALESCE(SUM(song.totalPlayTime), 0) AS totalPlayTime,
+               COALESCE(SUM(CASE WHEN song.liked = 1 THEN 1 ELSE 0 END), 0) AS likedSongs
+        FROM artist
+        LEFT JOIN song_artist_map ON artist.id = song_artist_map.artistId
+        LEFT JOIN song ON song_artist_map.songId = song.id
+        WHERE artist.bookmarkedAt IS NOT NULL
+           OR song.liked = 1
+           OR song.inLibrary IS NOT NULL
+           OR song.totalPlayTime > 0
+        GROUP BY artist.id
+        ORDER BY bookmarked DESC, likedSongs DESC, totalPlayTime DESC
+        LIMIT 300
+        """,
+    )
+    suspend fun searchArtistAffinityRows(): List<app.vibra.search.SearchArtistAffinityRow>
+
+    @Query(
+        """
+        SELECT id, (bookmarkedAt IS NOT NULL OR inLibrary IS NOT NULL) AS saved
+        FROM album
+        WHERE bookmarkedAt IS NOT NULL OR inLibrary IS NOT NULL
+        LIMIT 300
+        """,
+    )
+    suspend fun searchAlbumAffinityRows(): List<app.vibra.search.SearchAlbumAffinityRow>
 
     @Transaction
     @Query("SELECT * FROM event ORDER BY rowId DESC LIMIT :limit OFFSET :offset")
@@ -1969,8 +2120,24 @@ interface DatabaseDao {
     fun deleteEventsByIds(eventIds: List<Long>)
 
     @Transaction
-    @Query("SELECT * FROM search_history WHERE `query` LIKE :query || '%' ORDER BY id DESC")
-    fun searchHistory(query: String = ""): Flow<List<SearchHistory>>
+    @Query("SELECT * FROM search_history WHERE `query` LIKE :escapedQuery || '%' ESCAPE '\\' ORDER BY id DESC")
+    fun searchHistoryRaw(escapedQuery: String = ""): Flow<List<SearchHistory>>
+
+    // Vibra: single-escape wrapper so search history prefix matching treats %, _, \ literally.
+    fun searchHistory(query: String = ""): Flow<List<SearchHistory>> =
+        searchHistoryRaw(app.vibra.search.escapeSqlLikeQuery(query))
+
+    // Vibra: atomic case-insensitive search history upsert (prevents "Bresh" vs "bresh" duplicates without schema migration).
+    @Query("DELETE FROM search_history WHERE LOWER(`query`) = LOWER(:query)")
+    fun deleteSearchHistoryIgnoreCase(query: String)
+
+    @Transaction
+    fun upsertSearchHistory(query: String) {
+        val normalized = app.vibra.search.normalizeSearchWhitespace(query)
+        if (normalized.isEmpty()) return
+        deleteSearchHistoryIgnoreCase(normalized)
+        insert(SearchHistory(query = normalized))
+    }
 
     @Transaction
     @Query("DELETE FROM search_history")
@@ -2062,6 +2229,15 @@ interface DatabaseDao {
     @Transaction
     @Query("DELETE FROM playlist_song_map WHERE playlistId = :playlistId")
     fun clearPlaylist(playlistId: String)
+
+    // Vibra: clear only remote entries during YTM playlist sync, preserving device-local tracks (isLocal = 1).
+    @Transaction
+    @Query(
+        "DELETE FROM playlist_song_map " +
+            "WHERE playlistId = :playlistId " +
+            "AND NOT EXISTS (SELECT 1 FROM song WHERE song.id = playlist_song_map.songId AND song.isLocal = 1)",
+    )
+    fun clearRemotePlaylistEntries(playlistId: String)
 
     @Upsert
     fun upsert(alias: LocalMusicAlias)
@@ -2528,7 +2704,8 @@ interface DatabaseDao {
                         playlistItem.thumbnail
                     },
                 isEditable = playlistItem.isEditable,
-                remoteSongCount = playlistItem.songCountText?.let { Regex("""\d+""").find(it)?.value?.toIntOrNull() },
+                // Vibra: parse localized song counts with thousands separators (e.g. "1,631 songs", "2.145 brani").
+                remoteSongCount = app.vibra.library.parseRemoteSongCount(playlistItem.songCountText),
                 playEndpointParams = playlistItem.playEndpoint?.params,
                 shuffleEndpointParams = playlistItem.shuffleEndpoint?.params,
                 radioEndpointParams = playlistItem.radioEndpoint?.params,
@@ -2801,6 +2978,10 @@ interface DatabaseDao {
     @Transaction
     @Query("SELECT * FROM tag WHERE id IN (SELECT tagId FROM playlist_tag_map WHERE playlistId = :playlistId)")
     fun playlistTags(playlistId: String): Flow<List<TagEntity>>
+
+    // Vibra: read raw playlist tag mappings inside a transaction so duplicate dedup preserves user tags.
+    @Query("SELECT * FROM playlist_tag_map WHERE playlistId = :playlistId")
+    suspend fun playlistTagMaps(playlistId: String): List<PlaylistTagMap>
 
     @Transaction
     @Query("SELECT DISTINCT playlistId FROM playlist_tag_map WHERE tagId IN (:tagIds)")

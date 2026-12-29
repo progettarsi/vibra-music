@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
+import app.vibra.mediainfo.TrackDetailsMapper
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.utils.makeTimeString
 import moe.rukamori.archivetune.mediainfo.MediaInfoData
@@ -117,7 +118,10 @@ internal fun mapMediaInfo(
                 val sampleText = it.bitDepth?.let { bits -> "$bits-bit · $value Hz" } ?: "$value Hz"
                 add(MediaInfoDetail(R.string.sample_rate, sampleText))
             }
-            it.loudnessDb?.let { value -> add(MediaInfoDetail(R.string.loudness, "$value dB")) }
+            it.loudnessDb?.let { value ->
+                // Vibra: format loudness cleanly to 1 decimal place.
+                add(MediaInfoDetail(R.string.loudness, TrackDetailsMapper.formatLoudnessDb(value, locale)))
+            }
             fileSize?.let { value -> add(MediaInfoDetail(R.string.file_size, value)) }
         }
     }
@@ -156,6 +160,8 @@ internal fun mapMediaInfo(
                 )
             },
         ),
+        // Vibra: carry enriched provenance, audio analysis, and personal listening stats into UI.
+        extras = local?.extras,
     )
 }
 

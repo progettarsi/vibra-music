@@ -32,4 +32,16 @@ class PinnedPlaylistsTest {
     fun draggingKeepsPinnedPlaylistsThatAreNotShown() {
         assertEquals(listOf("b", "a", "hidden"), reorderedPinned(listOf("a", "b", "hidden"), listOf("b", "x", "a")))
     }
+
+    @Test
+    fun remappingDuplicatePlaylistIdsPreservesOrderAndDeduplicates() {
+        assertEquals(
+            listOf("LP_SURV", "LP_OTHER"),
+            remapPinnedPlaylistIds(listOf("LP_DUP", "LP_OTHER", "LP_SURV"), mapOf("LP_DUP" to "LP_SURV")),
+        )
+        assertEquals(
+            listOf("LP_A", "LP_B"),
+            remapPinnedPlaylistIds(listOf("LP_A", "LP_B"), mapOf("LP_X" to "LP_Y")),
+        )
+    }
 }

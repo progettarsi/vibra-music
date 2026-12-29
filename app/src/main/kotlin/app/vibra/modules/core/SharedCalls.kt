@@ -5,10 +5,14 @@
 
 package app.vibra.modules.core
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Deduplicates concurrent identical requests and caches successful results up to [ttlMs].
@@ -22,6 +26,7 @@ class SharedCalls<T>(
     private class Pending<T>(
         val work: Deferred<Result<T>>,
         val startedAtMs: Long,
+        val failed: AtomicBoolean = AtomicBoolean(false),
     )
 
     private val entries = ConcurrentHashMap<String, Pending<T>>()
@@ -35,18 +40,44 @@ class SharedCalls<T>(
         val entry = synchronized(lock) {
             val existing = entries[key]
             val usable = existing != null &&
+                !existing.work.isCancelled &&
+                !existing.failed.get() &&
                 (existing.work.isActive || (ttlMs > 0L && current - existing.startedAtMs < ttlMs))
             if (usable) {
                 existing!!
             } else {
                 if (entries.size >= MAX_ENTRIES) pruneLocked(current)
-                Pending(scope.async { runCatching { produce() } }, current).also { entries[key] = it }
+                val failed = AtomicBoolean(false)
+                val work = scope.async {
+                    try {
+                        Result.success(produce())
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (t: Throwable) {
+                        failed.set(true)
+                        Result.failure(t)
+                    }
+                }
+                val created = Pending(work, current, failed)
+                entries[key] = created
+                work.invokeOnCompletion { cause ->
+                    if (cause != null || failed.get()) {
+                        entries.remove(key, created)
+                    }
+                }
+                created
             }
         }
-        return entry.work.await().also { result ->
-            if (result.isFailure) {
-                entries.remove(key, entry)
+        return try {
+            entry.work.await().also { result ->
+                if (result.isFailure) {
+                    entries.remove(key, entry)
+                }
             }
+        } catch (c: CancellationException) {
+            if (!currentCoroutineContext().isActive) throw c
+            entries.remove(key, entry)
+            Result.failure(c)
         }
     }
 

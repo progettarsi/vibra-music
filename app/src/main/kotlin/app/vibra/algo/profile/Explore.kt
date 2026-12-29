@@ -4,6 +4,7 @@
  */
 package app.vibra.algo.profile
 
+import app.vibra.algo.AlgoMode
 import app.vibra.algo.AlgoTuning
 import app.vibra.algo.session.SessionState
 import app.vibra.algo.signal.Outcome
@@ -61,14 +62,17 @@ internal fun dynamicDiscoveryShare(
     session: SessionState,
     repeatAppetite: Double,
     random: Random,
+    mode: AlgoMode = AlgoMode.DYNAMIC,
 ): Double {
     if (session.discoveryCooldown > 0) return 0.0
-    val sampled = sampleBeta(state.alpha, state.beta, random).coerceAtMost(AlgoTuning.EXPLORE_CAP)
+    val preset = mode.profile()
+    val sampled = sampleBeta(state.alpha, state.beta, random).coerceAtMost(preset.exploreCap)
     val momentum = (session.discoveryAccepted * AlgoTuning.EXPLORE_ACCEPT_BOOST).coerceAtMost(AlgoTuning.EXPLORE_ACCEPT_BOOST_CAP)
     val boredom = (session.familiarSkips * AlgoTuning.EXPLORE_BOREDOM_BOOST).coerceAtMost(AlgoTuning.EXPLORE_BOREDOM_BOOST_CAP)
     val repeatShift = (0.5 - repeatAppetite.coerceIn(0.0, 1.0)) * AlgoTuning.EXPLORE_REPEAT_INFLUENCE
-    val adjusted = (sampled + momentum + boredom + repeatShift).coerceIn(0.0, AlgoTuning.EXPLORE_SESSION_CAP)
-    return if (session.discoverySkips == 0) maxOf(adjusted, AlgoTuning.EXPLORE_FLOOR) else adjusted
+    val modeShift = if (session.discoverySkips == 0) preset.exploreBias else preset.exploreBias.coerceAtMost(0.0)
+    val adjusted = (sampled + momentum + boredom + repeatShift + modeShift).coerceIn(0.0, preset.exploreSessionCap)
+    return if (session.discoverySkips == 0) maxOf(adjusted, preset.exploreFloor) else adjusted
 }
 
 /** What a discovery's outcome adds; anything else leaves the counts alone. */

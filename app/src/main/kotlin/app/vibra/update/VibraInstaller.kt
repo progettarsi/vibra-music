@@ -23,6 +23,7 @@ import androidx.core.content.pm.PackageInfoCompat
 import moe.rukamori.archivetune.BuildConfig
 import moe.rukamori.archivetune.R
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Hands a downloaded update to Android's [PackageInstaller].
@@ -164,7 +165,15 @@ class VibraInstallReceiver : BroadcastReceiver() {
         intent: Intent,
     ) {
         when (intent.action) {
-            Intent.ACTION_MY_PACKAGE_REPLACED -> VibraUpdates.onUpdated(context)
+            Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                val pendingResult = goAsync()
+                val finished = AtomicBoolean(false)
+                VibraUpdates.onUpdated(context) {
+                    if (finished.compareAndSet(false, true)) {
+                        pendingResult?.finish()
+                    }
+                }
+            }
             VibraInstaller.ActionInstallStatus ->
                 VibraUpdates.onInstallStatus(
                     context = context,

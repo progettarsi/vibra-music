@@ -11,6 +11,7 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.net.Uri
 import android.os.SystemClock
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import moe.rukamori.archivetune.utils.dataStore
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.BuildConfig
 import timber.log.Timber
 import java.io.File
@@ -151,18 +153,42 @@ object VibraUpdates {
         refreshPrompt()
     }
 
-    /** The patch notes published with [version], read from its GitHub release; null when it has none. */
+    /**
+     * The patch notes published with [version], read from its GitHub release; null when it has none.
+     * Tries the canonical `v<version>` tag first and falls back to matching recent releases by
+     * numeric version so tags like `v2.1` or `2.0.1` resolve for `2.1.0` / `2.0.1`.
+     */
     suspend fun releaseNotes(version: String): String? =
         withContext(Dispatchers.IO) {
-            val json =
-                open("$ReleasesApiUrl/tags/v$version", accept = "application/vnd.github+json").run {
-                    try {
-                        inputStream.bufferedReader().use { it.readText() }
-                    } finally {
-                        disconnect()
-                    }
+            val trimmed = version.trim().removePrefix("v").removePrefix("V")
+            val tag =
+                if (VibraReleases.isPrerelease(trimmed)) {
+                    "v$trimmed"
+                } else {
+                    "v${VibraReleases.versionOf(trimmed) ?: trimmed}"
                 }
-            VibraReleases.notesOf(json)
+            try {
+                val json =
+                    open("$ReleasesApiUrl/tags/${Uri.encode(tag)}", accept = "application/vnd.github+json").run {
+                        try {
+                            inputStream.bufferedReader().use { it.readText() }
+                        } finally {
+                            disconnect()
+                        }
+                    }
+                VibraReleases.notesOf(json)
+            } catch (error: HttpStatusException) {
+                if (error.code != HttpURLConnection.HTTP_NOT_FOUND) throw error
+                val json =
+                    open("$ReleasesApiUrl?per_page=30", accept = "application/vnd.github+json").run {
+                        try {
+                            inputStream.bufferedReader().use { it.readText() }
+                        } finally {
+                            disconnect()
+                        }
+                    }
+                VibraReleases.notesForVersion(json, version)
+            }
         }
 
     /** Explicitly retries the latest release, bypassing the automatic interval and skipped version. */
@@ -358,22 +384,49 @@ object VibraUpdates {
     }
 
     /** First broadcast of the new version: tidy up, and announce an update the user didn't see. */
-    internal fun onUpdated(context: Context) {
-        val prefs = prefs(context)
-        val silently = prefs.getString(KeyUpdatedSilently, null)
-        prefs.edit { remove(KeyUpdatedSilently) }
-        updatesDir(context).deleteRecursively()
-        if (silently != null) {
-            val appContext = context.applicationContext
-            scope.launch(Dispatchers.IO) {
-                val enabled =
-                    runCatching {
-                        appContext.dataStore.data.first()[
-                            moe.rukamori.archivetune.constants.EnableUpdateNotificationKey,
-                        ] ?: true
-                    }.getOrDefault(true)
-                if (enabled) VibraInstaller.notifyUpdated(appContext)
+    internal fun onUpdated(
+        context: Context,
+        onComplete: () -> Unit = {},
+    ) {
+        var handedOff = false
+        try {
+            val prefs = prefs(context)
+            val silently = prefs.getString(KeyUpdatedSilently, null)
+            prefs.edit { remove(KeyUpdatedSilently) }
+            updatesDir(context).deleteRecursively()
+            if (silently != null) {
+                val appContext = context.applicationContext
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        withTimeoutOrNull(5_000L) {
+                            val enabled =
+                                try {
+                                    appContext.dataStore.data.first()[
+                                        moe.rukamori.archivetune.constants.EnableUpdateNotificationKey,
+                                    ] ?: true
+                                } catch (c: CancellationException) {
+                                    throw c
+                                } catch (_: Throwable) {
+                                    true
+                                }
+                            if (enabled) {
+                                try {
+                                    VibraInstaller.notifyUpdated(appContext)
+                                } catch (c: CancellationException) {
+                                    throw c
+                                } catch (t: Throwable) {
+                                    Timber.d(t, "Update notification failed")
+                                }
+                            }
+                        }
+                    } finally {
+                        onComplete()
+                    }
+                }
+                handedOff = true
             }
+        } finally {
+            if (!handedOff) onComplete()
         }
     }
 
@@ -437,14 +490,19 @@ object VibraUpdates {
             setRequestProperty("User-Agent", "VIBRA/${BuildConfig.VERSION_NAME}")
             val notModified = etag != null && responseCode == HttpURLConnection.HTTP_NOT_MODIFIED
             if (responseCode !in 200..299 && !notModified) {
+                val code = responseCode
                 disconnect()
-                throw IOException("HTTP $responseCode")
+                throw HttpStatusException(code)
             }
         }
 
     private fun updatesDir(context: Context) = File(context.noBackupFilesDir, "updates")
 
     private fun prefs(context: Context) = context.getSharedPreferences("vibra_updates", Context.MODE_PRIVATE)
+
+    private class HttpStatusException(
+        val code: Int,
+    ) : IOException("HTTP $code")
 
     private class Latest(
         val etag: String,

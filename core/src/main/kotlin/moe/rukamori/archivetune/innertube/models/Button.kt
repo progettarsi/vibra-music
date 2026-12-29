@@ -9,15 +9,16 @@ package moe.rukamori.archivetune.innertube.models
 
 import kotlinx.serialization.Serializable
 
+// Vibra: nullable buttonRenderer/fields so non-button entries (e.g. toggleButtonRenderer) do not fail deserialization.
 @Serializable
 data class Button(
-    val buttonRenderer: ButtonRenderer,
+    val buttonRenderer: ButtonRenderer? = null,
 ) {
     @Serializable
     data class ButtonRenderer(
-        val text: Runs,
-        val navigationEndpoint: NavigationEndpoint?,
-        val command: NavigationEndpoint?,
-        val icon: Icon?,
+        val text: Runs? = null,
+        val navigationEndpoint: NavigationEndpoint? = null,
+        val command: NavigationEndpoint? = null,
+        val icon: Icon? = null,
     )
 }

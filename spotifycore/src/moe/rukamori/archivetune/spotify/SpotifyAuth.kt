@@ -18,6 +18,7 @@ import kotlinx.serialization.json.Json
 import moe.rukamori.archivetune.spotify.models.SpotifyInternalToken
 import java.net.HttpURLConnection
 import java.net.URI
+import java.util.Locale
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.floor
@@ -217,7 +218,7 @@ object SpotifyAuth {
 
     private fun base32Decode(input: String): ByteArray {
         val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
-        val cleaned = input.uppercase().replace("=", "")
+        val cleaned = input.uppercase(Locale.ROOT).replace("=", "")
 
         val output = mutableListOf<Byte>()
         var buffer = 0

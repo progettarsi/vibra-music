@@ -6,6 +6,7 @@
 package app.vibra.modules.core
 
 import androidx.compose.runtime.Immutable
+import app.vibra.ui.player.PlayerStyleSpec
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -13,8 +14,10 @@ import javax.inject.Singleton
 enum class ModuleEcosystem {
     MOCHY_WEB,
     MOCHY_CODE,
+    MOCHY_SKIN,
     BITCHORD_ADDON,
     BITCHORD_QUICKJS,
+    BUILT_IN,
 }
 
 /** Capabilities an external module can declare. */
@@ -22,6 +25,8 @@ enum class ModuleCapability {
     AUDIO_SOURCE,
     LYRICS,
     METADATA,
+    ANIMATED_ARTWORK,
+    PLAYER_SKIN,
     UI_MODIFICATION,
     AUDIO_PROCESSOR,
 }
@@ -29,9 +34,11 @@ enum class ModuleCapability {
 /** Where a module was installed from. */
 @Immutable
 sealed interface ModuleOrigin {
+    data object BuiltIn : ModuleOrigin
     data class WebUrl(val baseUrl: String) : ModuleOrigin
     data class QuickJsIndex(val indexUrl: String) : ModuleOrigin
     data class MochyCodeZip(val fileName: String, val certSha256: String) : ModuleOrigin
+    data class MochySkinZip(val fileName: String) : ModuleOrigin
     data class GitHubRelease(val owner: String, val repo: String, val tag: String) : ModuleOrigin
 }
 
@@ -50,25 +57,48 @@ sealed interface ModuleHealth {
     val isUsable: Boolean get() = this is Ok
 }
 
-/** Preserved inert descriptor for modules that declare UI/skin/surface modifications. */
+/** Descriptor for modules that declare UI/skin/surface modifications and parsed declarative player skins. */
 @Immutable
 data class DeclaredUiExtension(
     val hasLook: Boolean,
     val hasSkinManifest: Boolean,
     val hasSurfaceBridge: Boolean,
     val rawKeys: Set<String> = emptySet(),
-)
+    val playerSkins: List<PlayerStyleSpec> = emptyList(),
+    val ignoredFeatures: Set<String> = emptySet(),
+    val rejectedSurfaceCount: Int = 0,
+) {
+    val hasDeclarativePlayerSkin: Boolean get() = playerSkins.isNotEmpty()
+    val hasIgnoredOrBlockedUi: Boolean get() = hasSurfaceBridge || ignoredFeatures.isNotEmpty() || rejectedSurfaceCount > 0
+}
 
-/** Future extension seam for UI modifications; blocked in v1. */
+/** Extension seam for declarative player skins (safe native Compose projection). */
 interface UiExtensionSlot {
     val isEnabled: Boolean
-    fun register(moduleId: String, extension: DeclaredUiExtension)
+    fun register(moduleId: String, extension: DeclaredUiExtension, enabled: Boolean = true)
+    fun unregister(moduleId: String) = Unit
+    fun setModuleEnabled(moduleId: String, enabled: Boolean) = Unit
+    fun reconcileModules(activeModuleIds: Set<String>) = Unit
 }
 
 @Singleton
 class BlockedUiExtensionSlot @Inject constructor() : UiExtensionSlot {
     override val isEnabled: Boolean = false
-    override fun register(moduleId: String, extension: DeclaredUiExtension) = Unit
+    override fun register(moduleId: String, extension: DeclaredUiExtension, enabled: Boolean) = Unit
+    override fun unregister(moduleId: String) = Unit
+    override fun setModuleEnabled(moduleId: String, enabled: Boolean) = Unit
+    override fun reconcileModules(activeModuleIds: Set<String>) = Unit
+}
+
+/** Lightweight zero-network, zero-DEX module runtime for pure declarative Mochy player skins. */
+class DeclarativePlayerSkinModule(
+    override val info: ExternalModuleInfo,
+    val skins: List<PlayerStyleSpec>,
+    val ignoredFeatures: Set<String> = emptySet(),
+    override val fields: List<ModuleField> = emptyList(),
+) : ExternalModule {
+    override val capabilities: Set<ModuleCapability> = setOf(ModuleCapability.PLAYER_SKIN)
+    override fun health(): ModuleHealth = ModuleHealth.Ok()
 }
 
 /** Preserved inert descriptor for modules that declare DSP audio processors (.eel / native). */
@@ -116,7 +146,35 @@ data class ExternalCatalogTrack(
     val isDolbyAtmos: Boolean = false,
     val directStreamUrl: String? = null,
     val isrc: String? = null,
-)
+) {
+    /** Canonical external-source mediaId routed to [ExternalSourceRouter.resolvePinned]. */
+    fun toExternalMediaId(): String = "extsrc:$moduleId:$trackId"
+
+    /** Builds a playable Media3 [androidx.media3.common.MediaItem] for direct external playback. */
+    fun toExternalMediaItem(): androidx.media3.common.MediaItem {
+        val mediaId = toExternalMediaId()
+        val metadata =
+            androidx.media3.common.MediaMetadata
+                .Builder()
+                .setTitle(title)
+                .setArtist(artist)
+                .setAlbumTitle(album)
+                .build()
+        return androidx.media3.common.MediaItem
+            .Builder()
+            .setMediaId(mediaId)
+            .setUri(directStreamUrl ?: "https://vibra.local/$mediaId")
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
+    /** Builds a single-track [moe.rukamori.archivetune.playback.queues.ListQueue] for this external catalog item. */
+    fun toExternalPlayQueue(): moe.rukamori.archivetune.playback.queues.ListQueue =
+        moe.rukamori.archivetune.playback.queues.ListQueue(
+            title = moduleName,
+            items = listOf(toExternalMediaItem()),
+        )
+}
 
 enum class ExternalStreamFormat {
     PROGRESSIVE,

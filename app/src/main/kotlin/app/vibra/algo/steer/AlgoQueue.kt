@@ -34,6 +34,10 @@ class AlgoQueue internal constructor(
     override fun hasNextPage() = !exhausted
 
     override suspend fun nextPage(): List<MediaItem> {
+        if (!engine.active) {
+            exhausted = true
+            return emptyList()
+        }
         val page = engine.steering.forYou(proposals, served, AlgoTuning.FOR_YOU_PAGE)
         if (page.size < 3) exhausted = true
         page.forEach { served += it.id }

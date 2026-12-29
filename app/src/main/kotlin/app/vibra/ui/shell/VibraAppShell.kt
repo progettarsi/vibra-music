@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.isImeVisible
@@ -63,6 +64,8 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
@@ -74,6 +77,8 @@ import androidx.navigation.navArgument
 import app.vibra.domain.library.currentLibraryFacade
 import app.vibra.domain.playback.PlaybackFacade
 import app.vibra.domain.settings.rememberVibraSetting
+import app.vibra.modules.core.PlayerSkinsEntryPoint
+import dagger.hilt.android.EntryPointAccessors
 import app.vibra.ui.components.EdgePosition
 import app.vibra.ui.components.LocalChromeBlurEnabled
 import app.vibra.ui.components.LocalScreenHazeSourceRegistry
@@ -87,7 +92,9 @@ import app.vibra.ui.components.VibraBlurRegion
 import app.vibra.ui.components.VibraBlurStackContext
 import app.vibra.ui.components.VibraBlurTokens
 import app.vibra.ui.components.VibraEdgeFade
+import app.vibra.ui.components.VibraRenderMode
 import app.vibra.ui.components.rememberRealBlurEnabled
+import app.vibra.ui.components.rememberVibraRenderMode
 import app.vibra.ui.components.rememberVibraSharedBlurLayer
 import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.dock.DockLeading
@@ -106,6 +113,8 @@ import app.vibra.ui.motion.rememberReducedMotion
 import app.vibra.ui.motion.rememberScreenCorners
 import app.vibra.ui.player.MiniNowPlaying
 import app.vibra.ui.player.PlayerSystemBarState
+import app.vibra.ui.player.LocalPlayerStyleSpec
+import app.vibra.ui.player.PlayerStyleSpec
 import app.vibra.ui.player.VibraPlayerSheet
 import app.vibra.ui.player.collectMiniNowPlaying
 import app.vibra.ui.profile.VibraProfileScreen
@@ -120,21 +129,31 @@ import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.hazeBlur
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.constants.AppBarHeight
+import moe.rukamori.archivetune.constants.EnableMochyPlayerModsKey
 import moe.rukamori.archivetune.constants.HomeStyle
+import moe.rukamori.archivetune.constants.EnableMochyPlayerModsKey
 import moe.rukamori.archivetune.constants.HomeStyleKey
+import moe.rukamori.archivetune.constants.PlayerStyle
+import moe.rukamori.archivetune.constants.PlayerStyleKey
+import moe.rukamori.archivetune.constants.HidePlayerStatusBarKey
 import moe.rukamori.archivetune.constants.PauseSearchHistoryKey
 import moe.rukamori.archivetune.musicrecognition.MusicRecognitionDetailsRoute
 import moe.rukamori.archivetune.musicrecognition.MusicRecognitionRoute
 import moe.rukamori.archivetune.ui.screens.LOGIN_ROUTE
 import moe.rukamori.archivetune.ui.screens.navigationBuilder
-import moe.rukamori.archivetune.ui.screens.search.OnlineSearchScreen
 import moe.rukamori.archivetune.ui.screens.search.onlineSearchResultRoute
+import androidx.lifecycle.viewModelScope
 import moe.rukamori.archivetune.ui.utils.appBarScrollBehavior
+import moe.rukamori.archivetune.ui.utils.navigateToAlbum
+import moe.rukamori.archivetune.ui.utils.navigateToArtist
 import moe.rukamori.archivetune.viewmodels.HomeViewModel
 
 /** Routes added by Vibra on top of the engine's navigation graph. */
@@ -149,8 +168,9 @@ object VibraRoutes {
 /**
  * Hoistable requests the hosting activity can make (deep links / shortcuts).
  */
-class VibraShellController {
-    internal val dock = VibraDockState()
+class VibraShellController(
+    internal val dock: VibraDockState = VibraDockState(),
+) {
     private val _openPlayerSignal = kotlinx.coroutines.flow.MutableStateFlow(0L)
     internal val openPlayerSignal: kotlinx.coroutines.flow.StateFlow<Long> = _openPlayerSignal
 
@@ -194,6 +214,7 @@ fun VibraAppShell(
     disableAnimations: Boolean,
     pureBlack: Boolean,
     modifier: Modifier = Modifier,
+    onPlayerStatusBarHiddenChanged: (Boolean) -> Unit = {},
 ) {
     val liveSearch: moe.rukamori.archivetune.viewmodels.OnlineSearchSuggestionViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel()
     val dock = controller.dock
@@ -222,28 +243,67 @@ fun VibraAppShell(
     val avatarFlight = remember { AvatarFlight() }
     val moodFlight = remember { MoodFlightController() }
     val statsFlight = remember { StatsFlightController() }
+    val animationsEnabled = !disableAnimations && !reducedMotion
     SideEffect {
         pageMotion.statsFlight = statsFlight
         pageMotion.moodFlight = moodFlight
+        statsFlight.morphEnabled = animationsEnabled
+        if (!animationsEnabled) {
+            statsFlight.cancelFlight()
+        }
+        statsFlight.onWindowSizeChanged(containerSize)
     }
     val shellOffset = remember { mutableStateOf(Offset.Zero) }
     val route = currentRoute
     val library = currentLibraryFacade()
     val pauseSearchHistory by rememberVibraSetting(PauseSearchHistoryKey, defaultValue = false)
     val isSettingsRoute = route == SettingsRoute || route?.startsWith("$SettingsRoute/") == true
+    val playlistArg =
+        if (route?.startsWith("auto_playlist/") == true) {
+            navController.currentBackStackEntry?.arguments?.getString("playlist")
+        } else {
+            null
+        }
+    val isCompactDockRoute = isSettingsRoute || isLibrarySubScreenRoute(route, playlistArg)
     @Suppress("StateFlowValueCalledInComposition")
     val hasActiveMedia by
         remember(connection) {
             connection?.mediaMetadata?.map { it != null }?.distinctUntilChanged() ?: flowOf(false)
         }.collectAsStateWithLifecycle(initialValue = connection?.mediaMetadata?.value != null)
-    // Screens that own the whole display hide the dock; Settings hides it when idle
-    // and reduces it to the standalone mini-player pill while media is active.
+    // Screens that own the whole display hide the dock; Settings and Library sub-screens
+    // hide it when idle and reduce it to the standalone expanded mini-player pill while
+    // media is active (avoiding duplicate Search buttons and recursive Profile navigation).
+    val isFullScreenRoute = route != null && (route in FullScreenRoutes || route.startsWith(LoginRoutePrefix))
     val dockVisible =
-        (route == null || route !in FullScreenRoutes && !route.startsWith(LoginRoutePrefix)) &&
-            (!isSettingsRoute || hasActiveMedia || dock.mode == DockMode.Search)
-    val miniPlayerOnly = isSettingsRoute && dock.mode != DockMode.Search
-    val spinActive by remember(dockVisible, playerSheet) {
-        derivedStateOf { dockVisible || playerSheet.isOpenOrOpening }
+        !isFullScreenRoute &&
+            (!isCompactDockRoute || hasActiveMedia || dock.mode == DockMode.Search)
+    val miniPlayerOnly = isCompactDockRoute && dock.mode != DockMode.Search
+    val shellContext = LocalContext.current.applicationContext
+    val playerSkinRegistry =
+        remember(shellContext) {
+            EntryPointAccessors
+                .fromApplication(shellContext, PlayerSkinsEntryPoint::class.java)
+                .playerSkinRegistry()
+        }
+    val mochyPlayerModsEnabled by rememberVibraSetting(EnableMochyPlayerModsKey, defaultValue = false)
+    val playerStyleName by rememberVibraSetting(PlayerStyleKey, defaultValue = PlayerStyle.VIBRA.name)
+    LaunchedEffect(mochyPlayerModsEnabled, playerStyleName, playerSkinRegistry) {
+        playerSkinRegistry.setBetaEnabled(mochyPlayerModsEnabled)
+        if (mochyPlayerModsEnabled && playerStyleName.startsWith(PlayerStyleSpec.MOCHY_PREFIX)) {
+            playerSkinRegistry.ensureHydrated()
+        }
+    }
+    val externalPlayerSkins by playerSkinRegistry.skins.collectAsStateWithLifecycle()
+    val effectiveExternalSkins = if (mochyPlayerModsEnabled) externalPlayerSkins else emptyList()
+    val playerStyleSpec =
+        remember(playerStyleName, effectiveExternalSkins) {
+            PlayerStyleSpec.fromStoredSelection(playerStyleName, effectiveExternalSkins)
+        }
+    val spinActive by remember(dockVisible, playerSheet, playerStyleSpec) {
+        derivedStateOf {
+            (!playerStyleSpec.isCircularMiniPlayer && dockVisible) ||
+                (playerStyleSpec.usesPlaybackSpin && playerSheet.isOpenOrOpening)
+        }
     }
     val spin = rememberPlaybackSpin(if (spinActive) connection?.isPlaying else null)
 
@@ -258,7 +318,12 @@ fun VibraAppShell(
                 ),
             )
 
-    SystemBarsForPlayer(playerSheet, playerSystemBars)
+    SystemBarsForPlayer(
+        sheet = playerSheet,
+        playerBars = playerSystemBars,
+        hasPlayer = connection != null && hasActiveMedia,
+        onStatusBarHiddenChanged = onPlayerStatusBarHiddenChanged,
+    )
 
     val openPlayerSignal by controller.openPlayerSignal.collectAsStateWithLifecycle()
     var lastHandledOpenPlayerSignal by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
@@ -273,13 +338,79 @@ fun VibraAppShell(
     // Folding the search away on navigation (back closes it from inside the overlay).
     LaunchedEffect(route) { if (dock.mode == DockMode.Search && route?.startsWith("search/") == true) dock.closeSearch() }
 
+    val searchUrlActions =
+        app.vibra.ui.navigation.rememberVibraItemActions(
+            navController = navController,
+            scope = liveSearch.viewModelScope,
+        )
     val submitSearch: (String) -> Unit = { raw ->
         liveSearch.cancel()
-        val query = raw.trim()
+        val query = app.vibra.search.normalizeSearchWhitespace(raw)
         if (query.isNotEmpty()) {
-            if (!pauseSearchHistory) library.recordSearchQuery(query)
-            playerSheet.collapse()
-            dock.submitSearch(query)
+            val urlTarget = app.vibra.search.parseSearchUrl(query)
+            val handledUrl =
+                when (urlTarget) {
+                    is app.vibra.search.SearchUrlTarget.Video -> {
+                        if (connection != null) {
+                            searchUrlActions.playWatchEndpoint(
+                                moe.rukamori.archivetune.innertube.models.WatchEndpoint(
+                                    videoId = urlTarget.videoId,
+                                    playlistId = urlTarget.playlistId,
+                                ),
+                            )
+                            playerSheet.collapse()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+
+                    is app.vibra.search.SearchUrlTarget.Playlist -> {
+                        if (urlTarget.playlistId.startsWith("OLAK5uy_")) {
+                            liveSearch.viewModelScope.launch {
+                                val albumBrowseId =
+                                    withContext(Dispatchers.IO) {
+                                        moe.rukamori.archivetune.innertube.YouTube
+                                            .albumSongs(urlTarget.playlistId)
+                                            .getOrNull()
+                                            ?.firstOrNull()
+                                            ?.album
+                                            ?.id
+                                    }
+                                if (!albumBrowseId.isNullOrBlank()) {
+                                    navController.navigateToAlbum(albumBrowseId)
+                                } else {
+                                    navController.navigate("online_playlist/${android.net.Uri.encode(urlTarget.playlistId)}")
+                                }
+                            }
+                        } else {
+                            navController.navigate("online_playlist/${android.net.Uri.encode(urlTarget.playlistId)}")
+                        }
+                        playerSheet.collapse()
+                        true
+                    }
+
+                    is app.vibra.search.SearchUrlTarget.Browse -> {
+                        searchUrlActions.openBrowseEndpoint(urlTarget.browseId)
+                        playerSheet.collapse()
+                        true
+                    }
+
+                    is app.vibra.search.SearchUrlTarget.Channel -> {
+                        navController.navigateToArtist(urlTarget.channelId)
+                        playerSheet.collapse()
+                        true
+                    }
+
+                    null -> false
+                }
+            if (handledUrl) {
+                dock.closeSearch()
+            } else {
+                if (!pauseSearchHistory) library.recordSearchQuery(query)
+                playerSheet.collapse()
+                dock.submitSearch(query)
+            }
         }
     }
 
@@ -291,6 +422,7 @@ fun VibraAppShell(
     val searchFeedSharedBlur = rememberVibraSharedBlurLayer("SearchFeed", minCaptureIntervalMs = 32L)
     LaunchedEffect(dock.mode) {
         if (dock.mode != DockMode.Search) {
+            liveSearch.cancel()
             searchBackdropBlur.discard()
             searchFeedSharedBlur.discard()
         }
@@ -312,12 +444,23 @@ fun VibraAppShell(
     val shellHaptics = app.vibra.ui.haptics.rememberVibraHaptics()
     val bottomScrimOverlayHost = remember { BottomScrimOverlayHost() }
 
+    val hasBottomOverlay by remember(bottomScrimOverlayHost, isFullScreenRoute, dock, route) {
+        derivedStateOf {
+            !isFullScreenRoute &&
+                dock.mode != DockMode.Search &&
+                bottomScrimOverlayHost.entries.any { entry ->
+                    entry.pageFlight != null || entry.route == route
+                }
+        }
+    }
+
     ProvideReactiveShellLocals(
         homeViewModel = homeViewModel,
         connection = connection,
     ) {
     CompositionLocalProvider(
-        LocalPlaybackSpin provides spin,
+        LocalPlaybackSpin provides if (playerStyleSpec.usesPlaybackSpin) spin else null,
+        LocalPlayerStyleSpec provides playerStyleSpec,
         LocalAvatarFlight provides avatarFlight,
         LocalMoodFlight provides moodFlight,
         LocalStatsFlight provides statsFlight,
@@ -358,7 +501,7 @@ fun VibraAppShell(
                     )
                     .vibraSharedBlurSource(
                         layer = appSharedBlur,
-                        enabled = { dockVisible && dockChromeBlurEnabled && dock.mode != DockMode.Search },
+                        enabled = { (dockVisible || hasBottomOverlay) && dockChromeBlurEnabled && dock.mode != DockMode.Search },
                         frozen = { modalHost?.isActiveOrAnimating == true || playerSheet.isOpenOrOpening },
                     )
                     .then(shellHazeMod),
@@ -373,7 +516,13 @@ fun VibraAppShell(
                     modifier =
                         Modifier
                             .fillMaxSize()
-                            .then(if (!chromeBlurEnabled) Modifier.clearAndSetSemantics {} else Modifier)
+                            .then(
+                                if (!chromeBlurEnabled || dock.mode == DockMode.Search) {
+                                    Modifier.clearAndSetSemantics { hideFromAccessibility() }
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .graphicsLayer {
                                 val p = playerSheet.progress
                                 if (p >= 0.999f) {
@@ -405,6 +554,12 @@ fun VibraAppShell(
         // The flight belongs to the page and stays below search, the dock and the player.
         app.vibra.ui.motion.ExpansionOverlay(pageMotion.expansion, offset = { shellOffset.value })
 
+        // ── Profile <-> Stats 3-card spatial morph (0-Lookahead graphicsLayer above pages, below dock) ─
+        StatsFlightOverlay(
+            controller = statsFlight,
+            shellOffset = { shellOffset.value },
+        )
+
         // ── Search overlay: clean Noir darkening scrim (0 full-screen blur pass; foreground
         //    chips, edge fades & Dock share ONE downscaled blurred pass over searchFeedSharedBlur) ──
         AnimatedVisibility(
@@ -422,23 +577,50 @@ fun VibraAppShell(
                     dock.closeSearch()
                 }
             }
+            val renderMode = rememberVibraRenderMode()
+            val searchBackColor = VibraTheme.colors.back
+            val searchScrimColor = Color.Black.copy(alpha = 0.84f)
+            val searchBackdropMod =
+                if (renderMode == VibraRenderMode.LITE) {
+                    // LITE mode: opaque Noir backdrop with a subtle static vertical ambient wash
+                    // (zero GPU blur, zero sharp Home ghosting behind Search).
+                    val topAmbient =
+                        if (searchBackColor == Color.Black) Color(0xFF0A0A0E) else Color(0xFF13131A)
+                    val searchAmbientBrush =
+                        remember(searchBackColor, topAmbient) {
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                0.00f to topAmbient,
+                                0.36f to searchBackColor,
+                                1.00f to searchBackColor,
+                            )
+                        }
+                    Modifier.background(searchAmbientBrush)
+                } else {
+                    Modifier.background(searchScrimColor)
+                }
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.85f)),
+                    .then(searchBackdropMod),
             ) {
-                app.vibra.ui.search.VibraSearchLayer(
-                    dock = dock,
-                    navController = navController,
-                    onSubmitQuery = submitSearch,
-                    onDismiss = dock::closeSearch,
-                    bottomDockPadding = VibraDimens.DockHeight + VibraDimens.DockBottomMargin,
-                    isActive = dock.mode == DockMode.Search,
-                    searchFeedHaze = searchFeedHaze,
-                    searchBackdropBlur = searchBackdropBlur,
-                    searchFeedSharedBlur = searchFeedSharedBlur,
-                    suggestionViewModel = liveSearch,
-                )
+                app.vibra.ui.components.ProvideVibraBlurStack(
+                    addedBlur = 0.dp,
+                    addedTint = if (renderMode == VibraRenderMode.LITE) Color.Transparent else searchScrimColor,
+                    backgroundColor = searchBackColor,
+                ) {
+                    app.vibra.ui.search.VibraSearchLayer(
+                        dock = dock,
+                        navController = navController,
+                        onSubmitQuery = submitSearch,
+                        onDismiss = dock::closeSearch,
+                        bottomDockPadding = VibraDimens.DockHeight + VibraDimens.DockBottomMargin,
+                        isActive = dock.mode == DockMode.Search,
+                        searchFeedHaze = searchFeedHaze,
+                        searchBackdropBlur = searchBackdropBlur,
+                        searchFeedSharedBlur = searchFeedSharedBlur,
+                        suggestionViewModel = liveSearch,
+                    )
+                }
             }
         }
 
@@ -447,7 +629,7 @@ fun VibraAppShell(
         // clear completely behind the floating Dock; other screens keep a tighter +44 dp reach so
         // floating Library/Profile chips above the Dock stay bright and unobstructed.
         AnimatedVisibility(
-            visible = dockVisible && dock.mode != DockMode.Search,
+            visible = (dockVisible || hasBottomOverlay) && dock.mode != DockMode.Search,
             enter = fadeIn(Liquid.effects()),
             exit = fadeOut(Liquid.effects()),
             modifier = Modifier.align(Alignment.BottomCenter),
@@ -477,35 +659,23 @@ fun VibraAppShell(
         }
 
         // ── Floating screen overlay rendered ABOVE the bottom scrim and BELOW the Dock ──
-        // Used by Profile/Library category filter chips so they stay bright in front of the
-        // bottom scrim while sharing the shell's single-pass BottomStrip blur.
-        val bottomOverlayContent = bottomScrimOverlayHost.content
-        if (dockVisible && dock.mode != DockMode.Search && bottomOverlayContent != null && bottomScrimOverlayHost.ownerRoute == route) {
-            val overlayBackColor = VibraTheme.colors.back
-            val overlayBlurStack =
-                remember(overlayBackColor) {
-                    VibraBlurStackContext(
-                        accumulatedBlur = 0.dp,
-                        backgroundColor = overlayBackColor,
-                    )
-                }
-            CompositionLocalProvider(
-                LocalPlayerAwareWindowInsets provides contentInsets,
-                LocalVibraHazeState provides appHazeState,
-                LocalVibraSharedBlur provides appSharedBlur,
-                LocalVibraBlurStack provides overlayBlurStack,
-                LocalChromeBlurEnabled provides dockChromeBlurEnabled,
-            ) {
-                Box(
-                    modifier =
-                        Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                alpha = (1f - playerSheet.progress * 2f).coerceIn(0f, 1f)
-                            },
-                    content = bottomOverlayContent,
-                )
-            }
+        // Isolated in a dedicated leaf composable so playerSheet.isOpenOrOpening and overlay
+        // z-ordering updates never recompose VibraAppShell's root.
+        if (hasBottomOverlay) {
+            BottomScrimOverlaysHost(
+                host = bottomScrimOverlayHost,
+                navController = navController,
+                route = route,
+                playerSheet = playerSheet,
+                contentInsets = contentInsets,
+                appHazeState = appHazeState,
+                appSharedBlur = appSharedBlur,
+                chromeBlurEnabled = chromeBlurEnabled,
+                dockChromeBlurEnabled = dockChromeBlurEnabled,
+                screenCorners = screenCorners,
+                reducedMotion = reducedMotion,
+                disableAnimations = disableAnimations,
+            )
         }
 
         // ── Dock (standalone 32 dp glass blur over pure backColor bottom gradient) ────
@@ -605,12 +775,6 @@ fun VibraAppShell(
             )
         }
 
-        // ── Profile -> Stats 3-card spatial morph (0-Lookahead graphicsLayer above pages, below dock) ─
-        StatsFlightOverlay(
-            controller = statsFlight,
-            shellOffset = { shellOffset.value },
-        )
-
         // ── Mood entry & return flight (0-Lookahead graphicsLayer above pages/dock, below player) ─
         MoodFlightOverlay(
             controller = moodFlight,
@@ -648,6 +812,140 @@ fun VibraAppShell(
     }
     }
 }
+
+/**
+ * Dedicated leaf composable hosting shell-level bottom-scrim overlays (e.g. Profile/Library,
+ * Downloads, and History filter chips) so `playerSheet.isOpenOrOpening`, `currentEntryId`,
+ * and reactive `PageFlight.isTopOverlay()` z-ordering never recompose [VibraAppShell] itself.
+ */
+@Composable
+private fun BottomScrimOverlaysHost(
+    host: BottomScrimOverlayHost,
+    navController: NavHostController,
+    route: String?,
+    playerSheet: LiquidSheetState,
+    contentInsets: WindowInsets,
+    appHazeState: dev.chrisbanes.haze.HazeState?,
+    appSharedBlur: app.vibra.ui.components.VibraSharedBlurLayer,
+    chromeBlurEnabled: Boolean,
+    dockChromeBlurEnabled: Boolean,
+    screenCorners: app.vibra.ui.theme.WindowCornerPixels,
+    reducedMotion: Boolean,
+    disableAnimations: Boolean,
+) {
+    val currentEntryId by
+        remember(navController) {
+            navController.currentBackStackEntryFlow
+                .map { it.id }
+                .distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = navController.currentBackStackEntry?.id)
+    val activeBottomOverlays =
+        host.entries.filter { entry ->
+            entry.pageFlight != null || entry.route == route
+        }
+    if (activeBottomOverlays.isEmpty()) return
+
+    val overlayBackColor = VibraTheme.colors.back
+    val overlayBlurStack =
+        remember(overlayBackColor) {
+            VibraBlurStackContext(
+                accumulatedBlur = 0.dp,
+                backgroundColor = overlayBackColor,
+            )
+        }
+    val playerBlocking = playerSheet.isOpenOrOpening
+    CompositionLocalProvider(
+        LocalPlayerAwareWindowInsets provides contentInsets,
+        LocalVibraHazeState provides appHazeState,
+        LocalVibraSharedBlur provides appSharedBlur,
+        LocalVibraBlurStack provides overlayBlurStack,
+        LocalChromeBlurEnabled provides dockChromeBlurEnabled,
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .then(if (!chromeBlurEnabled) Modifier.clearAndSetSemantics {} else Modifier)
+                    .graphicsLayer {
+                        val p = playerSheet.progress
+                        if (p >= 0.999f) {
+                            alpha = 0f
+                            return@graphicsLayer
+                        }
+                        alpha = (1f - p * 2f).coerceIn(0f, 1f)
+                        val scale = VibraNavTransitions.overlayUnderScale(p, reducedMotion)
+                        if (scale < 0.9999f) {
+                            transformOrigin = TransformOrigin.Center
+                            scaleX = scale
+                            scaleY = scale
+                            shape = RoundedRectClip(Rect(Offset.Zero, size), screenCorners)
+                            clip = true
+                        }
+                    },
+        ) {
+            activeBottomOverlays.forEach { entry ->
+                androidx.compose.runtime.key(entry.key) {
+                    val flight = entry.pageFlight
+                    val interactive =
+                        isBottomOverlayEntryActive(
+                            entry = entry,
+                            currentRoute = route,
+                            currentEntryId = currentEntryId,
+                        ) && !playerBlocking
+                    Box(
+                        modifier =
+                            Modifier
+                                .fillMaxSize()
+                                .zIndex(if (flight?.isTopOverlay() != false) 1f else 0f)
+                                .then(if (!interactive) Modifier.clearAndSetSemantics {} else Modifier)
+                                .graphicsLayer {
+                                    if (flight != null && !disableAnimations) {
+                                        with(flight) {
+                                            applyContainerPose(
+                                                screenCorners = screenCorners,
+                                                reducedMotion = reducedMotion,
+                                                fadeUnderneath = true,
+                                            )
+                                        }
+                                    }
+                                },
+                    ) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        if (flight != null && !disableAnimations) {
+                                            with(flight) {
+                                                applyOriginContentPose(reducedMotion = reducedMotion)
+                                            }
+                                        }
+                                    },
+                        ) {
+                            entry.content(this, interactive)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Resolves whether [entry] belongs to the active foreground destination, preferring the unique
+ * [NavBackStackEntry.id] (`entry.pageFlight.entryId`) over the route pattern so concurrent
+ * parameterized routes (e.g. `auto_playlist/{playlist}` for Liked vs Downloads) never collide.
+ */
+internal fun isBottomOverlayEntryActive(
+    entry: BottomScrimOverlayEntry,
+    currentRoute: String?,
+    currentEntryId: String?,
+): Boolean =
+    if (entry.pageFlight != null && currentEntryId != null) {
+        entry.pageFlight.entryId == currentEntryId
+    } else {
+        entry.route == currentRoute
+    }
 
 /**
  * Isolates reactive shell CompositionLocals (`LocalOfflineAvailability`, `LocalNowPlayingTrack`)
@@ -725,7 +1023,7 @@ private fun VibraDockHost(
     val dockPosition =
         connection?.let { conn ->
             app.vibra.ui.player.rememberPlaybackPosition(
-                player = conn.player,
+                connection = conn,
                 isPlaying = nowPlaying.isPlaying,
                 mediaId = nowPlaying.metadata?.id,
                 active = { nowPlaying.hasMedia && dock.mode != DockMode.Search && !playerSheet.isOpenOrOpening },
@@ -839,7 +1137,6 @@ private fun VibraNavHost(
     // The engine screens expect collapsing app-bar behaviours; Vibra keeps them so every
     // inherited screen scrolls exactly as before.
     val topAppBarScrollBehavior = appBarScrollBehavior()
-    val libraryScrollBehavior = appBarScrollBehavior()
 
     NavHost(
         navController = navController,
@@ -878,7 +1175,6 @@ private fun VibraNavHost(
             navController = navController,
             scrollBehavior = topAppBarScrollBehavior,
             homeViewModel = homeViewModel,
-            libraryScrollBehavior = libraryScrollBehavior,
         )
         composable(route = VibraRoutes.Profile) {
             VibraProfileScreen(navController = navController, homeViewModel = homeViewModel)
@@ -907,13 +1203,27 @@ private fun VibraNavHost(
 private fun SystemBarsForPlayer(
     sheet: LiquidSheetState,
     playerBars: PlayerSystemBarState,
+    hasPlayer: Boolean,
+    onStatusBarHiddenChanged: (Boolean) -> Unit,
 ) {
-    // Read here, not in the shell: the switch then recomposes only this.
-    val expanded = sheet.isExpanded
+    // Read here, not in the shell: the switch then recomposes only this leaf composable.
+    val expanded = hasPlayer && sheet.isExpanded
+    val playerCoversStatusBar by
+        remember(sheet, hasPlayer) {
+            derivedStateOf { hasPlayer && sheet.isExpanded && sheet.progress >= 0.85f }
+        }
+    val hidePlayerStatusBar by rememberVibraSetting(HidePlayerStatusBarKey, defaultValue = false)
     val lightStatus = playerBars.lightStatusBar
     val lightNav = playerBars.lightNavigationBar
     val view = LocalView.current
     val darkTheme = isSystemInDarkTheme() || MaterialTheme.colorScheme.background.luminanceIsDark()
+    val latestOnStatusBarHiddenChanged by androidx.compose.runtime.rememberUpdatedState(onStatusBarHiddenChanged)
+    LaunchedEffect(playerCoversStatusBar, hidePlayerStatusBar) {
+        latestOnStatusBarHiddenChanged(playerCoversStatusBar && hidePlayerStatusBar)
+    }
+    DisposableEffect(Unit) {
+        onDispose { latestOnStatusBarHiddenChanged(false) }
+    }
     if (view.isInEditMode) return
     SideEffect {
         val window = (view.context as? Activity)?.window ?: return@SideEffect
@@ -931,35 +1241,76 @@ private val MaxOriginCorner = 28.dp
 /** Root of the engine's settings graph (opened from the profile's dock button). */
 private const val SettingsRoute = "settings"
 
+/**
+ * Library & Profile utility sub-screens that use the compact Settings-style dock (expanded
+ * mini-player pill only, hiding the Profile & Search side buttons so there is no
+ * duplicate Search action or recursive Profile navigation).
+ *
+ * Media detail playlist screens (`online_playlist/`, `local_playlist/`, `spotify_playlist/`,
+ * `auto_playlist/liked`, `cache_playlist/`, `top_playlist/`, `spotify_liked_songs`) are
+ * intentionally excluded so playlists opened from Home, Search, or Profile keep the full
+ * 3-pill dock consistently.
+ */
+private val LibrarySubScreenRoutes =
+    setOf(
+        "history",
+        "local_songs",
+        "account",
+        VibraRoutes.Stats,
+    )
+
+internal fun isLibrarySubScreenRoute(
+    route: String?,
+    playlistArg: String? = null,
+): Boolean {
+    if (route == null) return false
+    if (route in LibrarySubScreenRoutes) return true
+    return route.startsWith("auto_playlist/") && playlistArg == "downloaded"
+}
+
 /** Routes where the dock would get in the way of a full-display experience. */
 private val FullScreenRoutes = setOf("year_in_music?year={year}", MusicRecognitionRoute, MusicRecognitionDetailsRoute)
 private const val LoginRoutePrefix = LOGIN_ROUTE
 
+@androidx.compose.runtime.Stable
+internal class BottomScrimOverlayEntry(
+    val key: String,
+    val route: String,
+    val pageFlight: PageFlight?,
+    val content: @Composable androidx.compose.foundation.layout.BoxScope.(interactive: Boolean) -> Unit,
+)
+
 /**
  * Shell-level overlay host rendered above the bottom scrim (`VibraEdgeFade(EdgePosition.Bottom)`)
  * and below the floating Dock, so screen-owned floating controls (like Library category filter
- * chips) sit cleanly in front of the scrim while sharing the shell's single-pass blur.
+ * chips) sit cleanly in front of the scrim while sharing the shell's single-pass blur and
+ * following their owning [PageFrame]'s clip/scale transition poses.
  */
 @androidx.compose.runtime.Stable
 class BottomScrimOverlayHost {
-    var ownerRoute by mutableStateOf<String?>(null)
-        private set
-    var content by mutableStateOf<(@Composable androidx.compose.foundation.layout.BoxScope.() -> Unit)?>(null)
-        private set
+    internal val entries = androidx.compose.runtime.mutableStateListOf<BottomScrimOverlayEntry>()
 
     fun set(
         route: String,
-        overlay: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit,
+        pageFlight: PageFlight? = null,
+        overlay: @Composable androidx.compose.foundation.layout.BoxScope.(interactive: Boolean) -> Unit,
     ) {
-        ownerRoute = route
-        content = overlay
+        val key = pageFlight?.entryId ?: route
+        val entry = BottomScrimOverlayEntry(key = key, route = route, pageFlight = pageFlight, content = overlay)
+        val existingIndex = entries.indexOfFirst { it.key == key }
+        if (existingIndex >= 0) {
+            entries[existingIndex] = entry
+        } else {
+            entries.add(entry)
+        }
     }
 
-    fun clear(route: String) {
-        if (ownerRoute == route) {
-            ownerRoute = null
-            content = null
-        }
+    fun clear(
+        route: String,
+        pageFlight: PageFlight? = null,
+    ) {
+        val key = pageFlight?.entryId ?: route
+        entries.removeAll { it.key == key }
     }
 }
 

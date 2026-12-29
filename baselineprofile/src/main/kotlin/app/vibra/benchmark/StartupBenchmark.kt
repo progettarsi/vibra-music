@@ -14,7 +14,11 @@ import androidx.benchmark.macro.StartupTimingMetric
 import androidx.benchmark.macro.junit4.BaselineProfileRule
 import androidx.benchmark.macro.junit4.MacrobenchmarkRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.StaleObjectException
+import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import java.util.regex.Pattern
 import org.junit.Assume.assumeFalse
@@ -33,6 +37,18 @@ private val NextTrackPattern = Pattern.compile("Next track|Brano successivo")
 private val BackPattern = Pattern.compile("Back|Indietro|Close search|Chiudi ricerca")
 
 /** Ensures onboarding is skipped in the isolated `.benchmark` package without touching user apps. */
+private fun bootstrapBenchmarkState(device: UiDevice) {
+    device.executeShellCommand(
+        "am start -W -n $TargetPackage/app.vibra.startup.StartupBenchmarkSetupActivity " +
+            "--es experiment combined --ez bootstrap true",
+    )
+    device.wait(Until.gone(By.text("Preparing benchmark")), 5_000L)
+    device.waitForIdle()
+    device.executeShellCommand("am force-stop $TargetPackage")
+    device.pressHome()
+}
+
+/** Ensures onboarding is skipped in the isolated `.benchmark` package without touching user apps. */
 private fun MacrobenchmarkScope.bootstrapBenchmarkState() {
     val setupIntent =
         Intent().apply {
@@ -48,6 +64,27 @@ private fun MacrobenchmarkScope.bootstrapBenchmarkState() {
 private fun MacrobenchmarkScope.waitForHomeReady(timeoutMs: Long = 15_000L) {
     val ready = device.wait(Until.hasObject(By.desc(HomeReadyPattern)), timeoutMs)
     check(ready) { "Home dock never became visible in $TargetPackage within ${timeoutMs}ms" }
+}
+
+private fun MacrobenchmarkScope.safeClick(
+    selector: BySelector,
+    timeoutMs: Long = 0L,
+): Boolean {
+    repeat(2) {
+        val target =
+            if (timeoutMs > 0L) {
+                device.wait(Until.findObject(selector), timeoutMs)
+            } else {
+                device.findObject(selector)
+            } ?: return false
+        try {
+            target.click()
+            return true
+        } catch (_: StaleObjectException) {
+            device.waitForIdle()
+        }
+    }
+    return false
 }
 
 /**
@@ -71,8 +108,7 @@ private fun MacrobenchmarkScope.vibraCriticalUserJourney() {
     device.waitForIdle()
 
     // 2. Account -> Profile & integrated Library scroll -> Back transition.
-    device.findObject(By.desc(AccountPattern))?.let { accountBtn ->
-        accountBtn.click()
+    if (safeClick(By.desc(AccountPattern))) {
         device.waitForIdle()
         repeat(2) {
             device.swipe(width / 2, (height * 0.74f).toInt(), width / 2, (height * 0.30f).toInt(), 20)
@@ -83,24 +119,27 @@ private fun MacrobenchmarkScope.vibraCriticalUserJourney() {
     }
 
     // 3. Search overlay + Mood cards + query input + close.
-    device.findObject(By.desc(SearchPattern))?.let { searchBtn ->
-        searchBtn.click()
+    if (safeClick(By.desc(SearchPattern))) {
         device.waitForIdle()
-        device.wait(Until.findObject(By.clazz("android.widget.EditText")), 5_000)?.let { field ->
-            field.text = "Miles Davis"
-            device.pressEnter()
+        try {
+            device.wait(Until.findObject(By.clazz("android.widget.EditText")), 5_000)?.let { field ->
+                field.text = "Miles Davis"
+                device.pressEnter()
+                device.waitForIdle()
+            }
+        } catch (_: StaleObjectException) {
             device.waitForIdle()
         }
-        device.findObject(By.desc(BackPattern))?.click() ?: device.pressBack()
+        if (!safeClick(By.desc(BackPattern))) {
+            device.pressBack()
+        }
         device.waitForIdle()
     }
 
     // 4. Full Player open/close & rapid skip journey (when a queue is seeded).
-    device.wait(Until.findObject(By.desc(OpenPlayerPattern)), 3_000)?.let { miniPlayer ->
-        miniPlayer.click()
+    if (safeClick(By.desc(OpenPlayerPattern), timeoutMs = 3_000L)) {
         device.waitForIdle()
-        device.wait(Until.findObject(By.desc(NextTrackPattern)), 3_000)?.let { nextBtn ->
-            nextBtn.click()
+        if (safeClick(By.desc(NextTrackPattern), timeoutMs = 3_000L)) {
             device.waitForIdle()
         }
         device.pressBack()
@@ -115,8 +154,8 @@ class BaselineProfileGenerator {
     @Test
     fun startupHome() {
         assumeTrue(BuildConfig.GENERATE_PROFILE)
+        bootstrapBenchmarkState(UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()))
         rule.collect(packageName = TargetPackage, includeInStartupProfile = true, maxIterations = 5) {
-            bootstrapBenchmarkState()
             pressHome()
             startActivityAndWait()
             waitForHomeReady()
@@ -126,6 +165,7 @@ class BaselineProfileGenerator {
     @Test
     fun startupHomePlayerSearch() {
         assumeTrue(BuildConfig.GENERATE_PROFILE)
+        bootstrapBenchmarkState(UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()))
         rule.collect(packageName = TargetPackage, includeInStartupProfile = false, maxIterations = 5) {
             vibraCriticalUserJourney()
         }

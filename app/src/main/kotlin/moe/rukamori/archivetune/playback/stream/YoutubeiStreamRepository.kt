@@ -334,6 +334,7 @@ class YoutubeiStreamRepository
                 gvsPoTokenBinding = verifiedStream?.binding,
                 gvsPoTokenMinterGeneration = verifiedStream?.minterGeneration,
                 playerId = resolved.playerId,
+                preDeliveryProbed = verifiedStream?.probedBeyondPrefix == true,
             )
         }
 

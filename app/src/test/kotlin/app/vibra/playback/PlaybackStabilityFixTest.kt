@@ -171,6 +171,10 @@ class PlaybackStabilityFixTest {
         assertEquals(C.TIME_UNSET, PlaybackLoadErrorPolicy.retryDelayMsFor(BrokenWebViewException("broken"), 1))
         assertEquals(C.TIME_UNSET, PlaybackLoadErrorPolicy.retryDelayMsFor(PublicStreamFailure(502), 1))
         assertEquals(C.TIME_UNSET, PlaybackLoadErrorPolicy.retryDelayMsFor(NativeStreamRejectedException(403), 1))
+        assertEquals(
+            C.TIME_UNSET,
+            PlaybackLoadErrorPolicy.retryDelayMsFor(PlaybackStageTimeoutException(PlaybackStage.REFRESHED, 22_000L), 1),
+        )
         val compoundTimeoutWithRejectedFallback =
             SocketTimeoutException("BotGuard timed out").apply {
                 addSuppressed(NativeStreamRejectedException(403))
@@ -267,7 +271,7 @@ class PlaybackStabilityFixTest {
         val recovered = controller.advance(attempt.id, "long-track", signedIn = true, nowMs = 25_000L)
         assertNotNull(recovered)
         assertEquals(PlaybackStage.REFRESHED, recovered?.stage)
-        assertEquals(55_000L, recovered?.deadlineMs)
+        assertEquals(25_000L + PlaybackAttemptController.RECOVERY_TIMEOUT_MS, recovered?.deadlineMs)
     }
 
     @Test

@@ -1,0 +1,822 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- RemoteViews inflates framework ImageView without AppCompat, so android:tint is required. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/vibra_widget_blur_bg"
+    android:clipToOutline="true"
+    tools:ignore="UseAppTint">
+
+    <!-- Aspect-exact iOS 60% squircle Noir card surface (hidden in One UI Home live blur mode) -->
+    <ImageView
+        android:id="@+id/widget_bg_fill"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no"
+        android:scaleType="fitXY"
+        android:src="@drawable/vibra_widget_bg_fill"
+        android:visibility="gone" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:paddingBottom="14dp"
+        android:paddingEnd="14dp"
+        android:paddingStart="14dp"
+        android:paddingTop="12dp">
+
+        <!-- Header -->
+        <LinearLayout
+            android:id="@+id/widget_qp_header"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:id="@+id/widget_qp_header_click"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:layout_width="17dp"
+                    android:layout_height="17dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_vibra_wave_logo"
+                    android:tint="#CCFFFFFF" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="7dp"
+                    android:ellipsize="end"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:text="@string/quick_picks"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="14.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <FrameLayout
+                android:id="@+id/widget_qp_btn_shuffle"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:background="@drawable/vibra_widget_control_circle"
+                android:contentDescription="@string/vibra_widget_quick_picks_shuffle_desc">
+
+                <ImageView
+                    android:layout_width="15dp"
+                    android:layout_height="15dp"
+                    android:layout_gravity="center"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_solar_shuffle"
+                    android:tint="#FFFFFFFF" />
+            </FrameLayout>
+
+            <FrameLayout
+                android:id="@+id/widget_qp_btn_refresh"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:layout_marginStart="7dp"
+                android:background="@drawable/vibra_widget_control_circle"
+                android:contentDescription="@string/vibra_widget_quick_picks_refresh_desc">
+
+                <ImageView
+                    android:layout_width="15dp"
+                    android:layout_height="15dp"
+                    android:layout_gravity="center"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_solar_refresh"
+                    android:tint="#FFFFFFFF" />
+            </FrameLayout>
+        </LinearLayout>
+
+        <!-- 3-row grid: 2x3 (slots 2,5,8 GONE) or 3x3 (slots 0..8 visible) -->
+        <LinearLayout
+            android:id="@+id/widget_qp_grid_container"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <!-- Row 0: slots 0, 1, 2 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:orientation="horizontal">
+
+                <FrameLayout
+                    android:id="@+id/widget_qp_tile_0"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent">
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_art_0"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:importantForAccessibility="no"
+                        android:scaleType="fitXY" />
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_placeholder_0"
+                        android:layout_width="26dp"
+                        android:layout_height="26dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_vibra_wave_logo"
+                        android:tint="#59FFFFFF" />
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_active_0"
+                        android:layout_width="6dp"
+                        android:layout_height="6dp"
+                        android:layout_gravity="top|end"
+                        android:layout_margin="7dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/vibra_widget_qp_active_dot"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="bottom"
+                        android:orientation="vertical"
+                        android:paddingBottom="6dp"
+                        android:paddingEnd="7dp"
+                        android:paddingStart="7dp">
+
+                        <TextView
+                            android:id="@+id/widget_qp_tile_title_0"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:shadowColor="#99000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="3"
+                            android:textColor="#FFFFFFFF"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/widget_qp_tile_artist_0"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1.5dp"
+                            android:ellipsize="end"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:shadowColor="#80000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="2"
+                            android:textColor="#C2FFFFFF"
+                            android:textSize="9.5sp" />
+                    </LinearLayout>
+                </FrameLayout>
+
+                <FrameLayout
+                    android:id="@+id/widget_qp_tile_1"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent">
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_art_1"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:importantForAccessibility="no"
+                        android:scaleType="fitXY" />
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_placeholder_1"
+                        android:layout_width="26dp"
+                        android:layout_height="26dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_vibra_wave_logo"
+                        android:tint="#59FFFFFF" />
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_active_1"
+                        android:layout_width="6dp"
+                        android:layout_height="6dp"
+                        android:layout_gravity="top|end"
+                        android:layout_margin="7dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/vibra_widget_qp_active_dot"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="bottom"
+                        android:orientation="vertical"
+                        android:paddingBottom="6dp"
+                        android:paddingEnd="7dp"
+                        android:paddingStart="7dp">
+
+                        <TextView
+                            android:id="@+id/widget_qp_tile_title_1"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:shadowColor="#99000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="3"
+                            android:textColor="#FFFFFFFF"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/widget_qp_tile_artist_1"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1.5dp"
+                            android:ellipsize="end"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:shadowColor="#80000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="2"
+                            android:textColor="#C2FFFFFF"
+                            android:textSize="9.5sp" />
+                    </LinearLayout>
+                </FrameLayout>
+
+                <FrameLayout
+                    android:id="@+id/widget_qp_tile_2"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent">
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_art_2"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:importantForAccessibility="no"
+                        android:scaleType="fitXY" />
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_placeholder_2"
+                        android:layout_width="26dp"
+                        android:layout_height="26dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_vibra_wave_logo"
+                        android:tint="#59FFFFFF" />
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_active_2"
+                        android:layout_width="6dp"
+                        android:layout_height="6dp"
+                        android:layout_gravity="top|end"
+                        android:layout_margin="7dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/vibra_widget_qp_active_dot"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="bottom"
+                        android:orientation="vertical"
+                        android:paddingBottom="6dp"
+                        android:paddingEnd="7dp"
+                        android:paddingStart="7dp">
+
+                        <TextView
+                            android:id="@+id/widget_qp_tile_title_2"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:shadowColor="#99000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="3"
+                            android:textColor="#FFFFFFFF"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/widget_qp_tile_artist_2"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1.5dp"
+                            android:ellipsize="end"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:shadowColor="#80000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="2"
+                            android:textColor="#C2FFFFFF"
+                            android:textSize="9.5sp" />
+                    </LinearLayout>
+                </FrameLayout>
+            </LinearLayout>
+
+            <!-- Row 1: slots 3, 4, 5 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginTop="8dp"
+                android:layout_weight="1"
+                android:orientation="horizontal">
+
+                <FrameLayout
+                    android:id="@+id/widget_qp_tile_3"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent">
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_art_3"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:importantForAccessibility="no"
+                        android:scaleType="fitXY" />
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_placeholder_3"
+                        android:layout_width="26dp"
+                        android:layout_height="26dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_vibra_wave_logo"
+                        android:tint="#59FFFFFF" />
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_active_3"
+                        android:layout_width="6dp"
+                        android:layout_height="6dp"
+                        android:layout_gravity="top|end"
+                        android:layout_margin="7dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/vibra_widget_qp_active_dot"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="bottom"
+                        android:orientation="vertical"
+                        android:paddingBottom="6dp"
+                        android:paddingEnd="7dp"
+                        android:paddingStart="7dp">
+
+                        <TextView
+                            android:id="@+id/widget_qp_tile_title_3"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:shadowColor="#99000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="3"
+                            android:textColor="#FFFFFFFF"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/widget_qp_tile_artist_3"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1.5dp"
+                            android:ellipsize="end"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:shadowColor="#80000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="2"
+                            android:textColor="#C2FFFFFF"
+                            android:textSize="9.5sp" />
+                    </LinearLayout>
+                </FrameLayout>
+
+                <FrameLayout
+                    android:id="@+id/widget_qp_tile_4"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent">
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_art_4"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:importantForAccessibility="no"
+                        android:scaleType="fitXY" />
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_placeholder_4"
+                        android:layout_width="26dp"
+                        android:layout_height="26dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_vibra_wave_logo"
+                        android:tint="#59FFFFFF" />
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_active_4"
+                        android:layout_width="6dp"
+                        android:layout_height="6dp"
+                        android:layout_gravity="top|end"
+                        android:layout_margin="7dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/vibra_widget_qp_active_dot"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="bottom"
+                        android:orientation="vertical"
+                        android:paddingBottom="6dp"
+                        android:paddingEnd="7dp"
+                        android:paddingStart="7dp">
+
+                        <TextView
+                            android:id="@+id/widget_qp_tile_title_4"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:shadowColor="#99000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="3"
+                            android:textColor="#FFFFFFFF"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/widget_qp_tile_artist_4"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1.5dp"
+                            android:ellipsize="end"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:shadowColor="#80000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="2"
+                            android:textColor="#C2FFFFFF"
+                            android:textSize="9.5sp" />
+                    </LinearLayout>
+                </FrameLayout>
+
+                <FrameLayout
+                    android:id="@+id/widget_qp_tile_5"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent">
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_art_5"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:importantForAccessibility="no"
+                        android:scaleType="fitXY" />
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_placeholder_5"
+                        android:layout_width="26dp"
+                        android:layout_height="26dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_vibra_wave_logo"
+                        android:tint="#59FFFFFF" />
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_active_5"
+                        android:layout_width="6dp"
+                        android:layout_height="6dp"
+                        android:layout_gravity="top|end"
+                        android:layout_margin="7dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/vibra_widget_qp_active_dot"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="bottom"
+                        android:orientation="vertical"
+                        android:paddingBottom="6dp"
+                        android:paddingEnd="7dp"
+                        android:paddingStart="7dp">
+
+                        <TextView
+                            android:id="@+id/widget_qp_tile_title_5"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:shadowColor="#99000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="3"
+                            android:textColor="#FFFFFFFF"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/widget_qp_tile_artist_5"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1.5dp"
+                            android:ellipsize="end"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:shadowColor="#80000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="2"
+                            android:textColor="#C2FFFFFF"
+                            android:textSize="9.5sp" />
+                    </LinearLayout>
+                </FrameLayout>
+            </LinearLayout>
+
+            <!-- Row 2: slots 6, 7, 8 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginTop="8dp"
+                android:layout_weight="1"
+                android:orientation="horizontal">
+
+                <FrameLayout
+                    android:id="@+id/widget_qp_tile_6"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent">
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_art_6"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:importantForAccessibility="no"
+                        android:scaleType="fitXY" />
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_placeholder_6"
+                        android:layout_width="26dp"
+                        android:layout_height="26dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_vibra_wave_logo"
+                        android:tint="#59FFFFFF" />
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_active_6"
+                        android:layout_width="6dp"
+                        android:layout_height="6dp"
+                        android:layout_gravity="top|end"
+                        android:layout_margin="7dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/vibra_widget_qp_active_dot"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="bottom"
+                        android:orientation="vertical"
+                        android:paddingBottom="6dp"
+                        android:paddingEnd="7dp"
+                        android:paddingStart="7dp">
+
+                        <TextView
+                            android:id="@+id/widget_qp_tile_title_6"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:shadowColor="#99000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="3"
+                            android:textColor="#FFFFFFFF"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/widget_qp_tile_artist_6"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1.5dp"
+                            android:ellipsize="end"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:shadowColor="#80000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="2"
+                            android:textColor="#C2FFFFFF"
+                            android:textSize="9.5sp" />
+                    </LinearLayout>
+                </FrameLayout>
+
+                <FrameLayout
+                    android:id="@+id/widget_qp_tile_7"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent">
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_art_7"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:importantForAccessibility="no"
+                        android:scaleType="fitXY" />
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_placeholder_7"
+                        android:layout_width="26dp"
+                        android:layout_height="26dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_vibra_wave_logo"
+                        android:tint="#59FFFFFF" />
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_active_7"
+                        android:layout_width="6dp"
+                        android:layout_height="6dp"
+                        android:layout_gravity="top|end"
+                        android:layout_margin="7dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/vibra_widget_qp_active_dot"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="bottom"
+                        android:orientation="vertical"
+                        android:paddingBottom="6dp"
+                        android:paddingEnd="7dp"
+                        android:paddingStart="7dp">
+
+                        <TextView
+                            android:id="@+id/widget_qp_tile_title_7"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:shadowColor="#99000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="3"
+                            android:textColor="#FFFFFFFF"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/widget_qp_tile_artist_7"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1.5dp"
+                            android:ellipsize="end"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:shadowColor="#80000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="2"
+                            android:textColor="#C2FFFFFF"
+                            android:textSize="9.5sp" />
+                    </LinearLayout>
+                </FrameLayout>
+
+                <FrameLayout
+                    android:id="@+id/widget_qp_tile_8"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent">
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_art_8"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:importantForAccessibility="no"
+                        android:scaleType="fitXY" />
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_placeholder_8"
+                        android:layout_width="26dp"
+                        android:layout_height="26dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_vibra_wave_logo"
+                        android:tint="#59FFFFFF" />
+
+                    <ImageView
+                        android:id="@+id/widget_qp_tile_active_8"
+                        android:layout_width="6dp"
+                        android:layout_height="6dp"
+                        android:layout_gravity="top|end"
+                        android:layout_margin="7dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/vibra_widget_qp_active_dot"
+                        android:visibility="gone" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="bottom"
+                        android:orientation="vertical"
+                        android:paddingBottom="6dp"
+                        android:paddingEnd="7dp"
+                        android:paddingStart="7dp">
+
+                        <TextView
+                            android:id="@+id/widget_qp_tile_title_8"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:shadowColor="#99000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="3"
+                            android:textColor="#FFFFFFFF"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/widget_qp_tile_artist_8"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1.5dp"
+                            android:ellipsize="end"
+                            android:includeFontPadding="false"
+                            android:maxLines="1"
+                            android:shadowColor="#80000000"
+                            android:shadowDy="1"
+                            android:shadowRadius="2"
+                            android:textColor="#C2FFFFFF"
+                            android:textSize="9.5sp" />
+                    </LinearLayout>
+                </FrameLayout>
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Clean Noir empty state -->
+        <LinearLayout
+            android:id="@+id/widget_qp_empty_state"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="16dp"
+            android:visibility="gone">
+
+            <ImageView
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_vibra_wave_logo"
+                android:tint="#99FFFFFF" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:ellipsize="end"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:maxLines="2"
+                android:text="@string/vibra_widget_quick_picks_empty"
+                android:textColor="#B8FFFFFF"
+                android:textSize="13sp" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

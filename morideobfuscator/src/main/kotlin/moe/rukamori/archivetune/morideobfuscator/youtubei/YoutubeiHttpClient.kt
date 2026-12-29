@@ -26,6 +26,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.Proxy
 import java.net.SocketTimeoutException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 
@@ -149,7 +150,7 @@ internal class YoutubeiHttpClient(
         val parsed = JSONObject(requestJson)
         var url = parsed.getString("url").toHttpUrlOrNull()
             ?: return failure(FailureKind.INVALID_RESPONSE, "Invalid request URL")
-        var method = parsed.optString("method", "GET").uppercase()
+        var method = parsed.optString("method", "GET").uppercase(Locale.ROOT)
         require(method in ALLOWED_METHODS)
         validateUrl(url)
         var headers = parsed.optJSONObject("headers")
@@ -208,7 +209,7 @@ internal class YoutubeiHttpClient(
         val parsed = JSONObject(requestJson)
         var url = parsed.getString("url").toHttpUrlOrNull()
             ?: return playerSourceFailure(FailureKind.INVALID_RESPONSE, "Invalid player script URL")
-        require(parsed.optString("method", "GET").uppercase() == "GET")
+        require(parsed.optString("method", "GET").uppercase(Locale.ROOT) == "GET")
         validatePlayerScriptUrl(url)
         var headers = parsed.optJSONObject("headers")
 
@@ -324,7 +325,7 @@ internal class YoutubeiHttpClient(
 
     private fun validateUrl(url: HttpUrl) {
         require(url.isHttps)
-        val host = url.host.lowercase()
+        val host = url.host.lowercase(Locale.ROOT)
         require(ALLOWED_HOST_SUFFIXES.any { suffix -> host == suffix || host.endsWith(".$suffix") })
     }
 
@@ -344,7 +345,7 @@ internal class YoutubeiHttpClient(
         if (name.isBlank() || value.isBlank() || name.any { it == '\r' || it == '\n' } || value.any { it == '\r' || it == '\n' }) {
             return false
         }
-        val normalized = name.lowercase()
+        val normalized = name.lowercase(Locale.ROOT)
         return normalized in ALLOWED_HEADERS || normalized.startsWith("x-goog-") || normalized.startsWith("x-youtube-")
     }
 
@@ -354,7 +355,7 @@ internal class YoutubeiHttpClient(
     private fun JSONObject.withoutHeaders(excludedHeaders: Set<String>): JSONObject =
         JSONObject().also { filtered ->
             keys().forEach { name ->
-                if (name.lowercase() !in excludedHeaders) {
+                if (name.lowercase(Locale.ROOT) !in excludedHeaders) {
                     filtered.put(name, opt(name))
                 }
             }

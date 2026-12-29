@@ -87,3 +87,16 @@ data class AlgoCandidate(
     val addedAt: Long,
     val servedAt: Long?,
 )
+
+/**
+ * Persistent impression & click ledger for Home items (albums, playlists, artists, songs), keyed by
+ * [app.vibra.home.HomeFeedBlender.canonicalIdentityKey]. Tracks repeated exposures without clicks so
+ * persistently ignored items cool down and rotate out across app restarts.
+ */
+@Entity(tableName = "algo_home_impression", indices = [Index("lastShownAt")])
+data class AlgoHomeImpression(
+    @PrimaryKey val canonicalKey: String,
+    val ignoredCount: Int,
+    val lastShownAt: Long,
+    val lastClickedAt: Long?,
+)

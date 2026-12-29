@@ -45,7 +45,7 @@ class PlaybackAttemptController @Inject constructor() {
 
     internal suspend fun beforeResolution(stage: PlaybackStage) {
         if (!moe.rukamori.archivetune.BuildConfig.DEBUG) return
-        if (debugTimeout && stage == PlaybackStage.REFRESHED) kotlinx.coroutines.delay(60_000L)
+        if (debugTimeout && stage != PlaybackStage.DIRECT) kotlinx.coroutines.delay(60_000L)
         if (stage in debugFailures) throw java.io.IOException("Simulated playback source failure")
     }
 
@@ -128,7 +128,12 @@ class PlaybackAttemptController @Inject constructor() {
     }
 
     companion object {
-        const val RECOVERY_TIMEOUT_MS = 30_000L
+        const val RECOVERY_TIMEOUT_MS = 50_000L
         const val STABLE_PLAYBACK_RESET_MS = 15_000L
+        const val MAX_SIGNED_IN_TRANSITIONS = 4
+        const val MAX_ANONYMOUS_TRANSITIONS = 3
+
+        fun maxRecoveryTransitions(signedIn: Boolean): Int =
+            if (signedIn) MAX_SIGNED_IN_TRANSITIONS else MAX_ANONYMOUS_TRANSITIONS
     }
 }

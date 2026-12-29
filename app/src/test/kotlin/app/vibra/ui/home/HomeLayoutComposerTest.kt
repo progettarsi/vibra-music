@@ -1143,4 +1143,146 @@ class HomeLayoutComposerTest {
             }
         }
     }
+
+    @Test
+    fun `community section is never pinned as second block ahead of personalized shelves and filters seasonal or ignored cards`() {
+        val community =
+            moe.rukamori.archivetune.innertube.pages.HomePage.Section(
+                title = "Community playlists",
+                label = null,
+                thumbnail = null,
+                endpoint = null,
+                items = emptyList(),
+                featuredCards =
+                    listOf(
+                        moe.rukamori.archivetune.innertube.pages.HomePage.Section.FeaturedCard(
+                            id = "PL_xmas",
+                            title = "Canzoni di Natale 2026",
+                            subtitle = "YouTube Music",
+                            thumbnail = "https://img.test/xmas.jpg",
+                            endpoint = moe.rukamori.archivetune.innertube.models.BrowseEndpoint(browseId = "VLPL_xmas"),
+                            playEndpoint = null,
+                            shuffleEndpoint = null,
+                            radioEndpoint = null,
+                            itemIds = emptyList(),
+                        ),
+                        moe.rukamori.archivetune.innertube.pages.HomePage.Section.FeaturedCard(
+                            id = "PL_ignored",
+                            title = "Ignored Indie Mix",
+                            subtitle = "Community",
+                            thumbnail = "https://img.test/ign.jpg",
+                            endpoint = moe.rukamori.archivetune.innertube.models.BrowseEndpoint(browseId = "VLPL_ignored"),
+                            playEndpoint = null,
+                            shuffleEndpoint = null,
+                            radioEndpoint = null,
+                            itemIds = emptyList(),
+                        ),
+                        moe.rukamori.archivetune.innertube.pages.HomePage.Section.FeaturedCard(
+                            id = "PL_good",
+                            title = "Late Night Underground",
+                            subtitle = "Community",
+                            thumbnail = "https://img.test/good.jpg",
+                            endpoint = moe.rukamori.archivetune.innertube.models.BrowseEndpoint(browseId = "VLPL_good"),
+                            playEndpoint = null,
+                            shuffleEndpoint = null,
+                            radioEndpoint = null,
+                            itemIds = emptyList(),
+                        ),
+                    ),
+            )
+
+        val feed =
+            HomeLayoutComposer.compose(
+                HomeCompositionInput(
+                    sessionId = "comm_priority",
+                    speedDialItems =
+                        listOf(
+                            fakeSong("sd1", "Track 1", "Art 1"),
+                            fakeAlbumLocal("sd2", "Alb 2", "Art 2"),
+                            fakePlaylistLocal("sd3", "My Playlist"),
+                        ),
+                    blendedShelves =
+                        listOf(
+                            HomeShelf(
+                                key = "pers_mix",
+                                title = "Your mixes",
+                                source = HomeShelfSource.YOUTUBE,
+                                isPersonalMixShelf = true,
+                                items =
+                                    listOf(
+                                        ytMix("m1", "Supermix"),
+                                        ytMix("m2", "My Mix 1"),
+                                        ytMix("m3", "My Mix 2"),
+                                        ytMix("m4", "Discover Mix"),
+                                        ytMix("m5", "Replay Mix"),
+                                    ),
+                            ),
+                            HomeShelf(
+                                key = "pers_artists",
+                                title = "Artists",
+                                source = HomeShelfSource.YOUTUBE,
+                                items =
+                                    listOf(
+                                        ytArtist("a1", "MACE"),
+                                        ytArtist("a2", "Nayt"),
+                                        ytArtist("a3", "Lazza"),
+                                    ),
+                            ),
+                        ),
+                    communitySection = community,
+                    ignoredItemCounts = mapOf("browse:PL_ignored" to 3),
+                    ignoreCooldownThreshold = 3,
+                ),
+            )
+
+        assertTrue(feed.blocks.first() is HomeBlock.QuickAccessRow)
+        // Second block must be the personalized mix lead, NOT the community featured card.
+        val second = feed.blocks[1]
+        assertTrue("Second block should be personalized WideBleedCard, got $second", second is HomeBlock.WideBleedCard)
+        // Seasonal Christmas card and cooldown-ignored card must both be excluded; only PL_good may appear.
+        val wideCoverTitles = feed.blocks.filterIsInstance<HomeBlock.WideCoverCard>().map { it.card.title }
+        assertFalse("Seasonal Christmas community playlist must be excluded", "Canzoni di Natale 2026" in wideCoverTitles)
+        assertFalse("Ignored community playlist must be excluded", "Ignored Indie Mix" in wideCoverTitles)
+        assertTrue("Eligible non-ignored community playlist may appear later in feed", "Late Night Underground" in wideCoverTitles)
+
+        // Seasonal personal mix shelf titles must never be classified as strict personal mix shelves.
+        assertFalse(HomeLayoutComposer.isStrictPersonalMixShelfTitle("Mix per te di Natale"))
+        assertFalse(HomeLayoutComposer.isStrictPersonalMixShelfTitle("Your Christmas Mixes"))
+
+        // Append pass on the same session must not emit a second community featured card when ignored counts change.
+        val ledger = HomeFeedSessionLedger()
+        val twoEligibleCommunity =
+            community.copy(
+                featuredCards =
+                    listOf(
+                        community.featuredCards[2],
+                        community.featuredCards[2].copy(
+                            id = "PL_good_2",
+                            title = "Midnight Jazz Sessions",
+                            endpoint = moe.rukamori.archivetune.innertube.models.BrowseEndpoint(browseId = "VLPL_good_2"),
+                        ),
+                    ),
+            )
+        val pass1 =
+            ledger.composeOrAppend(
+                HomeCompositionInput(
+                    sessionId = "comm_once_session",
+                    communitySection = twoEligibleCommunity,
+                ),
+            )
+        val pass2 =
+            ledger.composeOrAppend(
+                HomeCompositionInput(
+                    sessionId = "comm_once_session",
+                    communitySection = twoEligibleCommunity,
+                    ignoredItemCounts = mapOf("browse:PL_good" to 1),
+                    sessionSeed = 99L,
+                ),
+            )
+        assertEquals(
+            "Community featured card must be emitted at most once per session across appends",
+            pass1.blocks.count { it is HomeBlock.WideCoverCard },
+            pass2.blocks.count { it is HomeBlock.WideCoverCard },
+        )
+    }
 }

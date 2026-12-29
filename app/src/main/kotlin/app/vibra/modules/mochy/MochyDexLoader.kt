@@ -36,7 +36,7 @@ object MochyDexLoader {
     private const val APK_NAME = "module.apk"
     private const val MAX_ZIP_ENTRIES = 200
     private const val MAX_APK_BYTES = 64L * 1024 * 1024
-    private const val MAX_MANIFEST_BYTES = 256 * 1024
+    private const val MAX_MANIFEST_BYTES = 1024 * 1024
 
     data class InspectedApk(
         val apkFile: File,
@@ -55,7 +55,7 @@ object MochyDexLoader {
 
     fun readManifestFromZip(context: Context, uri: Uri): Pair<String, String>? {
         return context.contentResolver.openInputStream(uri)?.use { raw ->
-            ZipInputStream(raw.buffered()).use { zip ->
+            ZipInputStream(MochyArchiveStream.unwrap(raw)).use { zip ->
                 val entry = generateSequence { zip.nextEntry }.take(MAX_ZIP_ENTRIES).firstOrNull { item ->
                     val parts = item.name.trimStart('/').split('/')
                     !item.isDirectory && parts.last() == "manifest.json" && parts.size <= 2 && parts.first() != "__MACOSX"
@@ -74,7 +74,12 @@ object MochyDexLoader {
         }
     }
 
-    fun extractAndInspectApk(context: Context, uri: Uri, zipPath: String): InspectedApk? {
+    fun extractAndInspectApk(
+        context: Context,
+        uri: Uri,
+        zipPath: String,
+        fallbackEntryClass: String? = null,
+    ): InspectedApk? {
         val cleanPath = zipPath.trimStart('/')
         if (cleanPath.isBlank() || '\\' in cleanPath || '\u0000' in cleanPath ||
             cleanPath.split('/').any { it.isEmpty() || it == "." || it == ".." }
@@ -88,7 +93,7 @@ object MochyDexLoader {
         }
         val targetApk = File(stagingDir, APK_NAME)
         val extracted = context.contentResolver.openInputStream(uri)?.use { raw ->
-            ZipInputStream(raw.buffered()).use { zip ->
+            ZipInputStream(MochyArchiveStream.unwrap(raw)).use { zip ->
                 generateSequence { zip.nextEntry }.take(MAX_ZIP_ENTRIES).firstOrNull {
                     !it.isDirectory && it.name.trimStart('/') == cleanPath
                 } ?: return null
@@ -99,7 +104,9 @@ object MochyDexLoader {
 
         val pkgInfo = getArchiveInfo(context, targetApk) ?: return null
         val entryClass = pkgInfo.applicationInfo?.metaData?.getString(ENTRY_META_KEY)
-            ?.takeIf { it.isNotBlank() } ?: return null
+            ?.takeIf { it.isNotBlank() }
+            ?: fallbackEntryClass?.takeIf { it.isNotBlank() }
+            ?: return null
         val sha256 = computeSignerSha256(pkgInfo) ?: return null
 
         return InspectedApk(
@@ -125,7 +132,7 @@ object MochyDexLoader {
             inspected.apkFile.copyTo(targetApk, overwrite = true)
             inspected.apkFile.delete()
         }
-        val loaded = load(context, folder, pinnedSha256 = inspected.certSha256)
+        val loaded = load(context, folder, pinnedSha256 = inspected.certSha256, fallbackEntryClass = inspected.entryClass)
         if (loaded == null || (expectedId != null && loaded.opened.info.id != expectedId)) {
             runCatching { loaded?.bridge?.close() }
             dir.deleteRecursively()
@@ -134,7 +141,12 @@ object MochyDexLoader {
         return loaded
     }
 
-    fun load(context: Context, folder: String, pinnedSha256: String?): LoadedDexModule? = runCatching {
+    fun load(
+        context: Context,
+        folder: String,
+        pinnedSha256: String?,
+        fallbackEntryClass: String? = null,
+    ): LoadedDexModule? = runCatching {
         val parts = folder.split('/')
         if (parts.size != 2) return null
         val dir = safeCodeDir(context, parts[0], parts[1]) ?: return null
@@ -148,7 +160,10 @@ object MochyDexLoader {
             Timber.tag(TAG).w("Refusing code module %s: signing certificate changed", folder)
             return null
         }
-        val entry = pkgInfo.applicationInfo?.metaData?.getString(ENTRY_META_KEY) ?: return null
+        val entry = pkgInfo.applicationInfo?.metaData?.getString(ENTRY_META_KEY)
+            ?.takeIf { it.isNotBlank() }
+            ?: fallbackEntryClass?.takeIf { it.isNotBlank() }
+            ?: return null
         val nativeDir = unpackNativeLibs(apk, dir)
         val optimized = File(context.codeCacheDir, "vibra_mochy_dex").apply { mkdirs() }
         val loader = DexClassLoader(

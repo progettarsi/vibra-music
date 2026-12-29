@@ -42,6 +42,9 @@ interface SpotifySyncDao {
     @Query("UPDATE spotify_playlist_link SET unlinkedByUser = 1, updatedAt = :updatedAt WHERE accountId = :accountId AND localPlaylistId = :localPlaylistId")
     suspend fun markPlaylistUnlinkedByUser(accountId: String, localPlaylistId: String, updatedAt: Long)
 
+    @Query("UPDATE spotify_playlist_link SET localPlaylistId = :toId WHERE localPlaylistId = :fromId")
+    suspend fun remapPlaylistLinkLocalId(fromId: String, toId: String)
+
     @Query("DELETE FROM spotify_playlist_link WHERE accountId = :accountId AND spotifyPlaylistId = :spotifyPlaylistId")
     suspend fun deletePlaylistLink(accountId: String, spotifyPlaylistId: String)
 
@@ -212,6 +215,21 @@ interface SpotifySyncDao {
         accountId: String,
         localPlaylistId: String,
         spotifyPlaylistId: String?,
+        since: Long,
+    ): Boolean
+
+    @Query(
+        """
+        SELECT EXISTS(
+            SELECT 1 FROM spotify_playlist_outbox
+            WHERE localPlaylistId IN (:localPlaylistIds)
+              AND blocked = 0
+              AND (completedAt IS NULL OR completedAt >= :since)
+        )
+        """,
+    )
+    suspend fun hasProtectedPlaylistOutbox(
+        localPlaylistIds: List<String>,
         since: Long,
     ): Boolean
 

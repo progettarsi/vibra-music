@@ -6,6 +6,9 @@
 package app.vibra.search
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import app.vibra.metadata.MetadataNormalization
 import moe.rukamori.archivetune.innertube.models.AlbumItem
 import moe.rukamori.archivetune.innertube.models.ArtistItem
 import moe.rukamori.archivetune.innertube.models.EpisodeItem
@@ -57,6 +60,123 @@ data class ResolvedSearchOverview(
 
 private const val TOP_RESULTS_SHELF_TITLE = "Top results"
 private val WordRegex = Regex("[\\p{L}\\p{N}]+")
+private val MultiWhitespaceRegex = Regex("\\s+")
+private val NewlineRegex = Regex("\\r\\n|[\\r\\n]")
+
+/**
+ * Single shared whitespace normalizer for search queries across Dock, SearchLayer,
+ * ViewModels, StabilityCoordinator, and Room search history.
+ */
+fun normalizeSearchWhitespace(raw: String): String =
+    raw.trim().replace(MultiWhitespaceRegex, " ")
+
+/**
+ * Escapes SQLite `LIKE` wildcard characters (`\`, `%`, `_`) using `\` as the escape character.
+ * Always pair with `ESCAPE '\'` in Room `@Query` definitions.
+ */
+fun escapeSqlLikeQuery(raw: String): String {
+    if (raw.isEmpty()) return raw
+    val out = StringBuilder(raw.length)
+    for (ch in raw) {
+        when (ch) {
+            '\\', '%', '_' -> {
+                out.append('\\')
+                out.append(ch)
+            }
+            else -> out.append(ch)
+        }
+    }
+    return out.toString()
+}
+
+/** Merges Featured and Community playlist results (Featured first, deduplicated by id). */
+fun mergeCombinedPlaylists(
+    featured: List<YTItem>,
+    community: List<YTItem>,
+): List<YTItem> {
+    if (featured.isEmpty() && community.isEmpty()) return emptyList()
+    return (featured + community).distinctBy { it.id }
+}
+
+/**
+ * Sanitizes typed or pasted search input: replaces line breaks with single spaces,
+ * truncates to [maxLength], and clamps selection/composition ranges safely.
+ */
+fun sanitizeSearchInput(
+    value: TextFieldValue,
+    maxLength: Int = 200,
+): TextFieldValue {
+    val raw = value.text
+    val hasLineBreak = raw.indexOf('\n') >= 0 || raw.indexOf('\r') >= 0
+    if (!hasLineBreak && raw.length <= maxLength) return value
+
+    val cleaned = if (hasLineBreak) raw.replace(NewlineRegex, " ") else raw
+    val truncated = if (cleaned.length > maxLength) cleaned.take(maxLength) else cleaned
+    val maxIdx = truncated.length
+    val clampedSelection =
+        TextRange(
+            start = value.selection.start.coerceIn(0, maxIdx),
+            end = value.selection.end.coerceIn(0, maxIdx),
+        )
+    val clampedComposition =
+        value.composition?.let { comp ->
+            val start = comp.start.coerceIn(0, maxIdx)
+            val end = comp.end.coerceIn(0, maxIdx)
+            if (start < end) TextRange(start, end) else null
+        }
+    return value.copy(
+        text = truncated,
+        selection = clampedSelection,
+        composition = clampedComposition,
+    )
+}
+
+/** Thread-safe LRU cache with fixed TTL used by live-search caches. */
+internal class TimedLruCache<V>(
+    private val maxEntries: Int = 20,
+    private val ttlMs: Long = 60_000L,
+    private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000 },
+) {
+    private data class Entry<V>(val atMs: Long, val value: V)
+
+    private val lock = Any()
+    private val map =
+        object : LinkedHashMap<String, Entry<V>>(maxEntries, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry<V>>) = size > maxEntries
+        }
+
+    fun get(key: String): V? =
+        synchronized(lock) {
+            val entry = map[key] ?: return null
+            if (nowMillis() - entry.atMs >= ttlMs) {
+                map.remove(key)
+                null
+            } else {
+                entry.value
+            }
+        }
+
+    fun put(
+        key: String,
+        value: V,
+    ) {
+        synchronized(lock) {
+            map[key] = Entry(nowMillis(), value)
+        }
+    }
+
+    fun remove(key: String) {
+        synchronized(lock) {
+            map.remove(key)
+        }
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            map.clear()
+        }
+    }
+}
 
 /**
  * Pure heuristic deciding whether a candidate from YouTube's "Top results" shelf is a
@@ -71,10 +191,14 @@ fun isConfidentLiveTopResult(
     candidate: YTItem,
 ): Boolean {
     val normalizedQuery = normalizeQuery(query)
-    if (normalizedQuery.length < 2) return false
+    val compactQuery = normalizedQuery.replace(" ", "")
+    if (compactQuery.length < 2) return false
 
     val normalizedTitle = normalizeQuery(candidate.title)
     if (normalizedTitle == normalizedQuery) return true
+
+    val compactTitle = normalizedTitle.replace(" ", "")
+    if (compactTitle == compactQuery) return true
 
     val titleWords = WordRegex.findAll(normalizedTitle).map { it.value }.toList()
     if (normalizedQuery.length >= 3 && titleWords.any { it == normalizedQuery }) return true
@@ -128,22 +252,29 @@ fun resolveTopResult(
 
 /**
  * Resolves the active [SearchPresentationMode] for the overlay.
+ *
+ * Keeps the user in [SearchPresentationMode.TypingWithoutTopResult] while typing so late-arriving
+ * `searchSummary` responses never hijack the viewport or discard personalized `recommendedItems`
+ * under the user's thumb; [SearchPresentationMode.ClassicResults] activates strictly on explicit
+ * submit or category filter selection.
  */
 fun resolveSearchPresentationMode(
     query: String,
     isSubmitted: Boolean,
     hasActiveCategoryFilter: Boolean,
-    liveTopResult: YTItem?,
+    @Suppress("UNUSED_PARAMETER") liveTopResult: YTItem? = null,
 ): SearchPresentationMode =
     when {
         query.isBlank() -> SearchPresentationMode.Idle
-        isSubmitted || hasActiveCategoryFilter || liveTopResult != null -> SearchPresentationMode.ClassicResults
+        isSubmitted || hasActiveCategoryFilter -> SearchPresentationMode.ClassicResults
         else -> SearchPresentationMode.TypingWithoutTopResult
     }
 
 /**
  * Organizes search items into a top result + non-duplicate categorized lists for "All" mode.
- * Excludes podcasts/episodes per Vibra's design guidelines.
+ * Preserves [recommendedItems] from autocomplete (preventing regional/trending matches seen while
+ * typing from disappearing on submit), applies optional local listening/library [affinity] boost,
+ * and excludes podcasts/episodes per Vibra's design guidelines.
  */
 fun buildSearchOverview(
     topResult: YTItem?,
@@ -152,34 +283,96 @@ fun buildSearchOverview(
     artistsFromFilter: List<YTItem> = emptyList(),
     albumsFromFilter: List<YTItem> = emptyList(),
     playlistsFromFilter: List<YTItem> = emptyList(),
+    recommendedItems: List<YTItem> = emptyList(),
+    query: String = "",
+    affinity: SearchLocalAffinity = SearchLocalAffinity.EMPTY,
 ): ResolvedSearchOverview {
     val summaryItems = summaryPage?.summaries.orEmpty().flatMap { it.items }
+    val supportedRecommended =
+        recommendedItems.filter { it is SongItem || it is ArtistItem || it is AlbumItem || it is PlaylistItem }
+
+    val allCandidatesForTop =
+        buildList {
+            addAll(supportedRecommended)
+            addAll(songsFromFilter)
+            addAll(artistsFromFilter)
+            addAll(albumsFromFilter)
+            addAll(summaryItems)
+        }.filter { it is SongItem || it is ArtistItem || it is AlbumItem || it is PlaylistItem }
+
+    val effectiveTopResult =
+        resolvePersonalizedTopResult(
+            query = query,
+            nativeTopResult = topResult,
+            candidates = allCandidatesForTop,
+            affinity = affinity,
+        )
+
+    // If a locally preferred candidate was promoted above YouTube's native topResult, retain the
+    // displaced native topResult inside its category so no result is ever dropped.
+    val displacedNativeTop =
+        topResult?.takeIf {
+            effectiveTopResult != null &&
+                (it::class != effectiveTopResult::class || it.id != effectiveTopResult.id)
+        }
 
     fun YTItem.isTop(): Boolean =
-        topResult != null && this::class == topResult::class && this.id == topResult.id
+        effectiveTopResult != null && this::class == effectiveTopResult::class && this.id == effectiveTopResult.id
+
+    val recommendedSongs = supportedRecommended.filterIsInstance<SongItem>()
+    val recommendedArtists = supportedRecommended.filterIsInstance<ArtistItem>()
+    val recommendedAlbums = supportedRecommended.filterIsInstance<AlbumItem>()
+    val recommendedPlaylists = supportedRecommended.filterIsInstance<PlaylistItem>()
 
     val songs =
-        (songsFromFilter.filterIsInstance<SongItem>() + summaryItems.filterIsInstance<SongItem>())
-            .distinctBy { it.id }
-            .filterNot { it.isTop() }
+        boostByLocalAffinity(
+            query = query,
+            items =
+                buildList {
+                    addAll(recommendedSongs)
+                    (displacedNativeTop as? SongItem)?.let(::add)
+                    addAll(songsFromFilter.filterIsInstance<SongItem>())
+                    addAll(summaryItems.filterIsInstance<SongItem>())
+                }.distinctBy { it.id }.filterNot { it.isTop() },
+            affinity = affinity,
+        )
 
     val artists =
-        (artistsFromFilter.filterIsInstance<ArtistItem>() + summaryItems.filterIsInstance<ArtistItem>())
-            .distinctBy { it.id }
-            .filterNot { it.isTop() }
+        boostByLocalAffinity(
+            query = query,
+            items =
+                buildList {
+                    addAll(recommendedArtists)
+                    (displacedNativeTop as? ArtistItem)?.let(::add)
+                    addAll(artistsFromFilter.filterIsInstance<ArtistItem>())
+                    addAll(summaryItems.filterIsInstance<ArtistItem>())
+                }.distinctBy { it.id }.filterNot { it.isTop() },
+            affinity = affinity,
+        )
 
     val albums =
-        (albumsFromFilter.filterIsInstance<AlbumItem>() + summaryItems.filterIsInstance<AlbumItem>())
-            .distinctBy { it.id }
-            .filterNot { it.isTop() }
+        boostByLocalAffinity(
+            query = query,
+            items =
+                buildList {
+                    addAll(recommendedAlbums)
+                    (displacedNativeTop as? AlbumItem)?.let(::add)
+                    addAll(albumsFromFilter.filterIsInstance<AlbumItem>())
+                    addAll(summaryItems.filterIsInstance<AlbumItem>())
+                }.distinctBy { it.id }.filterNot { it.isTop() },
+            affinity = affinity,
+        )
 
     val playlists =
-        (playlistsFromFilter.filterIsInstance<PlaylistItem>() + summaryItems.filterIsInstance<PlaylistItem>())
-            .distinctBy { it.id }
-            .filterNot { it.isTop() }
+        buildList {
+            addAll(recommendedPlaylists)
+            (displacedNativeTop as? PlaylistItem)?.let(::add)
+            addAll(playlistsFromFilter.filterIsInstance<PlaylistItem>())
+            addAll(summaryItems.filterIsInstance<PlaylistItem>())
+        }.distinctBy { it.id }.filterNot { it.isTop() }
 
     return ResolvedSearchOverview(
-        topResult = topResult,
+        topResult = effectiveTopResult,
         songs = songs,
         artists = artists,
         albums = albums,
@@ -188,18 +381,27 @@ fun buildSearchOverview(
 }
 
 /**
- * Merges quick direct matches while typing (recommended items from suggestions + summary items),
- * filtering out podcasts/episodes and deduplicating by class + id.
+ * Merges quick direct matches while typing, keeping autocomplete [recommendedItems] stably ahead
+ * of late-arriving [summaryItems] so visible regional/trending matches never get pushed off-screen
+ * when `searchSummary` arrives 250ms later, while lifting matching local library/listened items.
  */
 fun buildTypingQuickMatches(
     recommendedItems: List<YTItem>,
     summaryItems: List<YTItem>,
     limit: Int = 4,
-): List<YTItem> =
-    (recommendedItems + summaryItems)
-        .filter { it is SongItem || it is ArtistItem || it is AlbumItem || it is PlaylistItem }
-        .distinctBy { it::class to it.id }
-        .take(limit)
+    query: String = "",
+    affinity: SearchLocalAffinity = SearchLocalAffinity.EMPTY,
+): List<YTItem> {
+    val supportedRecommended =
+        recommendedItems.filter { it is SongItem || it is ArtistItem || it is AlbumItem || it is PlaylistItem }
+    val supportedSummary =
+        summaryItems.filter { it is SongItem || it is ArtistItem || it is AlbumItem || it is PlaylistItem }
+    val merged =
+        (supportedRecommended + supportedSummary)
+            .distinctBy { it::class to it.id }
+    val personalized = boostByLocalAffinity(query = query, items = merged, affinity = affinity)
+    return personalized.take(limit)
+}
 
 /**
  * Formats contextual metadata for a search item row or top result card:
@@ -213,4 +415,27 @@ fun formatSearchSubtitle(
     return if (detail.isEmpty()) kindLabel else "$kindLabel · $detail"
 }
 
-private fun normalizeQuery(raw: String): String = raw.trim().replace(Regex("\\s+"), " ").lowercase()
+/** Stable type-scoped key for [app.vibra.ui.components.VibraArtwork] so recycled rows never reuse stale covers. */
+fun searchArtworkEntityKey(item: YTItem): String = "${item::class.simpleName}:${item.id}"
+
+/** Stable entity key for external audio catalog tracks rendered in Search. */
+fun searchArtworkEntityKey(track: app.vibra.modules.core.ExternalCatalogTrack): String =
+    "ext:${track.moduleId}:${track.trackId}"
+
+/** Stable entity key for recently opened search media items. */
+fun searchArtworkEntityKey(item: RecentSearchMediaItem): String =
+    "recent:${item.kind.name}:${item.id}"
+
+/**
+ * Mood discovery cards appear in Idle and All overview modes only — never at the bottom of
+ * paginated filtered tabs where `loadMore()` would repeatedly jump them downward.
+ */
+fun shouldShowSearchMoodGrid(
+    mode: SearchPresentationMode,
+    hasActiveCategoryFilter: Boolean,
+): Boolean =
+    mode == SearchPresentationMode.Idle ||
+        (mode == SearchPresentationMode.ClassicResults && !hasActiveCategoryFilter)
+
+/** Unicode NFKD normalization stripping diacritics and punctuation/symbols with Locale.ROOT. */
+internal fun normalizeQuery(raw: String): String = MetadataNormalization.normalizeArtist(raw)

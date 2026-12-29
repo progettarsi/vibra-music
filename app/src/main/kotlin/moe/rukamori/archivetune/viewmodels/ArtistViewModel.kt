@@ -8,6 +8,7 @@
 package moe.rukamori.archivetune.viewmodels
 
 import android.content.Context
+import android.net.Uri
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.SavedStateHandle
@@ -119,6 +120,7 @@ class ArtistViewModel
         private val detailPageCache: app.vibra.cache.DetailPageCache,
         private val enrichmentRegistry: app.vibra.metadata.MetadataEnrichmentRegistry,
         private val hybridAlbumResolver: app.vibra.hybrid.HybridAlbumResolver,
+        private val customArtistLogoStore: app.vibra.canvas.CustomArtistLogoStore,
         savedStateHandle: SavedStateHandle,
     ) : ViewModel() {
         val artistId = savedStateHandle.get<String>("artistId")!!
@@ -145,8 +147,16 @@ class ArtistViewModel
                             accent = entry.accentColor,
                         )
                     }
+        private val initialCustomLogo: TitleLogo? = customArtistLogoStore.cached(artistId)
         private val initialCachedLogo: TitleLogo? =
             initialCachedName?.takeIf { it.isNotBlank() }?.let { ArtistLogoRepository.shared.cached(artistId, it) }
+
+        private val _customLogo = MutableStateFlow<TitleLogo?>(initialCustomLogo)
+        val hasCustomLogo: StateFlow<Boolean> =
+            _customLogo
+                .map { it != null }
+                .distinctUntilChanged()
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initialCustomLogo != null)
 
         private val _artistPage =
             MutableStateFlow<ArtistPage?>(
@@ -178,10 +188,17 @@ class ArtistViewModel
                 .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), secondaryCoalescer.state.value.appleArt)
 
         val artistLogo: StateFlow<TitleLogo?> =
-            secondaryCoalescer.state
-                .map { it.artistLogo }
-                .distinctUntilChanged()
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), secondaryCoalescer.state.value.artistLogo)
+            combine(
+                _customLogo,
+                secondaryCoalescer.state.map { it.artistLogo }.distinctUntilChanged(),
+            ) { custom, remote ->
+                custom ?: remote
+            }.distinctUntilChanged()
+                .stateIn(
+                    viewModelScope,
+                    SharingStarted.WhileSubscribed(5_000),
+                    initialCustomLogo ?: secondaryCoalescer.state.value.artistLogo,
+                )
 
         // Vibra: upcoming announced release (iTunes pre-order + MusicBrainz fallback)
         val upcomingRelease: StateFlow<UpcomingRelease?> =
@@ -206,6 +223,8 @@ class ArtistViewModel
         private val eventChannel = Channel<ArtistEvent>(capacity = Channel.BUFFERED)
         val events = eventChannel.receiveAsFlow()
         private var blockJob: Job? = null
+        private var customLogoJob: Job? = null
+        private var lastEnrichmentInput: ArtistEnrichmentInput? = null
 
         val libraryArtist =
             database
@@ -256,6 +275,14 @@ class ArtistViewModel
                 .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
         init {
+            // Vibra: load device-local custom artist logo if saved for this artist
+            viewModelScope.launch {
+                val savedCustom = customArtistLogoStore.load(artistId)
+                if (savedCustom != null && _customLogo.value == null) {
+                    _customLogo.value = savedCustom
+                }
+            }
+
             viewModelScope.launch {
                 context.dataStore.data
                     .map { preferences ->
@@ -346,6 +373,7 @@ class ArtistViewModel
                     val key = "${input.artistName}|${input.catalogueTitles.size}|${input.channelIds.size}"
                     if (key == lastEnrichedKey) return@collect
                     lastEnrichedKey = key
+                    lastEnrichmentInput = input
                     launchEnrichment(input)
                 }
             }
@@ -408,17 +436,19 @@ class ArtistViewModel
                         secondaryCoalescer.commitBackground { it.copy(upcomingRelease = upcoming) }
                     }
 
-                    val logo =
-                        ArtistLogoRepository.shared.logoFor(
-                            browseId = artistId,
-                            artistName = input.artistName,
-                            appleLogoUrl = art?.logoUrl,
-                            appleLogoAspect = art?.logoAspect ?: 2.5f,
-                            youtubeChannelIds = input.channelIds,
-                            appleArtistId = art?.appleArtistId,
-                        )
-                    if (logo != null) {
-                        secondaryCoalescer.commitBackground { it.copy(artistLogo = logo) }
+                    if (_customLogo.value == null) {
+                        val logo =
+                            ArtistLogoRepository.shared.logoFor(
+                                browseId = artistId,
+                                artistName = input.artistName,
+                                appleLogoUrl = art?.logoUrl,
+                                appleLogoAspect = art?.logoAspect ?: 2.5f,
+                                youtubeChannelIds = input.channelIds,
+                                appleArtistId = art?.appleArtistId,
+                            )
+                        if (logo != null) {
+                            secondaryCoalescer.commitBackground { it.copy(artistLogo = logo) }
+                        }
                     }
                 }
         }
@@ -576,6 +606,48 @@ class ArtistViewModel
                 ArtistAction.CopyLink -> artistShareLink()?.let { eventChannel.trySend(ArtistEvent.CopyLink(it)) }
                 ArtistAction.ToggleBlock -> toggleBlocked()
             }
+        }
+
+        // Vibra: import a device-local image as custom artist logo / signature
+        fun importCustomLogo(uri: Uri) {
+            customLogoJob?.cancel()
+            customLogoJob =
+                viewModelScope.launch {
+                    val saved = customArtistLogoStore.saveFromUri(artistId, uri)
+                    if (saved != null) {
+                        _customLogo.value = saved
+                        eventChannel.send(ArtistEvent.ShowMessage(R.string.vibra_artist_logo_saved))
+                    } else {
+                        eventChannel.send(ArtistEvent.ShowMessage(R.string.vibra_artist_logo_import_error))
+                    }
+                }
+        }
+
+        // Vibra: remove the device-local custom logo and fall back to default logo / text title
+        fun removeCustomLogo() {
+            customLogoJob?.cancel()
+            customLogoJob =
+                viewModelScope.launch {
+                    customArtistLogoStore.remove(artistId)
+                    _customLogo.value = null
+                    eventChannel.send(ArtistEvent.ShowMessage(R.string.vibra_artist_logo_removed))
+                    if (secondaryCoalescer.state.value.artistLogo == null) {
+                        val input = lastEnrichmentInput ?: return@launch
+                        val art = secondaryCoalescer.state.value.appleArt
+                        val logo =
+                            ArtistLogoRepository.shared.logoFor(
+                                browseId = artistId,
+                                artistName = input.artistName,
+                                appleLogoUrl = art?.logoUrl,
+                                appleLogoAspect = art?.logoAspect ?: 2.5f,
+                                youtubeChannelIds = input.channelIds,
+                                appleArtistId = art?.appleArtistId,
+                            )
+                        if (logo != null) {
+                            secondaryCoalescer.commitBackground { it.copy(artistLogo = logo) }
+                        }
+                    }
+                }
         }
 
         private fun toggleBlocked() {

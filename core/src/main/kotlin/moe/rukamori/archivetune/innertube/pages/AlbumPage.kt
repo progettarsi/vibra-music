@@ -384,13 +384,13 @@ data class AlbumPage(
 
         private fun findDuration(renderer: MusicResponsiveListItemRenderer): Int? {
             renderer.fixedColumns?.forEach { column ->
-                column.musicResponsiveListItemFlexColumnRenderer.text?.runs?.forEach { run ->
+                column.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.forEach { run ->
                     run.text.parseTime()?.let { return it }
                 }
             }
 
             renderer.flexColumns.forEach { column ->
-                column.musicResponsiveListItemFlexColumnRenderer.text?.runs?.forEach { run ->
+                column.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.forEach { run ->
                     run.text.parseTime()?.let { return it }
                 }
             }
@@ -402,7 +402,8 @@ data class AlbumPage(
             renderer.flexColumns
                 .asSequence()
                 .flatMap { column ->
-                    column.musicResponsiveListItemFlexColumnRenderer.text
+                    column.musicResponsiveListItemFlexColumnRenderer
+                        ?.text
                         ?.runs
                         .orEmpty()
                         .asSequence()

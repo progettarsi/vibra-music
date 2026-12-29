@@ -8,10 +8,14 @@
 package moe.rukamori.archivetune.viewmodels
 
 import android.net.Uri
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import app.vibra.equalizer.VibraEqualizerPresets
+import app.vibra.equalizer.dsp.EqDspParams
 import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,22 +26,20 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.equalizer.ApplyEqualizerPresetUseCase
 import moe.rukamori.archivetune.equalizer.EqualizerConfiguration
-import moe.rukamori.archivetune.equalizer.EqualizerControlMode
-import moe.rukamori.archivetune.equalizer.EqualizerTone
 import moe.rukamori.archivetune.equalizer.ManageEqualizerProfilesUseCase
 import moe.rukamori.archivetune.equalizer.ObserveEqualizerUseCase
 import moe.rukamori.archivetune.equalizer.UpdateEqualizerUseCase
-import moe.rukamori.archivetune.equalizer.equalizerToneIndices
-import moe.rukamori.archivetune.equalizer.resampleLevels
 import moe.rukamori.archivetune.playback.EqProfile
-import javax.inject.Inject
 
 sealed interface EqualizerScreenState {
     data object Loading : EqualizerScreenState
@@ -45,8 +47,6 @@ sealed interface EqualizerScreenState {
     data class Success(
         val model: EqualizerUiModel,
     ) : EqualizerScreenState
-
-    data object Empty : EqualizerScreenState
 
     data class Error(
         val messageResId: Int,
@@ -56,10 +56,8 @@ sealed interface EqualizerScreenState {
 @Immutable
 data class EqualizerUiModel(
     val enabled: Boolean,
-    val controlMode: EqualizerControlMode,
     val selectedProfileId: String,
     val presets: EqualizerPresetUiModels,
-    val tones: EqualizerToneUiModels,
     val bands: EqualizerBandUiModels,
     val minimumBandLevelMb: Int,
     val maximumBandLevelMb: Int,
@@ -70,6 +68,7 @@ data class EqualizerUiModel(
     val virtualizerEnabled: Boolean,
     val virtualizerStrength: Int,
     val autoHeadroomEnabled: Boolean,
+    val isCastActive: Boolean,
     val profiles: EqualizerProfileUiModels,
     val saveProfileDialog: SaveEqualizerProfileUiModel,
     val manageProfilesVisible: Boolean,
@@ -87,23 +86,8 @@ data class EqualizerPresetUiModels(
 @Immutable
 data class EqualizerPresetUiModel(
     val id: String,
-    val name: String?,
+    @StringRes val nameResId: Int,
     val isSelected: Boolean,
-)
-
-@Immutable
-data class EqualizerToneUiModels(
-    private val values: List<EqualizerToneUiModel>,
-) {
-    val size: Int get() = values.size
-
-    operator fun get(index: Int): EqualizerToneUiModel = values[index]
-}
-
-@Immutable
-data class EqualizerToneUiModel(
-    val tone: EqualizerTone,
-    val levelMb: Int,
 )
 
 @Immutable
@@ -159,10 +143,11 @@ sealed interface EqualizerEffect {
 
 private data class EqualizerDraft(
     val bandLevelsMb: List<Int>? = null,
-    val toneLevelsMb: Map<EqualizerTone, Int> = emptyMap(),
     val outputGainMb: Int? = null,
     val bassBoostStrength: Int? = null,
+    val bassBoostEnabled: Boolean? = null,
     val virtualizerStrength: Int? = null,
+    val virtualizerEnabled: Boolean? = null,
 )
 
 private sealed interface EqualizerConfigurationResult {
@@ -192,18 +177,24 @@ class EqualizerViewModel
         private val manageProfilesVisible = MutableStateFlow(false)
         private var pendingExportProfileId: String? = null
 
+        @Volatile
+        private var latestConfiguration: EqualizerConfiguration? = null
+
+        // Vibra: WhileSubscribed(5_000) + Dispatchers.Default + distinctUntilChanged per PERFORMANCE_ANDROID.md §6.
         private val configurationResult: StateFlow<EqualizerConfigurationResult> =
             observeEqualizer()
+                .onEach { latestConfiguration = it }
                 .map<EqualizerConfiguration, EqualizerConfigurationResult> { configuration ->
                     EqualizerConfigurationResult.Data(configuration)
-                }
-                .catch { throwable ->
+                }.catch { throwable ->
                     if (throwable is CancellationException) throw throwable
                     emit(EqualizerConfigurationResult.Error)
-                }.stateIn(viewModelScope, SharingStarted.Eagerly, EqualizerConfigurationResult.Loading)
+                }.flowOn(Dispatchers.Default)
+                .distinctUntilChanged()
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EqualizerConfigurationResult.Loading)
 
         private val configuration: EqualizerConfiguration?
-            get() = (configurationResult.value as? EqualizerConfigurationResult.Data)?.configuration
+            get() = (configurationResult.value as? EqualizerConfigurationResult.Data)?.configuration ?: latestConfiguration
 
         private var bandCommitJob: Job? = null
         private var outputGainCommitJob: Job? = null
@@ -211,7 +202,12 @@ class EqualizerViewModel
         private var virtualizerCommitJob: Job? = null
 
         val state: StateFlow<EqualizerScreenState> =
-            combine(configurationResult, draft, saveDialog, manageProfilesVisible) { result, currentDraft, profileDialog, profilesVisible ->
+            combine(
+                configurationResult,
+                draft,
+                saveDialog,
+                manageProfilesVisible,
+            ) { result, currentDraft, profileDialog, profilesVisible ->
                 when (result) {
                     EqualizerConfigurationResult.Loading -> {
                         EqualizerScreenState.Loading
@@ -222,52 +218,38 @@ class EqualizerViewModel
                     }
 
                     is EqualizerConfigurationResult.Data -> {
-                        val config = result.configuration
-                        if (config.capabilities == null || config.capabilities.bandCount <= 0) {
-                            EqualizerScreenState.Empty
-                        } else {
-                            EqualizerScreenState.Success(
-                                config.toUiModel(
-                                    draft = currentDraft,
-                                    saveDialog = profileDialog,
-                                    manageProfilesVisible = profilesVisible,
-                                ),
-                            )
-                        }
+                        EqualizerScreenState.Success(
+                            result.configuration.toUiModel(
+                                draft = currentDraft,
+                                saveDialog = profileDialog,
+                                manageProfilesVisible = profilesVisible,
+                            ),
+                        )
                     }
                 }
-            }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EqualizerScreenState.Loading)
+            }.flowOn(Dispatchers.Default)
+                .distinctUntilChanged()
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), EqualizerScreenState.Loading)
 
-        fun setEnabled(enabled: Boolean) = launchUpdate { updateEqualizer.setEnabled(enabled) }
-
-        fun setControlMode(mode: EqualizerControlMode) = launchUpdate { updateEqualizer.setControlMode(mode) }
+        fun setEnabled(enabled: Boolean) {
+            configuration?.let { config ->
+                updateEqualizer.previewLive(config.withDraft(draft.value).settings.copy(enabled = enabled))
+            }
+            launchUpdate { updateEqualizer.setEnabled(enabled) }
+        }
 
         fun applyPreset(presetId: String) {
+            val preset = VibraEqualizerPresets.findById(presetId) ?: return
             draft.value = EqualizerDraft()
-            if (!applyPreset.invoke(presetId)) {
-                effectsFlow.tryEmit(EqualizerEffect.ShowMessage(R.string.eq_waiting_for_audio_session))
-            }
-        }
-
-        fun updateToneDraft(
-            tone: EqualizerTone,
-            valueMb: Int,
-        ) {
-            val config = configuration ?: return
-            draft.update { current ->
-                val configWithDraft = config.withDraft(current)
-                current.copy(
-                    bandLevelsMb = updateEqualizer.adjustToneBands(tone, valueMb, configWithDraft),
-                    toneLevelsMb = current.toneLevelsMb + (tone to valueMb),
+            configuration?.let { config ->
+                updateEqualizer.previewLive(
+                    config.settings.copy(
+                        enabled = true,
+                        bandLevelsMb = preset.bandLevelsMb,
+                    ),
                 )
             }
-        }
-
-        fun commitTone(tone: EqualizerTone) {
-            val levels = draft.value.bandLevelsMb ?: return
-            draft.update { it.copy(toneLevelsMb = it.toneLevelsMb - tone) }
-            bandCommitJob?.cancel()
-            bandCommitJob = launchUpdate { updateEqualizer.updateBandLevels(levels) }
+            launchUpdate { applyPreset.invoke(presetId) }
         }
 
         fun updateBandDraft(
@@ -275,61 +257,161 @@ class EqualizerViewModel
             valueMb: Int,
         ) {
             val config = configuration ?: return
-            val capabilities = config.capabilities ?: return
+            val capabilities = config.capabilities
+            if (index !in 0 until capabilities.bandCount) return
+            val clamped = valueMb.coerceIn(capabilities.minBandLevelMb, capabilities.maxBandLevelMb)
+            var nextDraftSnapshot = draft.value
             draft.update { current ->
                 val levels =
-                    resampleLevels(
-                        levelsMb = current.bandLevelsMb ?: config.settings.bandLevelsMb,
-                        targetCount = capabilities.bandCount,
-                    ).toMutableList()
-                if (index in levels.indices) levels[index] = valueMb
-                current.copy(bandLevelsMb = levels)
+                    VibraEqualizerPresets
+                        .resampleBandLevelsByFrequency(
+                            sourceFreqsHz = emptyList(),
+                            sourceLevelsMb = current.bandLevelsMb ?: config.settings.bandLevelsMb,
+                            targetFreqsHz = capabilities.centerFreqHz,
+                        ).toMutableList()
+                levels[index] = clamped
+                current.copy(bandLevelsMb = levels).also { nextDraftSnapshot = it }
             }
+            updateEqualizer.previewLive(config.withDraft(nextDraftSnapshot).settings)
         }
 
         fun commitBands() {
             val levels = draft.value.bandLevelsMb ?: return
             bandCommitJob?.cancel()
-            bandCommitJob = launchUpdate { updateEqualizer.updateBandLevels(levels) }
+            bandCommitJob =
+                launchUpdate {
+                    updateEqualizer.updateBandLevels(levels)
+                    // Clear draft only if no newer drag superseded the committed value.
+                    draft.update { current ->
+                        if (current.bandLevelsMb == levels) current.copy(bandLevelsMb = null) else current
+                    }
+                }
         }
 
-        fun resetBands() {
-            val config = configuration ?: return
+        fun resetAll() {
             draft.value = EqualizerDraft()
-            launchUpdate { updateEqualizer.resetBands(config) }
+            configuration?.let { config ->
+                updateEqualizer.previewLive(
+                    config.settings.copy(
+                        bandLevelsMb = List(EqDspParams.BAND_COUNT) { 0 },
+                        bassBoostEnabled = false,
+                        bassBoostStrength = 0,
+                        virtualizerEnabled = false,
+                        virtualizerStrength = 0,
+                        outputGainEnabled = false,
+                        outputGainMb = 0,
+                    ),
+                )
+            }
+            launchUpdate { updateEqualizer.resetAll() }
         }
 
-        fun setOutputGainEnabled(enabled: Boolean) = launchUpdate { updateEqualizer.setOutputGainEnabled(enabled) }
+        fun setOutputGainEnabled(enabled: Boolean) {
+            configuration?.let { config ->
+                updateEqualizer.previewLive(
+                    config.withDraft(draft.value).settings.copy(outputGainEnabled = enabled),
+                )
+            }
+            launchUpdate { updateEqualizer.setOutputGainEnabled(enabled) }
+        }
 
-        fun updateOutputGainDraft(valueMb: Int) = draft.update { it.copy(outputGainMb = valueMb) }
+        fun updateOutputGainDraft(valueMb: Int) {
+            val clamped = valueMb.coerceIn(EqDspParams.MIN_BAND_LEVEL_MB, EqDspParams.MAX_BAND_LEVEL_MB)
+            var nextDraftSnapshot = draft.value
+            draft.update { current ->
+                current.copy(outputGainMb = clamped).also { nextDraftSnapshot = it }
+            }
+            configuration?.let { config ->
+                updateEqualizer.previewLive(config.withDraft(nextDraftSnapshot).settings)
+            }
+        }
 
         fun commitOutputGain() {
             val value = draft.value.outputGainMb ?: return
             outputGainCommitJob?.cancel()
-            outputGainCommitJob = launchUpdate { updateEqualizer.setOutputGainMb(value) }
+            outputGainCommitJob =
+                launchUpdate {
+                    updateEqualizer.setOutputGainMb(value)
+                    draft.update { current ->
+                        if (current.outputGainMb == value) current.copy(outputGainMb = null) else current
+                    }
+                }
         }
 
-        fun setBassBoostEnabled(enabled: Boolean) = launchUpdate { updateEqualizer.setBassBoostEnabled(enabled) }
-
-        fun updateBassBoostDraft(value: Int) = draft.update { it.copy(bassBoostStrength = value) }
+        fun updateBassBoostDraft(value: Int) {
+            val clamped = value.coerceIn(0, 1000)
+            val enabled = clamped > 0
+            var nextDraftSnapshot = draft.value
+            draft.update { current ->
+                current
+                    .copy(
+                        bassBoostStrength = clamped,
+                        bassBoostEnabled = enabled,
+                    ).also { nextDraftSnapshot = it }
+            }
+            configuration?.let { config ->
+                updateEqualizer.previewLive(config.withDraft(nextDraftSnapshot).settings)
+            }
+        }
 
         fun commitBassBoost() {
             val value = draft.value.bassBoostStrength ?: return
+            val enabled = draft.value.bassBoostEnabled ?: (value > 0)
             bassBoostCommitJob?.cancel()
-            bassBoostCommitJob = launchUpdate { updateEqualizer.setBassBoostStrength(value) }
+            bassBoostCommitJob =
+                launchUpdate {
+                    updateEqualizer.setBassBoost(enabled, value)
+                    draft.update { current ->
+                        if (current.bassBoostStrength == value && current.bassBoostEnabled == enabled) {
+                            current.copy(bassBoostStrength = null, bassBoostEnabled = null)
+                        } else {
+                            current
+                        }
+                    }
+                }
         }
 
-        fun setVirtualizerEnabled(enabled: Boolean) = launchUpdate { updateEqualizer.setVirtualizerEnabled(enabled) }
-
-        fun updateVirtualizerDraft(value: Int) = draft.update { it.copy(virtualizerStrength = value) }
+        fun updateVirtualizerDraft(value: Int) {
+            val clamped = value.coerceIn(0, 1000)
+            val enabled = clamped > 0
+            var nextDraftSnapshot = draft.value
+            draft.update { current ->
+                current
+                    .copy(
+                        virtualizerStrength = clamped,
+                        virtualizerEnabled = enabled,
+                    ).also { nextDraftSnapshot = it }
+            }
+            configuration?.let { config ->
+                updateEqualizer.previewLive(config.withDraft(nextDraftSnapshot).settings)
+            }
+        }
 
         fun commitVirtualizer() {
             val value = draft.value.virtualizerStrength ?: return
+            val enabled = draft.value.virtualizerEnabled ?: (value > 0)
             virtualizerCommitJob?.cancel()
-            virtualizerCommitJob = launchUpdate { updateEqualizer.setVirtualizerStrength(value) }
+            virtualizerCommitJob =
+                launchUpdate {
+                    updateEqualizer.setVirtualizer(enabled, value)
+                    draft.update { current ->
+                        if (current.virtualizerStrength == value && current.virtualizerEnabled == enabled) {
+                            current.copy(virtualizerStrength = null, virtualizerEnabled = null)
+                        } else {
+                            current
+                        }
+                    }
+                }
         }
 
-        fun setAutoHeadroomEnabled(enabled: Boolean) = launchUpdate { updateEqualizer.setAutoHeadroomEnabled(enabled) }
+        fun setAutoHeadroomEnabled(enabled: Boolean) {
+            configuration?.let { config ->
+                updateEqualizer.previewLive(
+                    config.withDraft(draft.value).settings.copy(autoHeadroomEnabled = enabled),
+                )
+            }
+            launchUpdate { updateEqualizer.setAutoHeadroomEnabled(enabled) }
+        }
 
         fun showSaveProfileDialog() {
             saveDialog.value = SaveEqualizerProfileUiModel(visible = true)
@@ -366,6 +448,27 @@ class EqualizerViewModel
             val profile = findProfile(profileId) ?: return
             draft.value = EqualizerDraft()
             manageProfilesVisible.value = false
+            configuration?.let { config ->
+                val resampled =
+                    VibraEqualizerPresets.resampleBandLevelsByFrequency(
+                        sourceFreqsHz = profile.bandCenterFreqHz,
+                        sourceLevelsMb = profile.bandLevelsMb,
+                        targetFreqsHz = config.capabilities.centerFreqHz,
+                    )
+                updateEqualizer.previewLive(
+                    config.settings.copy(
+                        enabled = true,
+                        bandLevelsMb = resampled,
+                        outputGainMb = profile.outputGainMb.coerceIn(EqDspParams.MIN_BAND_LEVEL_MB, EqDspParams.MAX_BAND_LEVEL_MB),
+                        outputGainEnabled = profile.outputGainEnabled ?: (profile.outputGainMb != 0),
+                        bassBoostStrength = profile.bassBoostStrength.coerceIn(0, 1000),
+                        bassBoostEnabled = profile.bassBoostEnabled ?: (profile.bassBoostStrength != 0),
+                        virtualizerStrength = profile.virtualizerStrength.coerceIn(0, 1000),
+                        virtualizerEnabled = profile.virtualizerEnabled ?: (profile.virtualizerStrength != 0),
+                        autoHeadroomEnabled = profile.autoHeadroomEnabled,
+                    ),
+                )
+            }
             launchUpdate { manageProfiles.apply(profile) }
         }
 
@@ -425,7 +528,9 @@ private fun EqualizerConfiguration.withDraft(draft: EqualizerDraft): EqualizerCo
                 bandLevelsMb = draft.bandLevelsMb ?: settings.bandLevelsMb,
                 outputGainMb = draft.outputGainMb ?: settings.outputGainMb,
                 bassBoostStrength = draft.bassBoostStrength ?: settings.bassBoostStrength,
+                bassBoostEnabled = draft.bassBoostEnabled ?: settings.bassBoostEnabled,
                 virtualizerStrength = draft.virtualizerStrength ?: settings.virtualizerStrength,
+                virtualizerEnabled = draft.virtualizerEnabled ?: settings.virtualizerEnabled,
             ),
     )
 
@@ -434,27 +539,25 @@ private fun EqualizerConfiguration.toUiModel(
     saveDialog: SaveEqualizerProfileUiModel,
     manageProfilesVisible: Boolean,
 ): EqualizerUiModel {
-    val capabilities = requireNotNull(capabilities)
     val settings = withDraft(draft).settings
-    val bandLevels = resampleLevels(settings.bandLevelsMb, capabilities.bandCount)
-    val toneModels =
-        EqualizerTone.entries.map { tone ->
-            val indices = equalizerToneIndices(tone, capabilities.centerFreqHz, capabilities.bandCount)
-            val average = indices.sumOf { bandLevels[it] } / indices.size
-            EqualizerToneUiModel(tone, draft.toneLevelsMb[tone] ?: average)
-        }
+    val bandLevels =
+        VibraEqualizerPresets.resampleBandLevelsByFrequency(
+            sourceFreqsHz = emptyList(),
+            sourceLevelsMb = settings.bandLevelsMb,
+            targetFreqsHz = capabilities.centerFreqHz,
+        )
     val presets =
-        listOf(EqualizerPresetUiModel("flat", null, selectedProfileId == "flat")) +
-            capabilities.systemPresets.mapIndexed { index, name ->
-                val id = "system:$index"
-                EqualizerPresetUiModel(id, name, selectedProfileId == id)
-            }
+        VibraEqualizerPresets.presets.map { preset ->
+            EqualizerPresetUiModel(
+                id = preset.id,
+                nameResId = preset.nameResId,
+                isSelected = selectedProfileId == preset.id,
+            )
+        }
     return EqualizerUiModel(
         enabled = settings.enabled,
-        controlMode = controlMode,
         selectedProfileId = selectedProfileId,
         presets = EqualizerPresetUiModels(presets),
-        tones = EqualizerToneUiModels(toneModels),
         bands =
             EqualizerBandUiModels(
                 List(capabilities.bandCount) { index ->
@@ -470,6 +573,7 @@ private fun EqualizerConfiguration.toUiModel(
         virtualizerEnabled = settings.virtualizerEnabled,
         virtualizerStrength = settings.virtualizerStrength,
         autoHeadroomEnabled = settings.autoHeadroomEnabled,
+        isCastActive = isCastActive,
         profiles =
             EqualizerProfileUiModels(
                 profiles.map { profile ->

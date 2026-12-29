@@ -79,7 +79,6 @@ import moe.rukamori.archivetune.ui.component.EmptyPlaceholder
 import moe.rukamori.archivetune.ui.component.LocalMenuState
 import moe.rukamori.archivetune.ui.menu.SelectionSongMenu
 import moe.rukamori.archivetune.ui.menu.SongMenu
-import moe.rukamori.archivetune.ui.screens.downloads.DownloadLibraryScreen
 import moe.rukamori.archivetune.ui.utils.HeaderDownloadItem
 import moe.rukamori.archivetune.ui.utils.HeaderDownloadState
 import moe.rukamori.archivetune.ui.utils.ItemWrapper
@@ -99,7 +98,8 @@ fun AutoPlaylistScreen(
     viewModel: AutoPlaylistViewModel = hiltViewModel(),
 ) {
     if (viewModel.playlist == "downloaded") {
-        DownloadLibraryScreen(navController = navController)
+        // Vibra: Noir Moderno 120 Hz downloads library replaces legacy engine screen.
+        app.vibra.ui.downloads.VibraDownloadLibraryScreen(navController = navController)
         return
     }
 

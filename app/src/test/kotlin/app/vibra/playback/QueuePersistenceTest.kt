@@ -138,4 +138,48 @@ class QueuePersistenceTest {
         restarted.write(first, null, state())
         assertContent(first, restarted.read()!!.content)
     }
+
+    @Test
+    fun clearRemovesV2PreviousContentAndLegacyFilesWhileLeavingClearedTombstone() {
+        val disk = QueuePersistenceDisk(temp.root)
+        val first = content(3)
+        val second = content(5)
+        disk.write(first, first.content.order.first(), state())
+        disk.write(second, second.content.order.first(), state())
+        File(temp.root, "persistent_queue.data").writeText("legacy")
+        File(temp.root, "persistent_player_state.data").writeText("legacy-state")
+        File(temp.root, "persistent_automix.data").writeText("legacy-automix")
+        assertTrue(File(temp.root, "queue-checkpoint-v2.previous").isFile)
+
+        disk.clear()
+
+        assertTrue(disk.isCleared())
+        assertNull(disk.read())
+        assertFalse(File(temp.root, "queue-checkpoint-v2.previous").exists())
+        assertFalse(File(temp.root, "persistent_queue.data").exists())
+        assertFalse(File(temp.root, "persistent_player_state.data").exists())
+        assertFalse(File(temp.root, "persistent_automix.data").exists())
+        assertEquals(0, temp.root.listFiles()!!.count { it.name.startsWith("queue-content-v2-") })
+    }
+
+    @Test
+    fun clearAndSealFlushesClearAndRejectsSubsequentSubmits() = runBlocking {
+        val disk = QueuePersistenceDisk(temp.root)
+        val first = content(3)
+        val second = content(5)
+        disk.write(first, first.content.order.first(), state())
+        disk.write(second, second.content.order.first(), state())
+
+        val writer = QueuePersistenceWriter.get(temp.root)
+        writer.submit(content(7), null, state())
+        writer.clearAndSeal()
+        // Simulate a late MusicService.onDestroy() checkpoint arriving after restore cleared the queue.
+        writer.submit(content(9), null, state())
+
+        assertTrue(writer.flush())
+        assertTrue(disk.isCleared())
+        assertNull(disk.read())
+        assertFalse(File(temp.root, "queue-checkpoint-v2.previous").exists())
+        assertEquals(0, temp.root.listFiles()!!.count { it.name.startsWith("queue-content-v2-") })
+    }
 }

@@ -68,7 +68,7 @@ import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 
 private const val TAG = "MusicDatabase"
-private const val CURRENT_VERSION = 47
+private const val CURRENT_VERSION = 48
 private const val PRE_LIBRARY_MUTATION_VERSION = 38
 
 internal val LIBRARY_MUTATION_MIGRATION: Migration = object : Migration(PRE_LIBRARY_MUTATION_VERSION, 39) {
@@ -247,6 +247,7 @@ class MusicDatabase(
         app.vibra.algo.db.AlgoSongFeature::class,
         app.vibra.algo.db.AlgoSongTag::class,
         app.vibra.algo.db.AlgoCandidate::class,
+        app.vibra.algo.db.AlgoHomeImpression::class,
         app.vibra.dj.db.DjTrackProfileEntity::class,
         app.vibra.stats.db.ExternalTopStatEntity::class,
         app.vibra.metadata.db.MetadataEnrichmentEntity::class,
@@ -347,6 +348,7 @@ abstract class InternalDatabase : RoomDatabase() {
                         LYRICS_SYNC_OFFSET_MIGRATION_44_45,
                         app.vibra.stats.db.LISTENING_STATS_IMPORT_MIGRATION_45_46,
                         app.vibra.metadata.db.METADATA_ENRICHMENT_AND_HYBRID_MIGRATION_46_47,
+                        app.vibra.algo.db.ALGO_HOME_IMPRESSION_MIGRATION_47_48,
                         *universalMigrations,
                     ).addCallback(DatabaseCallback())
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
@@ -445,6 +447,7 @@ abstract class InternalDatabase : RoomDatabase() {
                             LYRICS_SYNC_OFFSET_MIGRATION_44_45,
                             app.vibra.stats.db.LISTENING_STATS_IMPORT_MIGRATION_45_46,
                             app.vibra.metadata.db.METADATA_ENRICHMENT_AND_HYBRID_MIGRATION_46_47,
+                            app.vibra.algo.db.ALGO_HOME_IMPRESSION_MIGRATION_47_48, // Vibra: persistent home impressions
                             *universalMigrations,
                         )
                         .build()

@@ -10,6 +10,7 @@ import app.vibra.algo.db.AlgoDao
 import app.vibra.algo.db.AlgoExplore
 import app.vibra.algo.features.LocalAudioFeatures
 import app.vibra.algo.signal.Outcome
+import app.vibra.algo.signal.SignalSource
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.tanh
 
@@ -52,6 +53,15 @@ interface ProfileView {
 
     /** Put in a queue lately without being played: offered again, it would only repeat itself. */
     fun served(songId: String, now: Long): Boolean = false
+
+    /** Short-term momentum (0..1) over the last 7 days for a song currently in heavy rotation. */
+    fun songMomentum(songId: String, now: Long): Double = 0.0
+
+    /** Short-term momentum (0..1) over the last 7 days for any of the song's artists. */
+    fun artistMomentum(artistIds: List<String>, now: Long): Double = 0.0
+
+    /** Fatigue relief (0..1) for tracks the listener is intentionally replaying over the last week. */
+    fun voluntaryLoopRelief(songId: String, now: Long): Double = 0.0
 }
 
 /** Where the appetite for repeats of a moment is kept in the explore table, next to its discoveries. */
@@ -95,7 +105,8 @@ class ProfileStore(private val dao: AlgoDao) : ProfileView {
             dao.signalsSince(now - AlgoTuning.PLAY_LOG_MS).mapNotNull {
                 val outcome = Outcome.of(it.outcome) ?: return@mapNotNull null
                 if (!outcome.endsPlay) return@mapNotNull null
-                Play(it.songId, listOfNotNull(it.artistId), it.at, heard = outcome.heard)
+                val voluntary = it.source == SignalSource.USER_PICK.code || outcome == Outcome.REPLAYED
+                Play(it.songId, listOfNotNull(it.artistId), it.at, heard = outcome.heard, voluntary = voluntary)
             },
         )
         loaded = true
@@ -135,13 +146,28 @@ class ProfileStore(private val dao: AlgoDao) : ProfileView {
     override fun served(songId: String, now: Long): Boolean =
         servedAt[songId]?.let { now - it < AlgoTuning.SERVED_MEMORY_MS } ?: false
 
+    override fun songMomentum(songId: String, now: Long): Double = plays.songMomentum(songId, now)
+
+    override fun artistMomentum(artistIds: List<String>, now: Long): Double = plays.artistMomentum(artistIds, now)
+
+    override fun voluntaryLoopRelief(songId: String, now: Long): Double = plays.voluntaryLoopRelief(songId, now)
+
+    /** Top songs currently in heavy listening rotation over the last week. */
+    fun topMomentumSongs(now: Long, limit: Int): List<Pair<String, Double>> = plays.topMomentumSongs(now, limit)
+
     /** Heard in the last days: playing it again is a repeat, not a return. */
     fun stale(songId: String, now: Long): Boolean =
         plays.lastPlayed(songId)?.let { now - it < AlgoTuning.STALE_MS } ?: false
 
     /** A track ended; [heard] is false for a skip, which rests the song without tiring it. */
-    fun notePlay(songId: String, artistIds: List<String>, now: Long, heard: Boolean) {
-        plays.add(Play(songId, artistIds, now, heard))
+    fun notePlay(
+        songId: String,
+        artistIds: List<String>,
+        now: Long,
+        heard: Boolean,
+        voluntary: Boolean = false,
+    ) {
+        plays.add(Play(songId, artistIds, now, heard, voluntary))
         servedAt.remove(songId)
     }
 

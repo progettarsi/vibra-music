@@ -23,6 +23,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import app.vibra.ui.motion.clickable
 import app.vibra.ui.motion.combinedClickable
+import app.vibra.ui.motion.interactiveSurface
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -64,6 +65,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -100,6 +102,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -172,7 +175,6 @@ fun LyricsV2(
     lyricsLineBlurOverride: Boolean? = null,
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
-    val player = playerConnection.player
     val context = LocalContext.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -264,7 +266,7 @@ fun LyricsV2(
         }
     fun resolveTimeline(): app.vibra.lyrics.SponsorBlockLyricsTimeline {
         val videoDur =
-            player.duration.takeIf { it > 0L && it != androidx.media3.common.C.TIME_UNSET }
+            playerConnection.activePlayerOrNull?.duration?.takeIf { it > 0L && it != androidx.media3.common.C.TIME_UNSET }
                 ?: mediaMetadata?.duration?.takeIf { it > 0 }?.times(1000L)
                 ?: 0L
         return if (sponsorBlockTimeline.shouldApplyToLyrics(videoDur, lastVocalStartMs)) {
@@ -274,19 +276,24 @@ fun LyricsV2(
         }
     }
 
-    LaunchedEffect(entriesWithWords, isSynced, leadMs, lyricsSyncOffset, sponsorBlockTimeline, lastVocalStartMs) {
+    // Vibra: key on playerConnection and read activePlayerOrNull so MusicService/Player is not retained across disposal.
+    LaunchedEffect(playerConnection, entriesWithWords, isSynced, leadMs, lyricsSyncOffset, sponsorBlockTimeline, lastVocalStartMs) {
         if (!isSynced || entriesWithWords.isEmpty()) return@LaunchedEffect
         val pollIntervalMs = if (isWordSyncedFormat) 16L else 50L
-        while (isActive) {
-            val sliderPos = sliderPositionProvider()
-            val rawPos = sliderPos ?: player.currentPosition
-            val pos = resolveTimeline().toLyricsPositionMs(rawPos)
+        snapshotFlow { !playerConnection.isDisposed }.collectLatest { active ->
+            if (!active) return@collectLatest
+            while (isActive) {
+                val activePlayer = playerConnection.activePlayerOrNull ?: break
+                val sliderPos = sliderPositionProvider()
+                val rawPos = sliderPos ?: activePlayer.currentPosition
+                val pos = resolveTimeline().toLyricsPositionMs(rawPos)
 
-            playbackPositionMs = (pos + lyricsSyncOffset.toLong()).coerceAtLeast(0L)
-            currentPositionMs = (playbackPositionMs + leadMs).coerceAtLeast(0L)
+                playbackPositionMs = (pos + lyricsSyncOffset.toLong()).coerceAtLeast(0L)
+                currentPositionMs = (playbackPositionMs + leadMs).coerceAtLeast(0L)
 
-            currentLineIndex = findCurrentLineIndex(entriesWithWords, currentPositionMs, 0L)
-            delay(pollIntervalMs)
+                currentLineIndex = findCurrentLineIndex(entriesWithWords, currentPositionMs, 0L)
+                delay(pollIntervalMs)
+            }
         }
     }
 
@@ -545,11 +552,12 @@ fun LyricsV2(
                                 }.then(
                                     if (lyricsClick && item.time > 0) {
                                         Modifier.clickable {
+                                            val activePlayer = playerConnection.activePlayerOrNull ?: return@clickable
                                             val maxDur =
-                                                player.duration.takeIf {
+                                                activePlayer.duration.takeIf {
                                                     it > 0L && it != androidx.media3.common.C.TIME_UNSET
                                                 } ?: Long.MAX_VALUE
-                                            player.seekTo(resolveTimeline().toPlayerPositionMs(item.time, maxDur))
+                                            activePlayer.seekTo(resolveTimeline().toPlayerPositionMs(item.time, maxDur))
                                         }
                                     } else {
                                         Modifier
@@ -752,11 +760,14 @@ fun LyricsV2(
                                                 }
                                             }
                                         } else if (lyricsClick && isSynced && item.time > 0) {
-                                            val maxDur =
-                                                player.duration.takeIf {
-                                                    it > 0L && it != androidx.media3.common.C.TIME_UNSET
-                                                } ?: Long.MAX_VALUE
-                                            player.seekTo(resolveTimeline().toPlayerPositionMs(item.time, maxDur))
+                                            val activePlayer = playerConnection.activePlayerOrNull
+                                            if (activePlayer != null) {
+                                                val maxDur =
+                                                    activePlayer.duration.takeIf {
+                                                        it > 0L && it != androidx.media3.common.C.TIME_UNSET
+                                                    } ?: Long.MAX_VALUE
+                                                activePlayer.seekTo(resolveTimeline().toPlayerPositionMs(item.time, maxDur))
+                                            }
                                         }
                                     },
                                     onLongClick = {
@@ -932,15 +943,16 @@ fun LyricsV2(
                         Row(
                             modifier =
                                 Modifier
-                                    .background(
-                                        color =
+                                    .interactiveSurface(
+                                        shape = adaptiveRoundedCornerShape(24.dp),
+                                        containerColor =
                                             if (selectedIndices.isNotEmpty()) {
                                                 Color.White.copy(alpha = 0.9f)
                                             } else {
                                                 Color.White.copy(alpha = 0.5f)
                                             },
-                                        shape = adaptiveRoundedCornerShape(24.dp),
-                                    ).clickable(enabled = selectedIndices.isNotEmpty()) {
+                                        enabled = selectedIndices.isNotEmpty(),
+                                    ) {
                                         if (selectedIndices.isNotEmpty()) {
                                             val sortedIndices = selectedIndices.sorted()
                                             val selectedLyricsText =

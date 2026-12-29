@@ -20,5 +20,19 @@ class DownloadRepresentationTest {
             assertNotEquals(downloadRepresentationSignature(unverified), downloadRepresentationSignature(unverified.copy(url = "https://example.test/new")))
         }
     }
+    @Test fun externalStreamSignatureIsDistinctFromYouTubeAndRequiresRestartOnRenewedUrl() {
+        val external = ResolvedAudioStream("https://cdn.example.test/track.flac?sig=1", emptyMap(), -1,
+            "audio/flac", "FLAC", 2_800_000, 96_000, -1L, Long.MAX_VALUE, "external:tidal:Hi-Res", StreamSource.EXTERNAL)
+        assertNotEquals(downloadRepresentationSignature(stream), downloadRepresentationSignature(external))
+        assertEquals(downloadRepresentationSignature(external), downloadRepresentationSignature(external.copy()))
+        assertNotEquals(
+            downloadRepresentationSignature(external),
+            downloadRepresentationSignature(external.copy(url = "https://cdn.example.test/track.flac?sig=2")),
+        )
+        assertNotEquals(
+            downloadRepresentationSignature(external),
+            downloadRepresentationSignature(external.copy(authFingerprint = "external:qobuz:Hi-Res")),
+        )
+    }
 
 }

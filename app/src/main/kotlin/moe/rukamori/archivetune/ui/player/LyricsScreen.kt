@@ -53,11 +53,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -103,6 +105,7 @@ import dagger.hilt.android.EntryPointAccessors
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -144,7 +147,6 @@ fun LyricsScreen(
     onTopEdgeFractionChange: (Float) -> Unit = {},
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
-    val player = playerConnection.player
     val context = LocalContext.current
     val menuState = LocalMenuState.current
     val database = LocalDatabase.current
@@ -226,21 +228,29 @@ fun LyricsScreen(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(lifecycleOwner, player, playbackState, mediaMetadata.id, embedded, isPlaying) {
+    // Vibra: key on playerConnection and read activePlayerOrNull so MusicService/Player is not retained across disposal.
+    LaunchedEffect(lifecycleOwner, playerConnection, playbackState, mediaMetadata.id, embedded, isPlaying) {
         if (playbackState != STATE_READY && playbackState != STATE_BUFFERING) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            positionState.longValue = player.currentPosition.coerceAtLeast(0L)
-            durationState.longValue = player.duration
-            if (embedded || !isPlaying) return@repeatOnLifecycle
-            while (isActive) {
-                delay(250)
-                positionState.longValue = player.currentPosition.coerceAtLeast(0L)
-                durationState.longValue = player.duration
+            snapshotFlow { !playerConnection.isDisposed }.collectLatest { active ->
+                if (!active) return@collectLatest
+                val initialPlayer = playerConnection.activePlayerOrNull ?: return@collectLatest
+                positionState.longValue = initialPlayer.currentPosition.coerceAtLeast(0L)
+                durationState.longValue = initialPlayer.duration
+                if (embedded || !isPlaying) return@collectLatest
+                while (isActive) {
+                    delay(250)
+                    val activePlayer = playerConnection.activePlayerOrNull ?: break
+                    positionState.longValue = activePlayer.currentPosition.coerceAtLeast(0L)
+                    durationState.longValue = activePlayer.duration
+                }
             }
         }
     }
 
     var showLiveSyncOffset by remember(mediaMetadata.id) { mutableStateOf(false) }
+    // Vibra: increments when the user picks "Share verses" in LyricsMenu.
+    var shareSelectionTrigger by remember(mediaMetadata.id) { mutableIntStateOf(0) }
     val latestOnLyricsSyncOffsetChange by rememberUpdatedState(onLyricsSyncOffsetChange)
 
     LaunchedEffect(mediaMetadata.id, currentLyrics?.syncOffsetMs) {
@@ -269,6 +279,13 @@ fun LyricsScreen(
                 onDismiss = menuState::dismiss,
                 lyricsRenderViewModel = lyricsRenderViewModel,
                 onOpenLiveSyncOffset = { showLiveSyncOffset = true },
+                // Vibra: only expose verse share selection in Enhanced mode where LyricsEnhanced consumes the trigger.
+                onStartShareSelection =
+                    if (lyricsMode == LyricsMode.ENHANCED) {
+                        { shareSelectionTrigger++ }
+                    } else {
+                        null
+                    },
             )
         }
     }
@@ -316,7 +333,8 @@ fun LyricsScreen(
     BackHandler(enabled = showLiveSyncOffset) { showLiveSyncOffset = false }
     BackHandler(enabled = backHandlerEnabled && !showLiveSyncOffset, onBack = onBackClick)
 
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    // Vibra: preserve top inset when the player hides the system status bar.
+    val statusTop = app.vibra.ui.player.rememberStableStatusBarTopDp()
     val topBarInset = statusTop + PlayerTopBarTotalHeight
 
     androidx.compose.runtime.CompositionLocalProvider(
@@ -363,6 +381,7 @@ fun LyricsScreen(
                     topInset = topBarInset,
                     horizontalPadding = 0.dp,
                     onTopEdgeFractionChange = onTopEdgeFractionChange,
+                    shareSelectionTrigger = shareSelectionTrigger,
                     modifier =
                         Modifier
                             .weight(1.15f)
@@ -389,6 +408,7 @@ fun LyricsScreen(
                 topInset = topBarInset,
                 horizontalPadding = VibraDimens.Gutter,
                 onTopEdgeFractionChange = onTopEdgeFractionChange,
+                shareSelectionTrigger = shareSelectionTrigger,
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
@@ -410,6 +430,7 @@ fun LyricsScreen(
                     topInset = if (showTopBar) topBarInset else 0.dp,
                     horizontalPadding = VibraDimens.Gutter,
                     onTopEdgeFractionChange = onTopEdgeFractionChange,
+                    shareSelectionTrigger = shareSelectionTrigger,
                     modifier =
                         Modifier
                             .weight(1f)
@@ -464,7 +485,7 @@ fun LyricsScreen(
 @Composable
 private fun LyricsPane(
     lyricsMode: LyricsMode,
-    saveLegacy: suspend (Bitmap) -> Unit,
+    saveLegacy: suspend (Bitmap, String) -> Unit,
     exportTint: Color,
     lyricsState: LyricsRenderScreenState,
     sliderPositionProvider: () -> Long?,
@@ -474,6 +495,7 @@ private fun LyricsPane(
     topInset: Dp = 0.dp,
     horizontalPadding: Dp = VibraDimens.Gutter,
     onTopEdgeFractionChange: (Float) -> Unit = {},
+    shareSelectionTrigger: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val legacyV2EdgeModifier =
@@ -511,6 +533,7 @@ private fun LyricsPane(
         topInset = topInset,
         horizontalPadding = horizontalPadding,
         onTopEdgeFractionChange = onTopEdgeFractionChange,
+        shareSelectionTrigger = shareSelectionTrigger,
         modifier = modifier,
         lyricsListModifier = legacyV2EdgeModifier,
         textColor = Color.White,
@@ -537,6 +560,44 @@ private fun VibraLyricsControls(
     onNextClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Vibra: respect active PlayerStyleSpec (vibra, Classic, or declarative Mochy skin) in landscape/standalone lyrics.
+    val playerStyle = app.vibra.ui.player.LocalPlayerStyleSpec.current
+    val isWavy = playerStyle.seekBarStyle == app.vibra.ui.player.PlayerSeekBarStyle.WAVY_VIBRA
+    val isAppleLine = playerStyle.seekBarStyle == app.vibra.ui.player.PlayerSeekBarStyle.APPLE_LINE
+    val fixedAccent = playerStyle.fixedAccentColorArgb?.let { Color(it) }
+    val resolvedAccentColor = fixedAccent ?: accent.color
+    val resolvedAccentOn =
+        remember(fixedAccent, accent.on) {
+            fixedAccent?.let { app.vibra.ui.player.resolveHighContrastOnColor(it) } ?: accent.on
+        }
+    val isCookiePlay = playerStyle.usesCookiePlayButton
+    val isPlainPlay = playerStyle.playButtonStyle == app.vibra.ui.player.PlayerPlayButtonStyle.PLAIN_GLYPH
+    val playContainerColor =
+        when (playerStyle.playButtonStyle) {
+            app.vibra.ui.player.PlayerPlayButtonStyle.COOKIE_ACCENT,
+            app.vibra.ui.player.PlayerPlayButtonStyle.CIRCLE_ACCENT -> resolvedAccentColor
+            app.vibra.ui.player.PlayerPlayButtonStyle.CIRCLE_CONTRAST -> Color.White
+            app.vibra.ui.player.PlayerPlayButtonStyle.PLAIN_GLYPH -> Color.Transparent
+        }
+    val playContentColor =
+        when (playerStyle.playButtonStyle) {
+            app.vibra.ui.player.PlayerPlayButtonStyle.COOKIE_ACCENT,
+            app.vibra.ui.player.PlayerPlayButtonStyle.CIRCLE_ACCENT -> resolvedAccentOn
+            app.vibra.ui.player.PlayerPlayButtonStyle.CIRCLE_CONTRAST -> app.vibra.ui.theme.VibraNoir.OnAccent
+            app.vibra.ui.player.PlayerPlayButtonStyle.PLAIN_GLYPH -> Color.White
+        }
+    val resolvedSeekFill =
+        remember(fixedAccent, isAppleLine, resolvedAccentColor) {
+            when {
+                fixedAccent != null ->
+                    app.vibra.ui.player.resolvePlainGlyphAccentTint(
+                        fixedAccent,
+                        app.vibra.ui.theme.VibraNoir.Back,
+                    )
+                isAppleLine -> Color.White
+                else -> resolvedAccentColor
+            }
+        }
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
     val validDuration = { durationProvider().takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L }
     Column(modifier = modifier) {
@@ -557,8 +618,9 @@ private fun VibraLyricsControls(
             },
             onSeek = onSeek,
             trackColor = Color.White.copy(alpha = 0.24f),
-            fillColor = accent.color,
-            wavy = isPlaying,
+            fillColor = resolvedSeekFill,
+            wavy = isWavy && isPlaying,
+            style = playerStyle.seekBarStyle,
         )
         VibraLyricsTimeRow(
             positionProvider = positionProvider,
@@ -585,9 +647,14 @@ private fun VibraLyricsControls(
                 isBuffering = isLoading,
                 onClick = onPlayPauseClick,
                 size = 68.dp,
-                containerColor = accent.color,
-                contentColor = accent.on,
-                morphToCircleWhenPaused = true,
+                containerColor = playContainerColor,
+                contentColor = playContentColor,
+                morphToCircleWhenPaused = isCookiePlay,
+                spinActive = { isCookiePlay },
+                circularStatic = !isCookiePlay,
+                plainGlyphOnly = isPlainPlay,
+                iconSize = if (isPlainPlay) 38.dp else 68.dp * 0.40f,
+                morphPlayPauseIcon = playerStyle.morphPlayPauseIcon,
             )
             VibraGlyphButton(
                 icon = VibraIcons.RewindForward,
@@ -628,7 +695,7 @@ private const val EdgeFade = 0.1f
 @Composable
 private fun LyricsContent(
     lyricsMode: LyricsMode,
-    saveLegacy: suspend (Bitmap) -> Unit,
+    saveLegacy: suspend (Bitmap, String) -> Unit,
     exportTint: Color,
     lyricsState: LyricsRenderScreenState,
     sliderPositionProvider: () -> Long?,
@@ -639,6 +706,7 @@ private fun LyricsContent(
     topInset: Dp = 0.dp,
     horizontalPadding: Dp = VibraDimens.Gutter,
     onTopEdgeFractionChange: (Float) -> Unit = {},
+    shareSelectionTrigger: Int = 0,
     modifier: Modifier = Modifier,
     lyricsListModifier: Modifier = Modifier,
 ) {
@@ -668,6 +736,7 @@ private fun LyricsContent(
                 topInset = topInset,
                 horizontalPadding = horizontalPadding,
                 onTopEdgeFractionChange = onTopEdgeFractionChange,
+                shareSelectionTrigger = shareSelectionTrigger,
             )
         }
     }

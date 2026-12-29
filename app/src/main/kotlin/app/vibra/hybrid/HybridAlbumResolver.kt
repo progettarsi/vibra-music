@@ -629,10 +629,28 @@ class HybridAlbumResolver internal constructor(
         private const val HYBRID_ALBUM_TTL_MS = 14L * 24L * 60L * 60L * 1000L // 14 days
         private val JSON = Json { ignoreUnknownKeys = true; isLenient = true }
 
+        internal fun albumMatchesExistingYtm(
+            candidateTitle: String,
+            candidateArtist: String,
+            existingYtmAlbums: List<AlbumItem>,
+        ): Boolean =
+            existingYtmAlbums.any { ytm ->
+                val titleMatches = MetadataNormalization.titlesMatchSafely(candidateTitle, ytm.title)
+                if (!titleMatches) {
+                    false
+                } else {
+                    val ytmArtist = ytm.artists?.firstOrNull()?.name.orEmpty()
+                    // If YTM item has no artist label (common in artist discography shelves), title match suffices.
+                    ytmArtist.isBlank() ||
+                        candidateArtist.isBlank() ||
+                        MetadataNormalization.artistsMatchSafely(candidateArtist, ytmArtist)
+                }
+            }
+
         /**
          * Filters out any external release that already exists on YouTube Music using strictly safe
-         * title matching (exact normalized match, OR Jaccard >= 0.85 ONLY when both titles have >= 3 tokens;
-         * NEVER substring matching).
+         * title + artist matching (exact normalized match, OR Jaccard >= 0.85 ONLY when both titles
+         * have >= 3 tokens; NEVER substring matching).
          */
         internal fun filterMissingFromYtm(
             external: List<HybridAlbumCandidate>,
@@ -640,19 +658,24 @@ class HybridAlbumResolver internal constructor(
         ): List<HybridAlbumCandidate> {
             if (external.isEmpty()) return emptyList()
             if (existingYtmAlbums.isEmpty()) return external
-            return external.filter { candidate ->
-                existingYtmAlbums.none { ytm ->
-                    val titleMatches = MetadataNormalization.titlesMatchSafely(candidate.title, ytm.title)
-                    if (!titleMatches) {
-                        false
-                    } else {
-                        val ytmArtist = ytm.artists?.firstOrNull()?.name.orEmpty()
-                        // If YTM item has no artist label (common in artist discography shelves), title match suffices.
-                        ytmArtist.isBlank() ||
-                            candidate.artistName.isBlank() ||
-                            MetadataNormalization.artistsMatchSafely(candidate.artistName, ytmArtist)
-                    }
-                }
+            return external.filterNot { candidate ->
+                albumMatchesExistingYtm(candidate.title, candidate.artistName, existingYtmAlbums)
+            }
+        }
+
+        /** Filters resolved hybrid [AlbumItem]s against YTM search albums using artist + title matching. */
+        fun filterMissingAlbumItemsFromYtm(
+            external: List<AlbumItem>,
+            existingYtmAlbums: List<AlbumItem>,
+        ): List<AlbumItem> {
+            if (external.isEmpty()) return emptyList()
+            if (existingYtmAlbums.isEmpty()) return external
+            return external.filterNot { candidate ->
+                albumMatchesExistingYtm(
+                    candidateTitle = candidate.title,
+                    candidateArtist = candidate.artists?.firstOrNull()?.name.orEmpty(),
+                    existingYtmAlbums = existingYtmAlbums,
+                )
             }
         }
 

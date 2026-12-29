@@ -21,14 +21,14 @@ import androidx.navigation.compose.composable as qaComposable
 import app.vibra.ui.components.*
 import app.vibra.ui.motion.*
 import app.vibra.ui.shell.*
-import moe.rukamori.archivetune.ui.theme.ArchiveTuneTheme
+import app.vibra.ui.theme.VibraTheme
 
 /** Fixed local artwork and production components, with the production page-transition wiring. */
 class ExpansionMotionQaActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     setContent {
-      ArchiveTuneTheme(
+      VibraTheme(
         darkTheme = true,
         disableAnimations = intent.getBooleanExtra("reduced", false),
       ) {

@@ -13,6 +13,7 @@ import moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiFailureKind
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -37,9 +38,11 @@ class GvsPoTokenVerifierTest {
             val googleVideo = FakeGoogleVideo(acceptedTokens = { minter.acceptedVideoTokens() })
             val verifier = verifier(minter, googleVideo)
 
-            verifier.verify(STREAM_URL, SONG_CONTENT_LENGTH, minter::mint)
+            val firstStream = verifier.verify(STREAM_URL, SONG_CONTENT_LENGTH, minter::mint)
             val secondStream = verifier.verify(OTHER_STREAM_URL, SONG_CONTENT_LENGTH, minter::mint)
 
+            assertTrue("First stream was actively probed beyond 1 MiB", firstStream.probedBeyondPrefix)
+            assertFalse("Cached acceptedMinter fast-path skipped HTTP probe and must report probedBeyondPrefix = false", secondStream.probedBeyondPrefix)
             assertEquals("video-1", secondStream.url.queryParameter("pot"))
             assertEquals(1, googleVideo.requests.size)
         }
@@ -72,6 +75,7 @@ class GvsPoTokenVerifierTest {
             verifier.verify(STREAM_URL, SONG_CONTENT_LENGTH, minter::mint)
 
             assertEquals("video-1", stream.url.queryParameter("pot"))
+            assertFalse("Unreachable probe must not mark stream as probedBeyondPrefix", stream.probedBeyondPrefix)
             assertEquals(emptyList<Long>(), minter.replacedGenerations)
             assertEquals(2, googleVideo.requests.size)
         }
@@ -87,7 +91,9 @@ class GvsPoTokenVerifierTest {
             val songStream = verifier.verify(OTHER_STREAM_URL, SONG_CONTENT_LENGTH, minter::mint)
 
             assertEquals("video-1", shortStream.url.queryParameter("pot"))
+            assertFalse("Short stream inside 1 MiB was not probed", shortStream.probedBeyondPrefix)
             assertEquals("video-2", songStream.url.queryParameter("pot"))
+            assertTrue("Long stream was actively probed beyond 1 MiB", songStream.probedBeyondPrefix)
         }
 
     @Test
@@ -100,7 +106,8 @@ class GvsPoTokenVerifierTest {
             val stream = verifier.verify(STREAM_URL, UNKNOWN_CONTENT_LENGTH, minter::mint)
 
             assertEquals("video-2", stream.url.queryParameter("pot"))
-            assertTrue(googleVideo.requests.all { it.first >= UNCHECKED_PREFIX_BYTES })
+            assertTrue(stream.probedBeyondPrefix)
+            assertTrue(googleVideo.requests.all { it.first >= ONE_MIB_BYTES })
         }
 
     @Test
@@ -186,6 +193,7 @@ class GvsPoTokenVerifierTest {
 
     private companion object {
         const val UNCHECKED_PREFIX_BYTES = 1_000_000L
+        const val ONE_MIB_BYTES = 1_048_576L
         const val SONG_CONTENT_LENGTH = 4_905_656L
         const val SHORT_CONTENT_LENGTH = 900_000L
         const val UNKNOWN_CONTENT_LENGTH = 0L

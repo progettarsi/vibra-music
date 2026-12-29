@@ -12,14 +12,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import dagger.hilt.android.AndroidEntryPoint
 import moe.rukamori.archivetune.ui.screens.settings.AndroidAutoSettingsRoute
-import moe.rukamori.archivetune.ui.theme.ArchiveTuneTheme
+import app.vibra.ui.theme.VibraTheme
 
 @AndroidEntryPoint
 class AutomotiveSettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            ArchiveTuneTheme(disableAnimations = true) {
+            VibraTheme(disableAnimations = true) {
                 AndroidAutoSettingsRoute(onBack = ::finish)
             }
         }

@@ -7,4 +7,17 @@
         <item>5x3</item>
         <item>3x2</item>
     </string-array>
+
+    <string-array name="vibra_widget_quick_picks_support_cell_sizes">
+        <item>2x2</item>
+        <item>2x3</item>
+        <item>3x2</item>
+        <item>3x3</item>
+        <item>4x2</item>
+        <item>4x3</item>
+        <item>4x4</item>
+        <item>5x2</item>
+        <item>5x3</item>
+        <item>5x4</item>
+    </string-array>
 </resources>

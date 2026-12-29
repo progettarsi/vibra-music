@@ -72,6 +72,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -148,16 +149,21 @@ import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.library.VibraLibraryViewModel
 import app.vibra.ui.library.rememberFullLibraryData
 import app.vibra.ui.motion.LiquidSpeed
+import app.vibra.ui.motion.TapBounceHost
+import app.vibra.ui.motion.TapBounceHostContent
 import app.vibra.ui.motion.VibraMotion
 import app.vibra.ui.motion.VibraPressScale
 import app.vibra.ui.motion.clickable
+import app.vibra.ui.motion.interactiveSurface
 import app.vibra.ui.motion.rememberLiquidMorphShape
+import app.vibra.ui.motion.tapBounceLayer
 import app.vibra.ui.motion.vibraPressScale
 import app.vibra.ui.navigation.rememberVibraItemActions
 import app.vibra.ui.shell.LocalPageFlight
 import app.vibra.ui.shell.LocalStatsFlight
 import app.vibra.ui.shell.StatsCardBounds
 import app.vibra.ui.shell.StatsOpeningSeed
+import app.vibra.ui.shell.StatsTransitionChoreography
 import app.vibra.ui.shell.VibraRoutes
 import app.vibra.ui.shell.avatarFlightSource
 import app.vibra.ui.theme.LocalVibraRadii
@@ -201,9 +207,18 @@ fun VibraProfileScreen(
     val accountName by homeViewModel.accountName.collectAsStateWithLifecycle()
     val accountImage by homeViewModel.accountImageUrl.collectAsStateWithLifecycle()
     val pageData: VibraLibraryViewModel = hiltViewModel()
+    val listeningPresence by pageData.listeningPresence.collectAsStateWithLifecycle()
+    val hasListeningStats = listeningPresence.hasListeningHistory
     val topArtists by pageData.weekTopArtist.collectAsStateWithLifecycle()
     val weekMinutes by pageData.weekMinutes.collectAsStateWithLifecycle()
-    val streakDays by pageData.streakDays.collectAsStateWithLifecycle()
+    val streakDays = listeningPresence.streakDays
+    val showQuickStats =
+        ProfileScrollLogic.shouldShowQuickStats(
+            hasListeningHistory = hasListeningStats,
+            hasWeekTopArtist = topArtists.isNotEmpty(),
+            weekMinutes = weekMinutes,
+            streakDays = streakDays,
+        )
     val library = rememberFullLibraryData(pageData)
     val shelf = rememberPinnedShelfController(library)
 
@@ -245,9 +260,32 @@ fun VibraProfileScreen(
             lookupAlias = topArtist?.title?.let { app.vibra.metadata.MetadataNormalization.artistLookupAlias(it) },
         )
     val statusBarTopPx = with(density) { topPadding.toPx() }
+    val appContext = LocalContext.current.applicationContext
+    val backColor = VibraTheme.colors.back
+    LaunchedEffect(showQuickStats, resolvedTopArtistThumb) {
+        if (showQuickStats) {
+            pageData.prewarmWeekStatsSnapshot(
+                context = appContext,
+                topArtistArtworkUrl = resolvedTopArtistThumb,
+            )
+        }
+    }
+    // Keep ArtworkPalettes warm whenever the #1 artist thumbnail upgrades (e.g. Apple Music HD
+    // portrait resolved after first Stats visit) so repeat opens never flash fallback blue.
+    LaunchedEffect(resolvedTopArtistThumb) {
+        val url = resolvedTopArtistThumb?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (app.vibra.performance.ArtworkPalettes.peek(url) == null) {
+            app.vibra.performance.ArtworkPalettes.load(appContext, url)
+        }
+    }
     val openStats: (StatsCardBounds?) -> Unit = { bounds ->
         if (!editing) {
             pinnedEditMode = false
+            val seedAccent =
+                app.vibra.ui.components.peekStatsAccentColor(
+                    artworkUrl = resolvedTopArtistThumb,
+                    backdropColor = backColor,
+                ) ?: Color(0xFF7D8FC7)
             statsFlight?.prepareOpenFromProfile(
                 seed =
                     StatsOpeningSeed(
@@ -258,11 +296,14 @@ fun VibraProfileScreen(
                         listeningMinutes = weekMinutes,
                         streakDays = streakDays,
                         periodLabel = weekPeriodLabel,
+                        accentColor = seedAccent,
                     ),
                 bounds = bounds,
                 windowSize = windowSize,
                 statusBarTopPx = statusBarTopPx,
                 densityPx = density.density,
+                fontScale = density.fontScale,
+                ownerEntryId = pageFlight?.entryId,
             )
             navController.navigate(VibraRoutes.Stats)
         }
@@ -330,6 +371,12 @@ fun VibraProfileScreen(
             animationSpec = VibraMotion.screen(),
             label = "profileEditProgress",
         )
+    val quickStatsRevealState =
+        animateFloatAsState(
+            targetValue = if (showQuickStats) 1f else 0f,
+            animationSpec = VibraMotion.screen(),
+            label = "profileQuickStatsReveal",
+        )
     // Synchronize background content dim with containerHeightFraction so lower cards stay dimmed
     // until Edit content has completely faded out before gliding back up.
     val contentDimAlpha: () -> Float = { ProfileEditTransitionMath.backgroundDimAlpha(editProgressState.value) }
@@ -337,7 +384,11 @@ fun VibraProfileScreen(
 
     // Scroll-linked thresholds computed in derivedStateOf (0 per-frame recompositions)
     val hasLibraryContent = !library.isEmpty
-    val libraryAnchorIndex = ProfileScrollLogic.computeLibraryAnchorIndex(shelf.placedTiles.size)
+    val libraryAnchorIndex =
+        ProfileScrollLogic.computeLibraryAnchorIndex(
+            pinnedTileCount = shelf.placedTiles.size,
+            hasQuickStats = showQuickStats,
+        )
     val compactHeaderHeightPxF = with(density) { compactHeaderHeight.toPx() }
     val compactHeaderHeightPx = compactHeaderHeightPxF.roundToInt()
     val morphDistancePx = with(density) { morphDistance.toPx() }
@@ -403,10 +454,20 @@ fun VibraProfileScreen(
         }
     }
 
-    val chipsTransition = remember { MutableTransitionState(false) }
-    // Read showFloatingChips directly in composition so this scope subscribes to derivedStateOf flips
-    // (0 recompositions per scroll frame; only recomposes when the boolean actually toggles).
-    chipsTransition.targetState = showFloatingChips
+    var lastKnownChipsVisible by rememberSaveable { mutableStateOf(false) }
+    val hasGridMeasured by remember(gridState) {
+        derivedStateOf { gridState.layoutInfo.visibleItemsInfo.isNotEmpty() }
+    }
+    val effectiveChipsVisible = if (hasGridMeasured) showFloatingChips else lastKnownChipsVisible
+    SideEffect {
+        if (hasGridMeasured && lastKnownChipsVisible != showFloatingChips) {
+            lastKnownChipsVisible = showFloatingChips
+        }
+    }
+    val chipsTransition = remember { MutableTransitionState(lastKnownChipsVisible) }
+    // Read effectiveChipsVisible directly in composition so returning from Stats never pops chips
+    // in late after LazyVerticalGrid's first layout pass (0 per-frame scroll recompositions).
+    chipsTransition.targetState = effectiveChipsVisible
 
     val onSelectFilter: (ProfileLibraryFilter) -> Unit = { filter ->
         if (selectedFilter != filter) {
@@ -427,7 +488,23 @@ fun VibraProfileScreen(
     val editBlurMaxPx = with(density) { VibraRevealTokens.RevealBlur.toPx() }
     val editBlurBleed = if (realBlur) blurBleedFor(VibraRevealTokens.RevealBlur) else 0.dp
 
-    val backColor = VibraTheme.colors.back
+    // On a StatsMorph return pop at top of Profile, the lower Library section is invisible
+    // (`profileLowerAlpha == 0f`) until exit < 0.38f (~115 ms). Deferring its inflation by 1 frame
+    // keeps Frame 0 of Close lightweight (< 8 ms) while finishing mount well before lower fade-in.
+    var librarySectionMounted by remember {
+        mutableStateOf(
+            statsFlight?.isFlying() != true ||
+                gridState.firstVisibleItemIndex > 0 ||
+                gridState.firstVisibleItemScrollOffset > 0,
+        )
+    }
+    LaunchedEffect(Unit) {
+        if (!librarySectionMounted) {
+            withFrameNanos { }
+            librarySectionMounted = true
+        }
+    }
+
     CompositionLocalProvider(LocalVibraHazeState provides scrollFeedHaze) {
         BoxWithConstraints(
             modifier =
@@ -438,12 +515,16 @@ fun VibraProfileScreen(
         ) {
             val viewportWidth = maxWidth
 
-            // Layer 0 + 1 recorded ONCE into screenChromeBlur (TopStrip)
+            // Layer 0 + 1 recorded ONCE into screenChromeBlur (TopStrip); frozen during Stats morph
+            // so closing/opening transitions never pay a live GPU blur pass per frame at 120 Hz.
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
-                        .vibraSharedBlurSource(screenChromeBlur),
+                        .vibraSharedBlurSource(
+                            layer = screenChromeBlur,
+                            frozen = { statsExitProgress() > 0.001f },
+                        ),
             ) {
                 // Layer 0 (zIndex = 0f): Blurred avatar backdrop melting into canvas (exits upward during Profile -> Stats)
                 Box(
@@ -457,14 +538,13 @@ fun VibraProfileScreen(
                                     translationY = 0f
                                     alpha = 1f
                                 } else {
-                                    val eased = 1f - (1f - exit) * (1f - exit)
-                                    translationY = -76.dp.toPx() * eased
-                                    alpha = (1f - exit * 1.45f).coerceIn(0f, 1f)
+                                    translationY = -56.dp.toPx() * StatsTransitionChoreography.profileUpperOffsetFraction(exit)
+                                    alpha = StatsTransitionChoreography.profileUpperAlpha(exit)
                                 }
                             }
                             .vibraSharedBlurSource(
                                 layer = backdropBlur,
-                                frozen = { headerState.progress >= 0.999f && !refreshing },
+                                frozen = { (headerState.progress >= 0.999f && !refreshing) || statsExitProgress() > 0.001f },
                             ),
                 ) {
                     val headerAvatarUrls = remember(effectiveAvatar) { listOf(effectiveAvatar) }
@@ -539,49 +619,68 @@ fun VibraProfileScreen(
                                 )
                             }
 
-                            // 2. Quick Statistics Bento (3-card morph source for Profile <-> Stats)
-                            item(key = "profile_quick_stats", span = { GridItemSpan(2) }, contentType = "quick_stats") {
-                                QuickStatisticsBento(
-                                    topArtistId = topArtist?.id,
-                                    topArtistName = topArtist?.title ?: topArtistFallbackLabel,
-                                    topArtistThumb = resolvedTopArtistThumb,
-                                    topArtistMinutes = topArtistMinutes,
-                                    weekMinutes = weekMinutes,
-                                    streakDays = streakDays,
-                                    enabled = !editing && !pinnedEditMode,
-                                    windowSize = windowSize,
-                                    onClick = openStats,
-                                    modifier =
-                                        Modifier.graphicsLayer {
-                                            alpha = if (statsFlight?.isFlying() == true) 0f else contentDimAlpha()
-                                        },
-                                )
+                            // 2. Quick Statistics Bento (3-card morph source for Profile <-> Stats;
+                            // hidden until listening data exists, animating in smoothly on first data)
+                            if (showQuickStats) {
+                                item(key = "profile_quick_stats", span = { GridItemSpan(2) }, contentType = "quick_stats") {
+                                    QuickStatisticsBento(
+                                        topArtistId = topArtist?.id,
+                                        topArtistName = topArtist?.title ?: topArtistFallbackLabel,
+                                        topArtistThumb = resolvedTopArtistThumb,
+                                        topArtistMinutes = topArtistMinutes,
+                                        weekMinutes = weekMinutes,
+                                        streakDays = streakDays,
+                                        enabled = !editing && !pinnedEditMode,
+                                        windowSize = windowSize,
+                                        statsExitProgress = statsExitProgress,
+                                        onClick = openStats,
+                                        modifier =
+                                            Modifier
+                                                .animateItem(
+                                                    fadeInSpec = null,
+                                                    placementSpec = itemPlacementSpec,
+                                                    fadeOutSpec = null,
+                                                )
+                                                .graphicsLayer {
+                                                    val reveal = quickStatsRevealState.value.coerceIn(0f, 1f)
+                                                    transformOrigin = TransformOrigin(0.5f, 0f)
+                                                    val s = 0.96f + 0.04f * reveal
+                                                    scaleX = s
+                                                    scaleY = s
+                                                    translationY = -10.dp.toPx() * (1f - reveal)
+                                                    alpha = contentDimAlpha() * reveal
+                                                },
+                                    )
+                                }
                             }
 
                             // 3. Full Filterable Personal Library (with headerless Pinned Shelf at the start)
-                            profileLibraryBrowserSection(
-                                library = library,
-                                shelf = shelf,
-                                pinnedEditMode = pinnedEditMode,
-                                onEnterPinnedEditMode = { if (!editing) pinnedEditMode = true },
-                                onExitPinnedEditMode = { pinnedEditMode = false },
-                                selectedFilter = selectedFilter,
-                                onSelectFilter = onSelectFilter,
-                                enabled = !editing && !pinnedEditMode,
-                                pinnedEnabled = !editing,
-                                headerSwapProgress = { libraryModeProgressState.value },
-                                contentDimAlpha = contentDimAlpha,
-                                lowerExitProgress = statsExitProgress,
-                                viewportWidth = viewportWidth,
-                                itemPlacementSpec = itemPlacementSpec,
-                                itemFadeSpec = itemFadeSpec,
-                                metaSizeSpec = metaSizeSpec,
-                                navController = navController,
-                                actions = actions,
-                                onCreatePlaylist = onCreatePlaylistAction,
-                                onOpenShelfTarget = openShelfTarget,
-                                onOpenShelfMenu = { item -> if (!editing) actions.showMenu(item) },
-                            )
+                            if (librarySectionMounted) {
+                                profileLibraryBrowserSection(
+                                    library = library,
+                                    shelf = shelf,
+                                    hasQuickStats = showQuickStats,
+                                    pinnedEditMode = pinnedEditMode,
+                                    onEnterPinnedEditMode = { if (!editing) pinnedEditMode = true },
+                                    onExitPinnedEditMode = { pinnedEditMode = false },
+                                    selectedFilter = selectedFilter,
+                                    onSelectFilter = onSelectFilter,
+                                    enabled = !editing && !pinnedEditMode,
+                                    pinnedEnabled = !editing,
+                                    headerSwapProgress = { libraryModeProgressState.value },
+                                    contentDimAlpha = contentDimAlpha,
+                                    lowerExitProgress = statsExitProgress,
+                                    viewportWidth = viewportWidth,
+                                    itemPlacementSpec = itemPlacementSpec,
+                                    itemFadeSpec = itemFadeSpec,
+                                    metaSizeSpec = metaSizeSpec,
+                                    navController = navController,
+                                    actions = actions,
+                                    onCreatePlaylist = onCreatePlaylistAction,
+                                    onOpenShelfTarget = openShelfTarget,
+                                    onOpenShelfMenu = { item -> if (!editing) actions.showMenu(item) },
+                                )
+                            }
                         }
 
                         // Edit Profile overlay: phased unbounded fade+blur controlled by `editProgressState`.
@@ -668,9 +767,8 @@ fun VibraProfileScreen(
                                         translationY = 0f
                                         alpha = 1f
                                     } else {
-                                        val eased = 1f - (1f - exit) * (1f - exit)
-                                        translationY = -76.dp.toPx() * eased
-                                        alpha = (1f - exit * 1.45f).coerceIn(0f, 1f)
+                                        translationY = -56.dp.toPx() * StatsTransitionChoreography.profileUpperOffsetFraction(exit)
+                                        alpha = StatsTransitionChoreography.profileUpperAlpha(exit)
                                     }
                                 }
                                 .vibraUnboundedBlurLayer(bleed = editBlurBleed) {
@@ -729,8 +827,8 @@ fun VibraProfileScreen(
             val latestStatsExitProgress by androidx.compose.runtime.rememberUpdatedState(statsExitProgress)
 
             if (bottomScrimOverlayHost != null) {
-                androidx.compose.runtime.DisposableEffect(bottomScrimOverlayHost, chipsTransition) {
-                    bottomScrimOverlayHost.set(VibraRoutes.Profile) {
+                androidx.compose.runtime.DisposableEffect(bottomScrimOverlayHost, pageFlight, chipsTransition) {
+                    bottomScrimOverlayHost.set(VibraRoutes.Profile, pageFlight) { interactive ->
                         AnimatedVisibility(
                             visibleState = chipsTransition,
                             enter =
@@ -750,20 +848,19 @@ fun VibraProfileScreen(
                                             translationY = 0f
                                             alpha = 1f
                                         } else {
-                                            val eased = 1f - (1f - exit) * (1f - exit)
-                                            translationY = 96.dp.toPx() * eased
-                                            alpha = (1f - exit * 1.35f).coerceIn(0f, 1f)
+                                            translationY = 68.dp.toPx() * StatsTransitionChoreography.profileLowerOffsetFraction(exit)
+                                            alpha = StatsTransitionChoreography.profileLowerAlpha(exit)
                                         }
                                     },
                         ) {
                             ProfileFloatingLibraryFilterBar(
                                 selectedFilter = latestSelectedFilter,
                                 onSelectFilter = latestOnSelectFilter,
-                                enabled = latestChipsEnabled,
+                                enabled = latestChipsEnabled && interactive,
                             )
                         }
                     }
-                    onDispose { bottomScrimOverlayHost.clear(VibraRoutes.Profile) }
+                    onDispose { bottomScrimOverlayHost.clear(VibraRoutes.Profile, pageFlight) }
                 }
             } else {
                 AnimatedVisibility(
@@ -786,9 +883,8 @@ fun VibraProfileScreen(
                                     translationY = 0f
                                     alpha = 1f
                                 } else {
-                                    val eased = 1f - (1f - exit) * (1f - exit)
-                                    translationY = 96.dp.toPx() * eased
-                                    alpha = (1f - exit * 1.35f).coerceIn(0f, 1f)
+                                    translationY = 68.dp.toPx() * StatsTransitionChoreography.profileLowerOffsetFraction(exit)
+                                    alpha = StatsTransitionChoreography.profileLowerAlpha(exit)
                                 }
                             },
                 ) {
@@ -887,7 +983,10 @@ private fun MorphingProfileHeader(
     val swapBlurBleed = if (realBlur) blurBleedFor(swapBlurMax) else 0.dp
     val swapDriftPx = with(density) { 12.dp.toPx() }
 
-    Box(modifier = modifier.fillMaxWidth()) {
+    // Ensure layout bounds enclose the translated hero avatar (topPadding + 68 dp + 107 dp = 175 dp)
+    // so parent graphicsLayer alpha fades during Profile <-> Stats transitions never clip the avatar
+    // or username into an offscreen buffer smaller than the hero.
+    Box(modifier = modifier.fillMaxWidth().heightIn(min = topPadding + 190.dp)) {
         val topEdgeBlur = rememberQuantizedEdgeBlur(scrollProgress)
         // Masked hardware top edge blur & smooth fade dissolving scrolled cards behind TopBar
         VibraEdgeFade(
@@ -1354,8 +1453,7 @@ private fun ProfileEditHeaderSection(
             color = VibraNoir.Accent.copy(alpha = 0.82f),
             modifier =
                 Modifier
-                    .clip(CircleShape)
-                    .clickable(enabled = interactive, role = Role.Button, onClick = launchPhotoPicker)
+                    .interactiveSurface(shape = CircleShape, enabled = interactive, role = Role.Button, onClick = launchPhotoPicker)
                     .padding(horizontal = 12.dp, vertical = 2.dp),
         )
 
@@ -1421,18 +1519,21 @@ private fun ProfileEditHeaderSection(
                         modifier =
                             Modifier
                                 .size(48.dp)
-                                .clip(slotShape)
-                                .background(if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent)
+                                .interactiveSurface(
+                                    shape = slotShape,
+                                    containerColor = if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent,
+                                    enabled = interactive,
+                                ) {
+                                    haptics.press()
+                                    draftShape = shape
+                                }
                                 .then(
                                     if (selected) {
                                         Modifier.border(1.2.dp, Color.White.copy(alpha = 0.50f), slotShape)
                                     } else {
                                         Modifier
                                     },
-                                ).clickable(enabled = interactive) {
-                                    haptics.press()
-                                    draftShape = shape
-                                },
+                                ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(
@@ -1461,6 +1562,7 @@ private fun QuickStatisticsBento(
     streakDays: Int,
     enabled: Boolean,
     windowSize: IntSize,
+    statsExitProgress: () -> Float,
     onClick: (StatsCardBounds?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1479,11 +1581,11 @@ private fun QuickStatisticsBento(
 
     fun publishIfReady() {
         val b = currentBounds() ?: return
-        statsFlight?.publishProfileBounds(b, windowSize)
+        statsFlight?.publishProfileBounds(b, windowSize, ownerEntryId = pageFlight?.entryId)
     }
 
-    DisposableEffect(statsFlight) {
-        onDispose { statsFlight?.clearProfileBounds() }
+    DisposableEffect(statsFlight, pageFlight) {
+        onDispose { statsFlight?.clearProfileBoundsIfIdle(ownerEntryId = pageFlight?.entryId) }
     }
 
     val openAction = { onClick(currentBounds()) }
@@ -1512,7 +1614,8 @@ private fun QuickStatisticsBento(
                 .height(IntrinsicSize.Min),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Left wide card: Your #1 (shared organic avatar + hardware glass container)
+        // Left wide card: Your #1 (sole spatial protagonist handing off to StatsFlightOverlay)
+        TapBounceHost { heroBounce ->
         Box(
             modifier =
                 Modifier
@@ -1522,10 +1625,15 @@ private fun QuickStatisticsBento(
                         boundsHolder[0] = pageFlight?.restBoundsInWindow(coords) ?: coords.boundsInWindow()
                         publishIfReady()
                     }
+                    .graphicsLayer {
+                        alpha = if (statsFlight?.isFlying() == true) 0f else 1f
+                    }
+                    .tapBounceLayer(if (enabled) heroBounce else null)
                     .vibraGlassCard(shape = cardShape)
                     .clickable(enabled = enabled, role = Role.Button, onClick = openAction),
             contentAlignment = Alignment.CenterStart,
         ) {
+            TapBounceHostContent {
             OrganicAccentBackdrop(
                 accentColor = { colors.accent },
                 fillAlpha = 0.05f,
@@ -1566,20 +1674,31 @@ private fun QuickStatisticsBento(
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val isTopArtistPlaceholder = topArtistId == null && topArtistMinutes <= 0
                     Text(
                         text = topArtistName,
                         style =
-                            MaterialTheme.typography.headlineSmall.copy(
-                                fontFamily = VibraDisplay,
-                                fontSize = 21.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontStyle = FontStyle.Normal,
-                                lineHeight = 24.sp,
-                                platformStyle = ProfileNoFontPadding,
-                            ),
-                        color = colors.accent,
-                        maxLines = 1,
-                        softWrap = false,
+                            if (isTopArtistPlaceholder) {
+                                MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontStyle = FontStyle.Normal,
+                                    lineHeight = 18.sp,
+                                    platformStyle = ProfileNoFontPadding,
+                                )
+                            } else {
+                                MaterialTheme.typography.headlineSmall.copy(
+                                    fontFamily = VibraDisplay,
+                                    fontSize = 21.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontStyle = FontStyle.Normal,
+                                    lineHeight = 24.sp,
+                                    platformStyle = ProfileNoFontPadding,
+                                )
+                            },
+                        color = if (isTopArtistPlaceholder) colors.secondary else colors.accent,
+                        maxLines = if (isTopArtistPlaceholder) 3 else 1,
+                        softWrap = isTopArtistPlaceholder,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (topArtistMinutes > 0) {
@@ -1602,11 +1721,33 @@ private fun QuickStatisticsBento(
                     }
                 }
             }
+            }
+        }
         }
 
-        // Right stacked: Listening + Streak (reusing shared StatsKpiTile with generous 40% width)
+        // Right stacked: Listening + Streak (glide gently right & clear before Hero unfurls across)
         Column(
-            modifier = Modifier.weight(0.40f).fillMaxHeight(),
+            modifier =
+                Modifier
+                    .weight(0.40f)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        val exit = statsExitProgress()
+                        if (exit <= 0.001f) {
+                            translationX = 0f
+                            scaleX = 1f
+                            scaleY = 1f
+                            alpha = 1f
+                        } else {
+                            val offset = StatsTransitionChoreography.profileKpiOffsetFraction(exit)
+                            transformOrigin = TransformOrigin.Center
+                            translationX = 24.dp.toPx() * offset
+                            val s = 1f - 0.07f * offset
+                            scaleX = s
+                            scaleY = s
+                            alpha = StatsTransitionChoreography.profileKpiAlpha(exit)
+                        }
+                    },
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             StatsKpiTile(
@@ -1614,6 +1755,8 @@ private fun QuickStatisticsBento(
                 value = compactWeekDuration,
                 subtitle = stringResource(R.string.vibra_period_week),
                 compact = true,
+                onClick = openAction,
+                clickEnabled = enabled,
                 modifier =
                     Modifier
                         .weight(1f)
@@ -1621,8 +1764,7 @@ private fun QuickStatisticsBento(
                         .onGloballyPositioned { coords ->
                             boundsHolder[1] = pageFlight?.restBoundsInWindow(coords) ?: coords.boundsInWindow()
                             publishIfReady()
-                        }
-                        .clickable(enabled = enabled, role = Role.Button, onClick = openAction),
+                        },
             )
 
             StatsKpiTile(
@@ -1632,6 +1774,8 @@ private fun QuickStatisticsBento(
                 leadingIcon = VibraIcons.Fire,
                 iconTint = if (streakDays > 0) colors.accent else colors.secondary,
                 compact = true,
+                onClick = openAction,
+                clickEnabled = enabled,
                 modifier =
                     Modifier
                         .weight(1f)
@@ -1639,8 +1783,7 @@ private fun QuickStatisticsBento(
                         .onGloballyPositioned { coords ->
                             boundsHolder[2] = pageFlight?.restBoundsInWindow(coords) ?: coords.boundsInWindow()
                             publishIfReady()
-                        }
-                        .clickable(enabled = enabled, role = Role.Button, onClick = openAction),
+                        },
             )
         }
     }

@@ -494,6 +494,8 @@ private class GmsCastMediaItemConverter(
                 .setTrackNumber(metadata.trackNumber)
                 .setDiscNumber(metadata.discNumber)
                 .setReleaseYear(metadata.releaseYear)
+                // Vibra: preserve declared durationMs across Cast metadata compaction.
+                .setDurationMs(metadata.durationMs)
                 .setMediaType(metadata.mediaType)
                 .setIsPlayable(metadata.isPlayable)
                 .build()

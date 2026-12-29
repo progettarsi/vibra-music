@@ -8,16 +8,21 @@ import android.content.Context
 import android.net.ConnectivityManager
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiNetworkConfiguration
+import okhttp3.Authenticator
 import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Credentials
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import okhttp3.Route
 import timber.log.Timber
 import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.Proxy
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 internal fun stableNetworkIdentity(
     networkHandle: Long?,
@@ -55,17 +60,88 @@ internal fun playbackNetworkConfiguration(context: Context): YoutubeiNetworkConf
     )
 }
 
+// Vibra: shared OkHttp base client & ConnectionPool so pre-delivery stream probes warm the exact
+// TCP/TLS/HTTP2 socket reused immediately afterwards by ExoPlayer for the same googlevideo host.
+internal object SharedPlaybackMediaHttp {
+    val connectionPool: ConnectionPool = ConnectionPool(8, 5, TimeUnit.MINUTES)
+
+    val baseClient: OkHttpClient =
+        OkHttpClient
+            .Builder()
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectionPool(connectionPool)
+            .build()
+
+    private var lastConfiguration: YoutubeiNetworkConfiguration? = null
+
+    /**
+     * Evicts the shared pool at most once per network/proxy/DNS transition so a second
+     * [PlaybackHttpClient] migrating to the already-active configuration does not evict freshly
+     * warmed sockets parked by the first client.
+     */
+    @Synchronized
+    fun onConfigurationChanged(current: YoutubeiNetworkConfiguration) {
+        if (lastConfiguration != null && lastConfiguration != current) {
+            connectionPool.evictAll()
+        }
+        lastConfiguration = current
+    }
+
+    @Synchronized
+    fun evictAll() {
+        connectionPool.evictAll()
+        lastConfiguration = null
+    }
+}
+
+private data class GoogleVideoFamilyDns(
+    private val delegate: Dns,
+    private val requestedIpv6: Boolean,
+) : Dns {
+    override fun lookup(hostname: String): List<InetAddress> {
+        val addresses = delegate.lookup(hostname)
+        return if (hostname.isGoogleVideoHost()) {
+            addresses.filter { (it is Inet6Address) == requestedIpv6 }.ifEmpty { addresses }
+        } else {
+            addresses
+        }
+    }
+}
+
+private data class BasicProxyAuthenticator(
+    private val username: String,
+    private val password: String,
+) : Authenticator {
+    override fun authenticate(
+        route: Route?,
+        response: Response,
+    ): Request? {
+        if (response.request.header("Proxy-Authorization") != null) return null
+        return response.request
+            .newBuilder()
+            .header("Proxy-Authorization", Credentials.basic(username, password))
+            .build()
+    }
+}
+
 internal class PlaybackHttpClient(
     private val context: Context,
     private val baseClient: OkHttpClient,
     private val connectionPool: () -> ConnectionPool = { ConnectionPool() },
+    private val onSharedConfigurationChanged: ((YoutubeiNetworkConfiguration) -> Unit)? = null,
+    private val onSharedEvictAll: (() -> Unit)? = null,
 ) : Call.Factory {
     private var configuration: YoutubeiNetworkConfiguration? = null
     private val clientsByIpv6 = mutableMapOf<Boolean?, OkHttpClient>()
 
     @Synchronized
     fun evictAll() {
-        clientsByIpv6.values.forEach { it.connectionPool.evictAll() }
+        if (onSharedEvictAll != null) {
+            onSharedEvictAll.invoke()
+        } else {
+            clientsByIpv6.values.forEach { it.connectionPool.evictAll() }
+        }
         clientsByIpv6.clear()
         configuration = null
     }
@@ -77,22 +153,24 @@ internal class PlaybackHttpClient(
             ?.takeIf { it.isNotBlank() && request.url.host.isGoogleVideoHost() && current.proxy == null }
             ?.contains(':')
         if (current != configuration) {
-            clientsByIpv6.values.forEach { it.connectionPool.evictAll() }
+            if (onSharedConfigurationChanged != null) {
+                onSharedConfigurationChanged.invoke(current)
+            } else {
+                clientsByIpv6.values.forEach { it.connectionPool.evictAll() }
+            }
             clientsByIpv6.clear()
             configuration = current
         }
         val activeClient = clientsByIpv6.getOrPut(requestedIpv6) {
             val username = current.proxyUsername
             val password = current.proxyPassword
-            val dns = if (requestedIpv6 == null) current.dns else Dns { hostname ->
-                val addresses = current.dns.lookup(hostname)
-                if (hostname.isGoogleVideoHost()) {
-                    addresses.filter { (it is Inet6Address) == requestedIpv6 }
-                        .ifEmpty { addresses }
+            val dns = if (requestedIpv6 == null) current.dns else GoogleVideoFamilyDns(current.dns, requestedIpv6)
+            val proxyAuthenticator =
+                if (current.proxy == null || username.isNullOrBlank() || password.isNullOrBlank()) {
+                    Authenticator.NONE
                 } else {
-                    addresses
+                    BasicProxyAuthenticator(username, password)
                 }
-            }
             baseClient.newBuilder()
                 .connectionPool(connectionPool())
                 .proxy(current.proxy ?: Proxy.NO_PROXY)
@@ -102,17 +180,7 @@ internal class PlaybackHttpClient(
                         Timber.w("IPv6 connection to YouTube media failed; using IPv4 on this network")
                     },
                 )
-                .proxyAuthenticator { _, response ->
-                    if (current.proxy == null || username.isNullOrBlank() || password.isNullOrBlank() ||
-                        response.request.header("Proxy-Authorization") != null
-                    ) {
-                        null
-                    } else {
-                        response.request.newBuilder()
-                            .header("Proxy-Authorization", Credentials.basic(username, password))
-                            .build()
-                    }
-                }
+                .proxyAuthenticator(proxyAuthenticator)
                 .build()
         }
         return activeClient.newCall(request)

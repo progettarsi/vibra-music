@@ -7,51 +7,25 @@
 
 package moe.rukamori.archivetune.playback
 
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import java.lang.ref.WeakReference
+import app.vibra.equalizer.VibraEqualizerEngine
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.flow.StateFlow
 
+// Vibra: delegates directly to the in-process 10-band EQ DSP engine (no HAL / WeakReference).
 @Singleton
 class EqualizerPlaybackController
     @Inject
-    constructor() {
-        private val _capabilities = MutableStateFlow<EqCapabilities?>(null)
-        val capabilities = _capabilities.asStateFlow()
+    constructor(
+        private val engine: VibraEqualizerEngine,
+    ) {
+        val capabilities: EqCapabilities
+            get() = engine.capabilities
 
-        private var serviceReference = WeakReference<MusicService>(null)
+        val isCastActive: StateFlow<Boolean>
+            get() = engine.isCastActive
 
-        internal fun attach(service: MusicService) {
-            serviceReference = WeakReference(service)
-            _capabilities.value = service.eqCapabilities.value
-        }
-
-        internal fun detach(service: MusicService) {
-            if (serviceReference.get() === service) {
-                serviceReference.clear()
-                _capabilities.value = null
-            }
-        }
-
-        internal fun updateCapabilities(capabilities: EqCapabilities?) {
-            _capabilities.value = capabilities
-        }
-
-        fun ensureCapabilitiesLoaded() {
-            if (_capabilities.value != null) return
-            serviceReference.get()?.probeEqCapabilitiesIfNeeded()
-        }
-
-        fun applyFlatPreset(): Boolean {
-            val service = serviceReference.get() ?: return false
-            service.applyEqFlatPreset()
-            return true
-        }
-
-        fun applySystemPreset(index: Int): Boolean {
-            val service = serviceReference.get() ?: return false
-            service.applySystemEqPreset(index)
-            return true
+        fun previewLive(settings: EqSettings) {
+            engine.applyLiveSettings(settings)
         }
     }

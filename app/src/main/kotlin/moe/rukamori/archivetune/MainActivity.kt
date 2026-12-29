@@ -18,6 +18,7 @@ import app.vibra.ui.components.LocalVibraSharedBlur
 import app.vibra.ui.components.VibraBlurPolicy
 import app.vibra.ui.components.VibraModalHost
 import app.vibra.ui.components.VibraRenderMode
+import app.vibra.ui.components.VibraRenderModePreference
 import app.vibra.ui.components.discardAllSharedBlurLayers
 import app.vibra.ui.components.rememberFrameProbeDowngraded
 import app.vibra.ui.components.rememberVibraModalHostState
@@ -27,23 +28,32 @@ import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.motion.vibraControlFeedback
 import app.vibra.ui.shell.LocalQueueFlight
 import app.vibra.ui.shell.QueueFlightController
+import app.vibra.ui.theme.LocalVibraColors
+import app.vibra.ui.theme.VibraDarkColors
 import dev.chrisbanes.haze.rememberHazeState
 import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.provider.OpenableColumns
 import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsetsAnimation
 import android.view.WindowManager
 import android.webkit.MimeTypeMap
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
+import androidx.annotation.RequiresApi
+import androidx.compose.ui.platform.ComposeView
+import androidx.core.graphics.Insets as CoreInsets
+import androidx.core.view.ViewCompat
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -181,8 +191,9 @@ import app.vibra.ui.motion.VibraNavTransitions
 import moe.rukamori.archivetune.spotify.SpotifyOnboardingLogin
 import app.vibra.ui.onboarding.VibraOnboarding
 import app.vibra.ui.onboarding.VibraOnboardingViewModel
+import app.vibra.widget.VibraWidgetActionReceiver
+import app.vibra.ui.theme.VibraTheme
 import moe.rukamori.archivetune.ui.screens.settings.DarkMode
-import moe.rukamori.archivetune.ui.theme.ArchiveTuneTheme
 import moe.rukamori.archivetune.ui.theme.DefaultThemeColor
 import moe.rukamori.archivetune.ui.utils.navigateToAlbum
 import moe.rukamori.archivetune.ui.utils.navigateToArtist
@@ -235,7 +246,27 @@ class MainActivity : ComponentActivity() {
     private var activeMusicBinder: MusicBinder? = null
     private var activeBinderDestroyListener: (() -> Unit)? = null
     private var isMusicServiceBound = false
+    // Vibra: coordinate status bar hiding between Year in Music (full-bleed) and full Player (spacing-preserving).
+    private var hideStatusBarForYearInMusic = false
+    private var hideStatusBarForPlayer = false
     private var immersiveStatusBarsHidden = false
+    private var preserveStatusBarSpacing = false
+    private var pendingStatusBarRestore = false
+    private var lastNonZeroStatusBarInsets: CoreInsets = CoreInsets.NONE
+    private var lastGeometryOrientation = Configuration.ORIENTATION_UNDEFINED
+    private var lastGeometryWidthDp = Configuration.SCREEN_WIDTH_DP_UNDEFINED
+    private var lastGeometryHeightDp = Configuration.SCREEN_HEIGHT_DP_UNDEFINED
+    private var lastGeometryDensityDpi = Configuration.DENSITY_DPI_UNDEFINED
+    private val activeStatusBarAnimations = HashSet<Any>()
+    private var stableInsetsContainer: StableStatusBarInsetsContainer? = null
+    private val clearPendingStatusBarRestoreRunnable =
+        Runnable {
+            if (!hideStatusBarForPlayer && !hideStatusBarForYearInMusic && activeStatusBarAnimations.isEmpty()) {
+                pendingStatusBarRestore = false
+                preserveStatusBarSpacing = false
+                stableInsetsContainer?.let(ViewCompat::requestApplyInsets)
+            }
+        }
     private var initialRouteResolved = false
 
     private fun clearBinderDestroyListener() {
@@ -366,7 +397,7 @@ class MainActivity : ComponentActivity() {
         if (shouldStopOnTaskClear) {
             playerConnection
                 ?.takeUnless { it.isDisposed }
-                ?.let { conn -> runCatching { conn.service.stopAndClearPlayback(clearPersistentState = true) } }
+                ?.let { conn -> runCatching { conn.service.stopForTaskClear() } }
             safeUnbindMusicService()
             stopService(Intent(this, MusicService::class.java))
         }
@@ -374,14 +405,33 @@ class MainActivity : ComponentActivity() {
         playerConnection?.release()
         safeUnbindMusicService()
         playerConnection = null
+        stableInsetsContainer?.removeCallbacks(clearPendingStatusBarRestoreRunnable)
+        activeStatusBarAnimations.clear()
 
         super.onDestroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Vibra: only reset pre-R fallback insets when window geometry/density changes (not on uiMode dark/light toggles).
+        val geometryChanged =
+            newConfig.orientation != lastGeometryOrientation ||
+                newConfig.screenWidthDp != lastGeometryWidthDp ||
+                newConfig.screenHeightDp != lastGeometryHeightDp ||
+                newConfig.densityDpi != lastGeometryDensityDpi
+        if (geometryChanged) {
+            lastGeometryOrientation = newConfig.orientation
+            lastGeometryWidthDp = newConfig.screenWidthDp
+            lastGeometryHeightDp = newConfig.screenHeightDp
+            lastGeometryDensityDpi = newConfig.densityDpi
+            lastNonZeroStatusBarInsets = CoreInsets.NONE
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus && immersiveStatusBarsHidden) {
-            setStatusBarsHidden(true)
+            updateImmersiveStatusBar()
         }
     }
 
@@ -406,6 +456,27 @@ class MainActivity : ComponentActivity() {
         app.vibra.startup.SplashExit.install(this, isReady = { initialRouteResolved })
         window.decorView.layoutDirection = View.LAYOUT_DIRECTION_LTR
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        // Vibra: keep edge-to-edge cutout overlap permanent on API 28-34 so hiding the status bar
+        // in the player never shrinks the window frame below the notch/punch-hole.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes =
+                window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes =
+                window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+        }
+        resources.configuration.let { cfg ->
+            lastGeometryOrientation = cfg.orientation
+            lastGeometryWidthDp = cfg.screenWidthDp
+            lastGeometryHeightDp = cfg.screenHeightDp
+            lastGeometryDensityDpi = cfg.densityDpi
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
@@ -448,7 +519,8 @@ class MainActivity : ComponentActivity() {
                 }
         }
 
-        setContent {
+        val composeView = ComposeView(this).apply {
+            setContent {
             LaunchedEffect(Unit) {
                 androidx.compose.runtime.withFrameNanos { }
                 androidx.compose.runtime.withFrameNanos { }
@@ -529,7 +601,29 @@ class MainActivity : ComponentActivity() {
             val useDarkTheme = true
             val pureBlackEnabled by rememberPreference(PureBlackKey, defaultValue = false)
             val pureBlack = pureBlackEnabled && useDarkTheme
-            val surfaceStrokeEnabled by rememberPreference(SurfaceStrokeEnabledKey, defaultValue = false)
+            // Vibra: compute static render mode before VibraTheme so LITE defaults surface borders ON
+            // unless the user explicitly overrides SurfaceStrokeEnabledKey in Appearance settings.
+            val renderModePreferenceRaw by rememberPreference(
+                moe.rukamori.archivetune.constants.RenderModePreferenceKey,
+                defaultValue = VibraRenderModePreference.AUTO.name,
+            )
+            val renderModePreference =
+                remember(renderModePreferenceRaw) {
+                    VibraRenderModePreference.fromStoredValue(renderModePreferenceRaw)
+                }
+            val isLowRamDevice = remember(this@MainActivity) { applicationContext.isLowRamDevice() }
+            val staticRenderMode =
+                VibraBlurPolicy.resolveDeviceRenderMode(
+                    reducedMotion = disableAnimations,
+                    isLowRamDevice = isLowRamDevice,
+                    powerSaveActive = powerSaveLevel != PowerSaveLevel.OFF,
+                    probeDowngraded = false,
+                    preference = renderModePreference,
+                )
+            val staticSurfaceStrokeEnabled by rememberPreference(
+                SurfaceStrokeEnabledKey,
+                defaultValue = staticRenderMode == VibraRenderMode.LITE,
+            )
 
             LaunchedEffect(legacyUseSystemFont) {
                 if (!legacyUseSystemFont) return@LaunchedEffect
@@ -539,10 +633,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            ArchiveTuneTheme(
+            VibraTheme(
                 darkTheme = useDarkTheme,
                 pureBlack = pureBlack,
-                surfaceStrokeEnabled = surfaceStrokeEnabled,
+                surfaceStrokeEnabled = staticSurfaceStrokeEnabled,
                 disableAnimations = disableAnimations,
                 fontPreference = fontPreference,
                 customFontUri = customFontUri,
@@ -555,7 +649,7 @@ class MainActivity : ComponentActivity() {
                             .fillMaxSize()
                             .background(MaterialTheme.colorScheme.background),
                     )
-                    return@ArchiveTuneTheme
+                    return@VibraTheme
                 }
 
                 val navController = rememberNavController()
@@ -567,7 +661,7 @@ class MainActivity : ComponentActivity() {
                 // as a zero-flash fallback for API < 31 or timeout.
                 if (onboardingState == OnboardingScreenState.Loading) {
                     app.vibra.ui.components.VibraBrandLaunchPlaceholder()
-                    return@ArchiveTuneTheme
+                    return@VibraTheme
                 }
                 val shouldShowOnboarding =
                     when (val state = onboardingState) {
@@ -606,23 +700,31 @@ class MainActivity : ComponentActivity() {
                         playerConnection?.let { app.vibra.domain.playback.PlayerConnectionPlaybackFacade(it) }
                     }
 
-                val isLowRamDevice = remember(this@MainActivity) { applicationContext.isLowRamDevice() }
-                val staticRenderMode =
-                    VibraBlurPolicy.resolveDeviceRenderMode(
-                        reducedMotion = disableAnimations,
-                        isLowRamDevice = isLowRamDevice,
-                        powerSaveActive = powerSaveLevel != PowerSaveLevel.OFF,
-                        probeDowngraded = false,
-                    )
                 val probeDowngraded =
                     rememberFrameProbeDowngraded(
-                        enabled = staticRenderMode == VibraRenderMode.FULL && !shouldShowOnboarding,
+                        enabled =
+                            renderModePreference == VibraRenderModePreference.AUTO &&
+                                staticRenderMode == VibraRenderMode.FULL &&
+                                !shouldShowOnboarding,
                     )
                 val renderMode =
-                    if (probeDowngraded && staticRenderMode == VibraRenderMode.FULL) {
+                    if (
+                        renderModePreference == VibraRenderModePreference.AUTO &&
+                        probeDowngraded &&
+                        staticRenderMode == VibraRenderMode.FULL
+                    ) {
                         VibraRenderMode.LITE
                     } else {
                         staticRenderMode
+                    }
+                // Vibra: reflect runtime probeDowngraded LITE transition in surfaceStroke default too.
+                val effectiveSurfaceStrokeEnabled by rememberPreference(
+                    SurfaceStrokeEnabledKey,
+                    defaultValue = renderMode == VibraRenderMode.LITE,
+                )
+                val resolvedVibraColors =
+                    remember(pureBlack, effectiveSurfaceStrokeEnabled) {
+                        VibraDarkColors.pureBlack(pureBlack).surfaceStroke(effectiveSurfaceStrokeEnabled)
                     }
                 val blurTier = renderMode.toLegacyBlurTier()
                 val realBlurHardwareAllowed = renderMode == VibraRenderMode.FULL
@@ -662,6 +764,7 @@ class MainActivity : ComponentActivity() {
                             }
                     }
                     CompositionLocalProvider(
+                        LocalVibraColors provides resolvedVibraColors,
                         LocalVibraRenderMode provides renderMode,
                         LocalVibraBlurTier provides blurTier,
                         LocalRealBlurHardwareAllowed provides realBlurHardwareAllowed,
@@ -813,6 +916,7 @@ class MainActivity : ComponentActivity() {
                                     pendingBackupRestoreUri = null
                                 },
                                 onNativeRestoreStarted = { vibraOnboarding.onBackupRestoreStarted() },
+                                onNativeRestoreFailed = { vibraOnboarding.onBackupRestoreFailed() },
                                 onExternalImportFinished = { success ->
                                     if (success) {
                                         vibraOnboarding.onBackupRestoreStarted()
@@ -821,7 +925,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
-                    return@ArchiveTuneTheme
+                    return@VibraTheme
                 }
 
                 // ── Vibra shell ───────────────────────────────────────────────────────
@@ -833,7 +937,8 @@ class MainActivity : ComponentActivity() {
                     onDispose {}
                 }
                 val networkBannerViewModel: NetworkBannerViewModel = hiltViewModel()
-                val shellController = remember { VibraShellController() }
+                val dockState = app.vibra.ui.dock.rememberVibraDockState()
+                val shellController = remember(dockState) { VibraShellController(dock = dockState) }
                 DisposableEffect(shellController) {
                     shellControllerRef = shellController
                     onDispose {
@@ -850,11 +955,28 @@ class MainActivity : ComponentActivity() {
                 // Deep links, shared links, voice search, launcher shortcuts, and Opzione B
                 // Signature Cold-Start Flight (runs once per process/activity lifecycle — never
                 // re-triggered on rotation/config changes, ACTION_SEARCH, deep links, or backup URIs).
+                var launchSearchActionHandled by rememberSaveable { mutableStateOf(false) }
                 LaunchedEffect(Unit) {
                     val initialIntent = pendingIntent ?: intent
                     pendingIntent = null
+                    // Vibra: inspect one-shot overlay/deep-link extras before handleIntent() removes them.
+                    val launchedIntoOverlayOrDeepLink =
+                        initialIntent != null &&
+                            (
+                                initialIntent.action == ACTION_SEARCH ||
+                                    initialIntent.getBooleanExtra(EXTRA_OPEN_PLAYER, false) ||
+                                    initialIntent.getStringExtra(EXTRA_WIDGET_SERVICE_ACTION) in ALLOWED_WIDGET_SERVICE_ACTIONS ||
+                                    !initialIntent.getStringExtra("navigate_to").isNullOrBlank() ||
+                                    isBackupUri(initialIntent.data) ||
+                                    initialIntent.data != null ||
+                                    initialIntent.extras?.getString(Intent.EXTRA_TEXT)?.firstWebLink() != null
+                            )
                     handleIntent(initialIntent, navController)
-                    if (initialIntent?.action == ACTION_SEARCH) shellController.openSearch()
+                    if (initialIntent?.action == ACTION_SEARCH && !launchSearchActionHandled) {
+                        launchSearchActionHandled = true
+                        initialIntent.action = null
+                        shellController.openSearch()
+                    }
 
                     if (!coldStartBrandLoaderHandled) {
                         coldStartBrandLoaderHandled = true
@@ -862,16 +984,6 @@ class MainActivity : ComponentActivity() {
                         val onHomeRoute =
                             startDestination == Screens.Home.route &&
                                 (currentRoute == null || currentRoute == Screens.Home.route)
-                        val launchedIntoOverlayOrDeepLink =
-                            initialIntent != null &&
-                                (
-                                    initialIntent.action == ACTION_SEARCH ||
-                                        initialIntent.getBooleanExtra(EXTRA_OPEN_PLAYER, false) ||
-                                        !initialIntent.getStringExtra("navigate_to").isNullOrBlank() ||
-                                        isBackupUri(initialIntent.data) ||
-                                        initialIntent.data != null ||
-                                        initialIntent.extras?.getString(Intent.EXTRA_TEXT)?.firstWebLink() != null
-                                )
                         if (onHomeRoute && !launchedIntoOverlayOrDeepLink) {
                             brandLoaderController.updateEnvironment(
                                 reducedMotion = rootReducedMotion,
@@ -917,6 +1029,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                 CompositionLocalProvider(
+                    LocalVibraColors provides resolvedVibraColors,
                     LocalVibraHazeState provides appHazeState,
                     LocalVibraRenderMode provides renderMode,
                     LocalVibraBlurTier provides blurTier,
@@ -995,8 +1108,11 @@ class MainActivity : ComponentActivity() {
                             modifier =
                                 Modifier
                                     .align(Alignment.TopCenter)
-                                    .statusBarsPadding()
-                                    .padding(top = 8.dp, start = 16.dp, end = 16.dp)
+                                    .padding(
+                                        top = app.vibra.ui.player.rememberStableStatusBarTopDp() + 8.dp,
+                                        start = 16.dp,
+                                        end = 16.dp,
+                                    )
                                     .zIndex(10f),
                         )
 
@@ -1024,6 +1140,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        }
+        val container =
+            StableStatusBarInsetsContainer(this).apply {
+                addView(
+                    composeView,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+            }
+        stableInsetsContainer = container
+        setContentView(container)
     }
 
     /**
@@ -1046,7 +1175,7 @@ class MainActivity : ComponentActivity() {
         // Year in Music is an immersive story: hide the status bar there.
         val isYearInMusicScreen = currentRoute?.startsWith("year_in_music") == true
         LaunchedEffect(isYearInMusicScreen) {
-            setStatusBarsHidden(isYearInMusicScreen)
+            setYearInMusicStatusBarHidden(isYearInMusicScreen)
         }
 
         // Engine screens request the search UI through their saved state.
@@ -1071,6 +1200,7 @@ class MainActivity : ComponentActivity() {
             startDestination = startDestination,
             disableAnimations = disableAnimations,
             pureBlack = pureBlack,
+            onPlayerStatusBarHiddenChanged = ::setPlayerStatusBarHidden,
         )
     }
 
@@ -1085,6 +1215,53 @@ class MainActivity : ComponentActivity() {
         navController: NavHostController,
     ) {
         if (intent == null) return
+        // Vibra: fallback dispatch for Quick Picks widget actions if Android 12+ blocked background FGS start.
+        val widgetServiceAction = intent.getStringExtra(EXTRA_WIDGET_SERVICE_ACTION)
+        if (!widgetServiceAction.isNullOrBlank()) {
+            intent.removeExtra(EXTRA_WIDGET_SERVICE_ACTION)
+            if (widgetServiceAction in ALLOWED_WIDGET_SERVICE_ACTIONS) {
+                runCatching {
+                    val serviceIntent =
+                        Intent(widgetServiceAction).setClass(this, MusicService::class.java).apply {
+                            if (widgetServiceAction == VibraWidgetActionReceiver.SERVICE_ACTION_PLAY_QUICK_PICK) {
+                                intent.getStringExtra(VibraWidgetActionReceiver.EXTRA_SONG_ID)?.let {
+                                    putExtra(VibraWidgetActionReceiver.EXTRA_SONG_ID, it)
+                                }
+                                intent.getStringExtra(VibraWidgetActionReceiver.EXTRA_SONG_TITLE)?.let {
+                                    putExtra(VibraWidgetActionReceiver.EXTRA_SONG_TITLE, it)
+                                }
+                                intent.getStringExtra(VibraWidgetActionReceiver.EXTRA_SONG_ARTIST)?.let {
+                                    putExtra(VibraWidgetActionReceiver.EXTRA_SONG_ARTIST, it)
+                                }
+                                intent.getStringExtra(VibraWidgetActionReceiver.EXTRA_SONG_ARTWORK_URL)?.let {
+                                    putExtra(VibraWidgetActionReceiver.EXTRA_SONG_ARTWORK_URL, it)
+                                }
+                                intent.getStringExtra(VibraWidgetActionReceiver.EXTRA_SONG_ALBUM_ID)?.let {
+                                    putExtra(VibraWidgetActionReceiver.EXTRA_SONG_ALBUM_ID, it)
+                                }
+                                intent.getStringExtra(VibraWidgetActionReceiver.EXTRA_SONG_ALBUM_TITLE)?.let {
+                                    putExtra(VibraWidgetActionReceiver.EXTRA_SONG_ALBUM_TITLE, it)
+                                }
+                                if (intent.hasExtra(VibraWidgetActionReceiver.EXTRA_SONG_DURATION_SEC)) {
+                                    putExtra(
+                                        VibraWidgetActionReceiver.EXTRA_SONG_DURATION_SEC,
+                                        intent.getIntExtra(VibraWidgetActionReceiver.EXTRA_SONG_DURATION_SEC, -1),
+                                    )
+                                }
+                                if (intent.hasExtra(VibraWidgetActionReceiver.EXTRA_SONG_EXPLICIT)) {
+                                    putExtra(
+                                        VibraWidgetActionReceiver.EXTRA_SONG_EXPLICIT,
+                                        intent.getBooleanExtra(VibraWidgetActionReceiver.EXTRA_SONG_EXPLICIT, false),
+                                    )
+                                }
+                            }
+                        }
+                    startService(serviceIntent)
+                }.onFailure { reportException(it) }
+                shellControllerRef?.openPlayer()
+            }
+            return
+        }
         // Vibra: tapping cover/metadata on a home screen widget opens directly onto the active player.
         if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) {
             intent.removeExtra(EXTRA_OPEN_PLAYER)
@@ -1239,7 +1416,10 @@ class MainActivity : ComponentActivity() {
 
         when (val path = uri.pathSegments.firstOrNull()) {
             "playlist" -> {
-                uri.getQueryParameter("list")?.let { playlistId ->
+                uri.getQueryParameter("list")?.trim()?.takeIf { it.isNotEmpty() }?.let { rawPlaylistId ->
+                    // Vibra: strip optional VL prefix from shared playlist links before routing.
+                    val playlistId =
+                        app.vibra.library.normalizeRemotePlaylistBrowseId(rawPlaylistId).ifBlank { rawPlaylistId }
                     if (playlistId.startsWith("OLAK5uy_")) {
                         coroutineScope.launch {
                             YouTube
@@ -1276,7 +1456,11 @@ class MainActivity : ComponentActivity() {
                         uri.host.equals("youtu.be", ignoreCase = true) -> path
                         else -> null
                     }?.trim()?.takeIf { it.isNotEmpty() }
-                val playlistId = uri.getQueryParameter("list")?.trim()?.takeIf { it.isNotEmpty() }
+                val playlistId =
+                    uri.getQueryParameter("list")?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                        // Vibra: normalize optional VL prefix on watch?list= links too.
+                        app.vibra.library.normalizeRemotePlaylistBrowseId(raw).ifBlank { raw }
+                    }
                 val shouldShufflePlaylist = uri.requestsShuffledPlayback()
 
                 videoId?.let { vid ->
@@ -1390,28 +1574,145 @@ class MainActivity : ComponentActivity() {
             .onFailure { reportException(it) }
     }
 
-    private fun setStatusBarsHidden(hidden: Boolean) {
+    // Vibra: intercepts window insets & API 30+ inset animations before Compose's WindowInsetsHolder
+    // so hiding/showing the status bar for the full player never collapses or snaps top spacing.
+    private inner class StableStatusBarInsetsContainer(context: Context) : FrameLayout(context) {
+        override fun dispatchApplyWindowInsets(insets: android.view.WindowInsets): android.view.WindowInsets {
+            val compat = WindowInsetsCompat.toWindowInsetsCompat(insets, this)
+            val adjusted = stabilizeStatusBarInsetsIfNeeded(compat)
+            return super.dispatchApplyWindowInsets(adjusted.toWindowInsets() ?: insets)
+        }
+
+        @RequiresApi(Build.VERSION_CODES.R)
+        override fun dispatchWindowInsetsAnimationPrepare(animation: WindowInsetsAnimation) {
+            if ((animation.typeMask and android.view.WindowInsets.Type.statusBars()) != 0) {
+                activeStatusBarAnimations.add(animation)
+                removeCallbacks(clearPendingStatusBarRestoreRunnable)
+            }
+            super.dispatchWindowInsetsAnimationPrepare(animation)
+        }
+
+        @RequiresApi(Build.VERSION_CODES.R)
+        override fun dispatchWindowInsetsAnimationProgress(
+            insets: android.view.WindowInsets,
+            runningAnimations: MutableList<WindowInsetsAnimation>,
+        ): android.view.WindowInsets {
+            val compat = WindowInsetsCompat.toWindowInsetsCompat(insets, this)
+            val adjusted = stabilizeStatusBarInsetsIfNeeded(compat)
+            return super.dispatchWindowInsetsAnimationProgress(
+                adjusted.toWindowInsets() ?: insets,
+                runningAnimations,
+            )
+        }
+
+        @RequiresApi(Build.VERSION_CODES.R)
+        override fun dispatchWindowInsetsAnimationEnd(animation: WindowInsetsAnimation) {
+            super.dispatchWindowInsetsAnimationEnd(animation)
+            if (activeStatusBarAnimations.remove(animation) &&
+                activeStatusBarAnimations.isEmpty() &&
+                pendingStatusBarRestore &&
+                !hideStatusBarForPlayer &&
+                !hideStatusBarForYearInMusic
+            ) {
+                removeCallbacks(clearPendingStatusBarRestoreRunnable)
+                pendingStatusBarRestore = false
+                preserveStatusBarSpacing = false
+                ViewCompat.requestApplyInsets(this)
+            }
+        }
+    }
+
+    private fun stabilizeStatusBarInsetsIfNeeded(compat: WindowInsetsCompat): WindowInsetsCompat {
+        val visibleStatus = compat.getInsets(WindowInsetsCompat.Type.statusBars())
+        val ignoringVisStatus = compat.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars())
+        val isApi30Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        val referenceStatus =
+            when {
+                visibleStatus.top > 0 && visibleStatus.top >= ignoringVisStatus.top -> visibleStatus
+                ignoringVisStatus.top > 0 -> ignoringVisStatus
+                !isApi30Plus && lastNonZeroStatusBarInsets.top > 0 -> lastNonZeroStatusBarInsets
+                else -> visibleStatus
+            }
+        if (visibleStatus.top > 0 && visibleStatus.top >= ignoringVisStatus.top) {
+            lastNonZeroStatusBarInsets = visibleStatus
+        }
+        // Keep spacing locked while hidden AND throughout the entire restore animation (never clear
+        // during the pre-animation dispatchApplyWindowInsets target pass on API 30+).
+        if (!preserveStatusBarSpacing || hideStatusBarForYearInMusic) return compat
+        if (referenceStatus.top <= visibleStatus.top) return compat
+
+        // Setting Type.statusBars() alone preserves navigationBars/ime untouched while
+        // automatically keeping Type.systemBars() top inset at full status bar height.
+        return WindowInsetsCompat.Builder(compat)
+            .setInsets(WindowInsetsCompat.Type.statusBars(), referenceStatus)
+            .setVisible(WindowInsetsCompat.Type.statusBars(), true)
+            .build()
+    }
+
+    // Vibra: combine Year in Music and Player hide-status-bar requests so closing one never overrides the other.
+    private fun setYearInMusicStatusBarHidden(hidden: Boolean) {
+        if (hideStatusBarForYearInMusic == hidden) return
+        hideStatusBarForYearInMusic = hidden
+        stableInsetsContainer?.removeCallbacks(clearPendingStatusBarRestoreRunnable)
+        if (hidden) {
+            pendingStatusBarRestore = false
+            preserveStatusBarSpacing = false
+        } else if (hideStatusBarForPlayer) {
+            pendingStatusBarRestore = false
+            preserveStatusBarSpacing = true
+        }
+        updateImmersiveStatusBar()
+        stableInsetsContainer?.let(ViewCompat::requestApplyInsets)
+    }
+
+    private fun setPlayerStatusBarHidden(hidden: Boolean) {
+        if (hideStatusBarForPlayer == hidden) return
+        hideStatusBarForPlayer = hidden
+        val container = stableInsetsContainer
+        container?.removeCallbacks(clearPendingStatusBarRestoreRunnable)
+        if (hidden) {
+            pendingStatusBarRestore = false
+            if (!hideStatusBarForYearInMusic) {
+                // Lock spacing BEFORE hiding the bar so neither the player nor the underlying screen ever drops to 0.
+                preserveStatusBarSpacing = true
+            }
+        } else if (preserveStatusBarSpacing && !hideStatusBarForYearInMusic) {
+            // Keep spacing locked until dispatchWindowInsetsAnimationEnd finishes restoring the status bar,
+            // with a bounded fallback timeout for API < 30, animator_duration_scale = 0, or freeform windows.
+            pendingStatusBarRestore = true
+            container?.postDelayed(clearPendingStatusBarRestoreRunnable, STATUS_BAR_RESTORE_FALLBACK_MS)
+        }
+        updateImmersiveStatusBar()
+    }
+
+    private fun updateImmersiveStatusBar() {
+        val shouldHide = hideStatusBarForYearInMusic || hideStatusBarForPlayer
+        setStatusBarsHidden(
+            hidden = shouldHide,
+            extendIntoCutout = hideStatusBarForYearInMusic,
+        )
+    }
+
+    private fun setStatusBarsHidden(
+        hidden: Boolean,
+        extendIntoCutout: Boolean = true,
+    ) {
         immersiveStatusBarsHidden = hidden
         val controller = WindowCompat.getInsetsController(window, window.decorView)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes =
-                window.attributes.apply {
-                    layoutInDisplayCutoutMode =
-                        if (hidden) {
-                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                        } else {
-                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
-                        }
-                }
-        }
-
         if (hidden) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            if (extendIntoCutout || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                @Suppress("DEPRECATION")
+                window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            } else {
+                @Suppress("DEPRECATION")
+                window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            }
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.statusBars())
         } else {
+            @Suppress("DEPRECATION")
             window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
             controller.show(WindowInsetsCompat.Type.statusBars())
@@ -1419,9 +1720,17 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val STATUS_BAR_RESTORE_FALLBACK_MS = 450L
         const val ACTION_SEARCH = "moe.rukamori.archivetune.action.SEARCH"
         const val ACTION_LIBRARY = "moe.rukamori.archivetune.action.LIBRARY"
         const val EXTRA_OPEN_PLAYER = "app.vibra.extra.OPEN_PLAYER"
+        const val EXTRA_WIDGET_SERVICE_ACTION = "app.vibra.extra.WIDGET_SERVICE_ACTION"
+        // Vibra: allowlist of MusicService actions permitted via EXTRA_WIDGET_SERVICE_ACTION.
+        private val ALLOWED_WIDGET_SERVICE_ACTIONS =
+            setOf(
+                VibraWidgetActionReceiver.SERVICE_ACTION_PLAY_QUICK_PICK,
+                VibraWidgetActionReceiver.SERVICE_ACTION_PLAY_QUICK_PICKS_SHUFFLE,
+            )
         private val WhitespaceRegex = Regex("\\s+")
     }
 }

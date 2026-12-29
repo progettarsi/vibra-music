@@ -92,8 +92,8 @@ import app.vibra.ui.theme.VibraEditorialWide
 import app.vibra.ui.theme.VibraTheme
 import app.vibra.ui.theme.resolveContentGlassColor
 import app.vibra.ui.theme.resolveContentGlassStroke
+import app.vibra.ui.components.rememberArtworkGradient
 import moe.rukamori.archivetune.R
-import moe.rukamori.archivetune.ui.screens.library.rememberArtworkGradient
 
 /**
  * Pure-GPU native Compose 1.13 Level-1 content shadow (DESIGN.md §7: y 4 · blur 12 · 33%)
@@ -439,6 +439,7 @@ fun HomeHorizontalFadeCard(
                     indication = null,
                     role = Role.Button,
                     expansionShape = shape,
+                    bounce = false,
                     onClick = {
                         haptics.press()
                         onClick()
@@ -632,6 +633,7 @@ fun HomeEditorialCoverTile(
                     indication = null,
                     role = Role.Button,
                     expansionShape = shape,
+                    bounce = false,
                     onClick = {
                         haptics.press()
                         onClick()
@@ -804,6 +806,7 @@ fun HomeVerticalBecauseSection(
                                             indication = null,
                                             role = Role.Button,
                                             expansionShape = artistGlassShape,
+                                            bounce = false,
                                             onClick = {
                                                 haptics.press()
                                                 artist.onOpen()

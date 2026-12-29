@@ -214,12 +214,14 @@ class PlaybackHardeningTest {
     fun recoveryBackoffEnforcesMaxRetriesAndResetsOnSuccessOrTrackChange() {
         val backoff = PlaybackRecoveryBackoff()
 
-        // 3 bounded exponential backoff attempts: 300ms, 1000ms, 2500ms, then stop (null).
+        // 4 bounded exponential backoff attempts aligned with signed-in recovery transitions:
+        // 300ms, 1000ms, 2500ms, 4000ms, then stop (null).
         assertEquals(300L, backoff.nextBackoffDelayMs("track-a"))
         assertEquals(1_000L, backoff.nextBackoffDelayMs("track-a"))
         assertEquals(2_500L, backoff.nextBackoffDelayMs("track-a"))
+        assertEquals(4_000L, backoff.nextBackoffDelayMs("track-a"))
         assertNull(backoff.nextBackoffDelayMs("track-a"))
-        assertEquals(3, backoff.attemptsUsed("track-a"))
+        assertEquals(4, backoff.attemptsUsed("track-a"))
 
         // Successful playback resets the retry budget for future mid-track drops.
         backoff.onPlaybackRecovered("track-a")

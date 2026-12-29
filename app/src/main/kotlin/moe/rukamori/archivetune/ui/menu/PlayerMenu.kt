@@ -37,6 +37,7 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -59,6 +60,8 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.navigation.NavController
+import app.vibra.hybrid.isHybridTrackId
+import app.vibra.playback.ExternalAwareMediaSourceFactory
 import app.vibra.ui.components.*
 import app.vibra.ui.components.VibraLoadingIndicator
 import app.vibra.ui.player.PlayerVisualMode
@@ -66,19 +69,25 @@ import app.vibra.ui.player.PlayerVisualPreference
 import app.vibra.ui.player.PlayerVisualState
 import app.vibra.ui.theme.VibraIcons
 import coil3.compose.AsyncImage
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.log2
 import kotlin.math.pow
 import kotlin.math.round
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.LocalDatabase
 import moe.rukamori.archivetune.LocalDownloadUtil
 import moe.rukamori.archivetune.LocalPlayerConnection
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.PlayerDesignStyle
 import moe.rukamori.archivetune.constants.PlayerDesignStyleKey
+import moe.rukamori.archivetune.db.entities.Song
+import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.models.MediaMetadata
+import moe.rukamori.archivetune.models.toMediaMetadata
 import moe.rukamori.archivetune.playback.ExoDownloadService
 import moe.rukamori.archivetune.playback.songShareUrl
 import moe.rukamori.archivetune.playback.startSongDownload
@@ -147,19 +156,61 @@ fun PlayerMenu(
     remember(downloadUtil, mediaMetadata.id) { downloadUtil.getDownload(mediaMetadata.id) }
       .collectAsStateWithLifecycle(initialValue = null)
 
-  val artists = remember(mediaMetadata.artists) { mediaMetadata.artists.filter { it.id != null } }
+  val isLocalMedia =
+    remember(librarySong?.song?.isLocal, mediaMetadata.id) {
+      librarySong?.song?.isLocal == true || mediaMetadata.id.isLocalMediaId()
+    }
+  val castPlayerMenuAction = rememberCastPlayerMenuAction()
+
+  // Vibra: resolve missing artist/album IDs from librarySong or YouTube queue metadata
+  // so Go to Artist / Go to Album stay available for partial or fallback queue items.
+  var fetchedMetadata by remember(mediaMetadata.id) { mutableStateOf<MediaMetadata?>(null) }
+  var attemptedRemoteId by remember(mediaMetadata.id) { mutableStateOf<String?>(null) }
+  val initialNavTargets =
+    remember(mediaMetadata, librarySong, isLocalMedia) {
+      resolvePlayerMenuNavigationTargets(
+        mediaMetadata = mediaMetadata,
+        librarySong = librarySong,
+        fetchedMetadata = null,
+        isLocalMedia = isLocalMedia,
+      )
+    }
+  val needsRemoteMetadata =
+    remember(mediaMetadata, initialNavTargets, isLocalMedia) {
+      needsRemotePlayerMenuMetadata(
+        mediaMetadata = mediaMetadata,
+        targets = initialNavTargets,
+        isLocalMedia = isLocalMedia,
+      )
+    }
+  LaunchedEffect(mediaMetadata.id, needsRemoteMetadata) {
+    if (!needsRemoteMetadata || attemptedRemoteId == mediaMetadata.id) return@LaunchedEffect
+    val resolved =
+      withContext(Dispatchers.IO) {
+        YouTube.queue(listOf(mediaMetadata.id)).getOrNull()?.firstOrNull()?.toMediaMetadata()
+      }
+    attemptedRemoteId = mediaMetadata.id
+    if (resolved != null) {
+      fetchedMetadata = resolved
+    }
+  }
+  val navTargets =
+    remember(mediaMetadata, librarySong, fetchedMetadata, isLocalMedia) {
+      resolvePlayerMenuNavigationTargets(
+        mediaMetadata = mediaMetadata,
+        librarySong = librarySong,
+        fetchedMetadata = fetchedMetadata,
+        isLocalMedia = isLocalMedia,
+      )
+    }
+  val artists = navTargets.artists
+  val resolvedAlbumId = navTargets.albumId
 
   // Artist separators for splitting artist names
   val artistSeparators = ",;/&"
   val playerDesignStyle by
     rememberEnumPreference(PlayerDesignStyleKey, defaultValue = PlayerDesignStyle.V4)
   val lowDataModeActive = rememberLowDataModeActive()
-
-  val isLocalMedia =
-    remember(librarySong?.song?.isLocal, mediaMetadata.id) {
-      librarySong?.song?.isLocal == true || mediaMetadata.id.isLocalMediaId()
-    }
-  val castPlayerMenuAction = rememberCastPlayerMenuAction()
 
   // Split artists by configured separators
   data class SplitArtist(val name: String, val originalArtist: MediaMetadata.Artist?)
@@ -182,6 +233,17 @@ fun PlayerMenu(
     }
 
   var showSelectArtistDialog by rememberSaveable { mutableStateOf(false) }
+  var showLocalFileMatchDialog by rememberSaveable { mutableStateOf(false) }
+
+  if (showLocalFileMatchDialog && !isLocalMedia) {
+    app.vibra.ui.player.LocalFileMatchDialog(
+      mediaId = mediaMetadata.id,
+      trackTitle = mediaMetadata.title,
+      trackArtists = mediaMetadata.artists.map { it.name },
+      thumbnailUrl = mediaMetadata.thumbnailUrl,
+      onDismiss = { showLocalFileMatchDialog = false },
+    )
+  }
 
   if (showSelectArtistDialog) {
     ListDialog(onDismiss = { showSelectArtistDialog = false }) {
@@ -240,19 +302,13 @@ fun PlayerMenu(
   var showEqualizerDialog by rememberSaveable { mutableStateOf(false) }
 
   if (showEqualizerDialog) {
+    val openSystemEq =
+      rememberSystemEqualizerAction(playerConnection.localPlayer.audioSessionId) { intent ->
+        activityResultLauncher.launch(intent)
+      }
     EqualizerDialog(
       onDismiss = { showEqualizerDialog = false },
-      openSystemEqualizer = {
-        val intent =
-          Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
-            putExtra(AudioEffect.EXTRA_AUDIO_SESSION, playerConnection.localPlayer.audioSessionId)
-            putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
-            putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
-          }
-        if (intent.resolveActivity(context.packageManager) != null) {
-          activityResultLauncher.launch(intent)
-        }
-      },
+      openSystemEqualizer = openSystemEq,
     )
   }
 
@@ -328,9 +384,8 @@ fun PlayerMenu(
         }
 
         if (mediaMetadata.isPodcast) {
-          val podcastBrowseId =
-            mediaMetadata.album?.id?.takeIf { it.startsWith("MPSP") }
-              ?: mediaMetadata.artists.firstOrNull()?.id?.takeIf { it.startsWith("MPSP") }
+          // Vibra: fall back to librarySong album/artist IDs when queue metadata lacks the MPSP show ID.
+          val podcastBrowseId = resolvePodcastBrowseId(mediaMetadata, librarySong)
           if (podcastBrowseId != null) {
             MediaMenuRow(
               headlineContent = { Text(text = stringResource(R.string.vibra_podcast_go_to_show)) },
@@ -350,38 +405,30 @@ fun PlayerMenu(
               colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             )
           }
-        } else if (splitArtists.isNotEmpty() || mediaMetadata.album != null) {
-
-          Column {
-            if (splitArtists.isNotEmpty()) {
-              MediaMenuNavigationRow(
-                onArtist =
-                  if (splitArtists.isNotEmpty()) {
-                    {
-                      if (splitArtists.size == 1 && splitArtists[0].originalArtist != null) {
-                        onDismiss()
-                        onCollapsePlayer()
-                        navController.navigateToArtist(splitArtists[0].originalArtist!!.id)
-                      } else {
-                        showSelectArtistDialog = true
-                      }
-                    }
-                  } else null,
-                onAlbum =
-                  if (mediaMetadata.album != null) {
-                    {
-                      onDismiss()
-                      onCollapsePlayer()
-                      navController.navigateToAlbum(mediaMetadata.album.id)
-                    }
-                  } else null,
-              )
-            }
-
-            if (splitArtists.isNotEmpty() && mediaMetadata.album != null) {}
-
-            if (mediaMetadata.album != null) {}
-          }
+        } else if (splitArtists.isNotEmpty() || resolvedAlbumId != null) {
+          // Vibra: render Go to row whenever either artist or album is available (not only when artists is non-empty).
+          MediaMenuNavigationRow(
+            onArtist =
+              if (splitArtists.isNotEmpty()) {
+                {
+                  if (splitArtists.size == 1 && splitArtists[0].originalArtist != null) {
+                    onDismiss()
+                    onCollapsePlayer()
+                    navController.navigateToArtist(splitArtists[0].originalArtist!!.id)
+                  } else {
+                    showSelectArtistDialog = true
+                  }
+                }
+              } else null,
+            onAlbum =
+              if (resolvedAlbumId != null) {
+                {
+                  onDismiss()
+                  onCollapsePlayer()
+                  navController.navigateToAlbum(resolvedAlbumId)
+                }
+              } else null,
+          )
         }
         if (!isLocalMedia) {
 
@@ -482,6 +529,28 @@ fun PlayerMenu(
                   onRemoveFromQueue()
                   onDismiss()
                 },
+              colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            )
+          }
+
+          if (!isLocalMedia) {
+            val localMatchStatus = app.vibra.ui.player.rememberLocalMatchStatusSummary(mediaMetadata.id)
+            MediaMenuRow(
+              headlineContent = { Text(text = stringResource(R.string.vibra_local_match_title)) },
+              supportingContent = {
+                Text(
+                  text = localMatchStatus,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              },
+              leadingContent = {
+                Icon(
+                  painter = painterResource(VibraIcons.Folder),
+                  contentDescription = null,
+                )
+              },
+              modifier = Modifier.clickable { showLocalFileMatchDialog = true },
               colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             )
           }
@@ -774,4 +843,109 @@ private fun multiplierToSlider(multiplier: Float): Float {
       else -> 0f
     }
   return (0.5f + y / 2f).coerceIn(0f, 1f)
+}
+
+// Vibra: resolves navigable artist and album targets for PlayerMenu, falling back to DB and fetched metadata.
+internal data class PlayerMenuNavigationTargets(
+  val artists: List<MediaMetadata.Artist>,
+  val albumId: String?,
+)
+
+internal fun resolvePodcastBrowseId(
+  mediaMetadata: MediaMetadata,
+  librarySong: Song?,
+): String? =
+  mediaMetadata.album?.id?.takeIf { it.startsWith("MPSP") }
+    ?: mediaMetadata.artists.firstOrNull()?.id?.takeIf { it.startsWith("MPSP") }
+    ?: librarySong?.album?.id?.takeIf { it.startsWith("MPSP") }
+    ?: librarySong?.song?.albumId?.takeIf { it.startsWith("MPSP") }
+    ?: librarySong?.artists?.firstOrNull { it.id.startsWith("MPSP") }?.id
+
+internal fun needsRemotePlayerMenuMetadata(
+  mediaMetadata: MediaMetadata,
+  targets: PlayerMenuNavigationTargets,
+  isLocalMedia: Boolean,
+): Boolean {
+  if (
+    isLocalMedia ||
+      mediaMetadata.isPodcast ||
+      mediaMetadata.id.isBlank() ||
+      mediaMetadata.id.isHybridTrackId() ||
+      mediaMetadata.id.startsWith(ExternalAwareMediaSourceFactory.EXT_PREFIX)
+  ) {
+    return false
+  }
+  val expectedArtistCount = mediaMetadata.artists.count { it.name.isNotBlank() }
+  val hasUnresolvedArtists =
+    targets.artists.isEmpty() ||
+      (expectedArtistCount > 0 && targets.artists.size < expectedArtistCount)
+  return hasUnresolvedArtists || targets.albumId == null
+}
+
+internal fun resolvePlayerMenuNavigationTargets(
+  mediaMetadata: MediaMetadata,
+  librarySong: Song?,
+  fetchedMetadata: MediaMetadata?,
+  isLocalMedia: Boolean =
+    librarySong?.song?.isLocal == true || mediaMetadata.id.isLocalMediaId(),
+): PlayerMenuNavigationTargets {
+  val libraryArtists =
+    librarySong?.artists
+      ?.filter { it.id.isNotBlank() && it.name.isNotBlank() }
+      ?.map { MediaMetadata.Artist(id = it.id, name = it.name, thumbnailUrl = it.thumbnailUrl) }
+      .orEmpty()
+  val fetchedArtists =
+    fetchedMetadata?.artists?.filter { !it.id.isNullOrBlank() && it.name.isNotBlank() }.orEmpty()
+
+  val baseArtists = mediaMetadata.artists
+  val artists =
+    when {
+      baseArtists.isEmpty() || baseArtists.none { !it.id.isNullOrBlank() } ->
+        libraryArtists.ifEmpty { fetchedArtists }
+      baseArtists.all { !it.id.isNullOrBlank() } -> baseArtists
+      else -> {
+        val fallbackByName =
+          HashMap<String, MediaMetadata.Artist>(libraryArtists.size + fetchedArtists.size)
+        fetchedArtists.forEach { artist ->
+          fallbackByName.putIfAbsent(artist.name.trim().lowercase(Locale.ROOT), artist)
+        }
+        libraryArtists.forEach { artist ->
+          fallbackByName[artist.name.trim().lowercase(Locale.ROOT)] = artist
+        }
+        baseArtists.mapNotNull { artist ->
+          if (!artist.id.isNullOrBlank()) {
+            artist
+          } else {
+            fallbackByName[artist.name.trim().lowercase(Locale.ROOT)]?.let { resolved ->
+              artist.copy(
+                id = resolved.id,
+                thumbnailUrl = artist.thumbnailUrl ?: resolved.thumbnailUrl,
+              )
+            }
+          }
+        }
+      }
+    }
+
+  val mediaAlbumId =
+    mediaMetadata.album?.let { album ->
+      album.id.takeIf { it.isNotBlank() && it != album.title }
+    }
+  val libraryAlbumId =
+    librarySong?.album?.id?.takeIf { it.isNotBlank() }
+      ?: librarySong?.song?.albumId?.takeIf { it.isNotBlank() }
+  val fetchedAlbumId =
+    fetchedMetadata?.album?.let { album ->
+      album.id.takeIf { it.isNotBlank() && it != album.title }
+    }
+  val fallbackMediaAlbumId =
+    if (isLocalMedia) {
+      mediaMetadata.album?.id?.takeIf { it.isNotBlank() }
+    } else {
+      null
+    }
+
+  val albumId = mediaAlbumId ?: libraryAlbumId ?: fetchedAlbumId ?: fallbackMediaAlbumId
+
+  return PlayerMenuNavigationTargets(artists = artists, albumId = albumId)
 }

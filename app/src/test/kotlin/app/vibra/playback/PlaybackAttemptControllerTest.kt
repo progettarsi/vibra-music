@@ -20,7 +20,7 @@ class PlaybackAttemptControllerTest {
             stages += state.stage
             assertNull(state.error)
             assertTrue(state.isLoading)
-            assertEquals(30_100L, state.deadlineMs)
+            assertEquals(100L + PlaybackAttemptController.RECOVERY_TIMEOUT_MS, state.deadlineMs)
         }
         assertEquals(listOf(PlaybackStage.REFRESHED, PlaybackStage.ANONYMOUS,
             PlaybackStage.INVIDIOUS, PlaybackStage.PIPED), stages)
@@ -43,7 +43,7 @@ class PlaybackAttemptControllerTest {
         val controller = PlaybackAttemptController()
         val a = controller.begin("a")
         controller.advance(a.id, "a", true, 100L)
-        assertNull(controller.advance(a.id, "a", true, 30_100L))
+        assertNull(controller.advance(a.id, "a", true, 100L + PlaybackAttemptController.RECOVERY_TIMEOUT_MS))
     }
 
     @Test fun oldFailuresAndSuccessesCannotAffectTheNewTrack() {

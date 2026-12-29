@@ -358,4 +358,122 @@ class HomeFreshnessRelevanceAndParallelRefreshTest {
         assertEquals(4, shelves.size)
         assertTrue(shelves[0].isPersonalMixShelf)
     }
+
+    @Test
+    fun `unheard seasonal Christmas playlists and shelves are filtered without affecting real songs or matching artists`() {
+        val now = 1_700_000_000_000L
+        val profile =
+            FakeProfile(
+                mapOf(
+                    "UC_LOVED_1" to 0.90,
+                    "UC_NOEL" to 0.80,
+                ),
+            )
+        val shelves =
+            listOf(
+                HomeShelf(
+                    key = "yt_xmas_shelf",
+                    title = "Classici di Natale",
+                    source = HomeShelfSource.YOUTUBE,
+                    items =
+                        listOf(
+                            ytEditorial("x1", "Natale in Famiglia"),
+                            ytEditorial("x2", "Christmas Classics"),
+                        ),
+                ),
+                HomeShelf(
+                    key = "yt_mixed_playlists",
+                    title = "Community playlists",
+                    source = HomeShelfSource.YOUTUBE,
+                    items =
+                        listOf(
+                            ytEditorial("x3", "Holiday Hits 2026"),
+                            ytEditorial("ok1", "Late Night Indie"),
+                            ytEditorial("ok2", "Italian Rap Underground"),
+                        ),
+                ),
+                HomeShelf(
+                    key = "yt_real_taste",
+                    title = "Listen again",
+                    source = HomeShelfSource.YOUTUBE,
+                    items =
+                        listOf(
+                            ytAlbum("a1", "Holiday", "Green Day", "UC_LOVED_1"),
+                            ytAlbum("a2", "Council Skies", "Noel Gallagher", "UC_NOEL"),
+                        ),
+                ),
+            )
+
+        val blended =
+            HomeFeedBlender.blendHomeShelves(
+                youtubeShelves = shelves,
+                spotifyShelves = emptyList(),
+                profile = profile,
+                bucket = 2,
+                now = now,
+                minRelevanceThreshold = HomeFeedBlender.DEFAULT_RELEVANCE_THRESHOLD,
+            )
+
+        val keys = blended.map { it.key }
+        assertFalse("Dedicated Christmas shelf must be excluded when user has no affinity", "yt_xmas_shelf" in keys)
+        assertTrue("Real taste shelf with Holiday album and Noel Gallagher must remain", "yt_real_taste" in keys)
+        val mixedItems =
+            blended.first { it.key == "yt_mixed_playlists" }.items.map {
+                (it as HomeShelfItem.YouTube).item.title
+            }
+        assertFalse("Seasonal Holiday Hits playlist item must be filtered out", "Holiday Hits 2026" in mixedItems)
+        assertEquals(listOf("Late Night Indie", "Italian Rap Underground"), mixedItems)
+
+        // Browse target canonical identity key must resolve cleanly so ignored community cards can be tracked.
+        assertEquals(
+            "browse:PL_test",
+            HomeFeedBlender.canonicalIdentityKey(app.vibra.ui.home.HomeItemTarget.Browse(browseId = "VLPL_test")),
+        )
+
+        // Uppercase non-ASCII seasonal titles must match via UNICODE_CASE, and For You mixes must reject seasonal mixes.
+        assertTrue(HomeFeedBlender.isGenericSeasonalOrHolidayPlaylist("MÚSICA NAVIDEÑA"))
+        assertTrue(HomeFeedBlender.isGenericSeasonalOrHolidayPlaylist("JOYEUX NOËL"))
+        val spSeasonalFeed =
+            moe.rukamori.archivetune.spotify.models.SpotifyHomeFeed(
+                greeting = null,
+                sections =
+                    listOf(
+                        moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedSection(
+                            sectionUri = "sec:mixes",
+                            title = "Made For You",
+                            typename = "HomeGenericSectionData",
+                            totalCount = 2,
+                            items =
+                                listOf(
+                                    moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem.Playlist(
+                                        uri = "spotify:playlist:xmas_mix",
+                                        id = "xmas_mix",
+                                        name = "Christmas Mix",
+                                        description = null,
+                                        format = null,
+                                        totalCount = 50,
+                                        imageUrl = null,
+                                        extractedColorHex = null,
+                                        ownerName = "Spotify",
+                                        madeForUsername = "augusto",
+                                    ),
+                                    moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem.Playlist(
+                                        uri = "spotify:playlist:dm1",
+                                        id = "dm1",
+                                        name = "Daily Mix 1",
+                                        description = null,
+                                        format = null,
+                                        totalCount = 50,
+                                        imageUrl = null,
+                                        extractedColorHex = null,
+                                        ownerName = "Spotify",
+                                        madeForUsername = "augusto",
+                                    ),
+                                ),
+                        ),
+                    ),
+            )
+        val pickedMixes = HomeFeedBlender.selectForYouMixes(emptyList(), spSeasonalFeed, limit = 2)
+        assertEquals(listOf("Daily Mix 1"), pickedMixes.map { it.label })
+    }
 }

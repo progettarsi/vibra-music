@@ -7,6 +7,7 @@
 
 package moe.rukamori.archivetune.backup
 
+import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -25,6 +26,7 @@ import moe.rukamori.archivetune.extensions.zipOutputStream
 import moe.rukamori.archivetune.utils.dataStore
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.OutputStream
 import java.time.Instant
 import java.util.UUID
@@ -65,9 +67,12 @@ class BackupArchiveRepository
                 val includeSettings = BackupArchiveCategory.SETTINGS in categories
                 val includeAccount = BackupArchiveCategory.ACCOUNT in categories
                 val includeLibrary = BackupArchiveCategory.LIBRARY in categories
-                val settingsExcludedKeys = if (includeAccount) emptySet() else ACCOUNT_PREFERENCE_KEYS
+                val includePreferences = includeSettings || includeAccount
+                require(includeLibrary || includePreferences) {
+                    "At least one exportable backup category (library, settings, or account) is required"
+                }
                 val dbFile = context.getDatabasePath(InternalDatabase.DB_NAME)
-                val totalUnits = (if (includeSettings) 1 else 0) + (if (includeLibrary) 2 else 0)
+                val totalUnits = (if (includePreferences) 1 else 0) + (if (includeLibrary) 2 else 0)
                 val unitSpan = 100f / totalUnits.coerceAtLeast(1)
                 var completedUnits = 0
                 var lastProgress: BackupArchiveProgress? = null
@@ -96,9 +101,15 @@ class BackupArchiveRepository
 
                 val snapshotWorkDir = File(context.cacheDir, "vibra-backup-snapshot-${UUID.randomUUID()}")
                 try {
+                    // Vibra: allow file:// URIs directly so ScheduledBackupWorker can safely stage to cacheDir before overwriting SAF targets.
                     val output =
-                        context.contentResolver.openOutputStream(uri, "wt")
-                            ?: throw IllegalStateException("Failed to open backup destination")
+                        if (uri.scheme == ContentResolver.SCHEME_FILE) {
+                            val filePath = uri.path ?: throw IllegalStateException("Invalid file backup destination")
+                            FileOutputStream(File(filePath))
+                        } else {
+                            context.contentResolver.openOutputStream(uri, "wt")
+                                ?: throw IllegalStateException("Failed to open backup destination")
+                        }
                     output.buffered().zipOutputStream().use { zipStream ->
                         val manifest =
                             VibraBackupManifest(
@@ -111,10 +122,14 @@ class BackupArchiveRepository
                         zipStream.write(manifest.encodeToJson().toByteArray(Charsets.UTF_8))
                         zipStream.closeEntry()
 
-                        if (includeSettings) {
+                        if (includePreferences) {
                             emit(BackupArchiveStep.EXPORT_SETTINGS, indeterminate = true)
                             zipStream.putNextEntry(ZipEntry(SETTINGS_XML_FILENAME))
-                            writeSettingsToXml(zipStream, settingsExcludedKeys)
+                            writeSettingsToXml(
+                                outputStream = zipStream,
+                                includeSettings = includeSettings,
+                                includeAccount = includeAccount,
+                            )
                             zipStream.closeEntry()
                             completedUnits++
                         }
@@ -225,7 +240,8 @@ class BackupArchiveRepository
 
         private suspend fun writeSettingsToXml(
             outputStream: OutputStream,
-            excludedKeyNames: Set<String>,
+            includeSettings: Boolean,
+            includeAccount: Boolean,
         ) {
             val preferences =
                 context.dataStore.data
@@ -238,10 +254,7 @@ class BackupArchiveRepository
             serializer.startTag(null, "Settings")
 
             preferences.forEach { (key, value) ->
-                if (
-                    !isExcludedPreference(key.name, excludedKeyNames) &&
-                    key.name !in ScheduledBackupRepository.NON_PORTABLE_PREFERENCE_KEYS
-                ) {
+                if (shouldIncludePreference(key.name, includeSettings = includeSettings, includeAccount = includeAccount)) {
                     serializer.writePreference(key, value)
                 }
             }
@@ -285,14 +298,35 @@ class BackupArchiveRepository
             private const val BUFFER_SIZE = 64 * 1024
             private const val SQLITE_HEADER_BYTES = 16L
 
-            /** Vibra: per-account and runtime Spotify keys carry dynamic suffixes and must never leak into non-account backups. */
+            /** Vibra: per-account and runtime Spotify/Last.fm keys carry dynamic suffixes and must never leak into non-account backups. */
             private val ACCOUNT_PREFERENCE_PREFIXES: Set<String> =
                 setOf(
                     "spotify_sync_",
                     "spotify_cooldown_",
                     "spotify_hash_",
                     "spotify_session_",
+                    // Vibra: exclude per-account Last.fm history and Spotify stats/recent sync keys from non-account backups.
+                    "lastfm_history_",
+                    "spotify_top_stats_",
+                    "spotify_recent_",
+                    "spotify_stats_",
                 )
+
+            fun isAccountPreference(name: String): Boolean =
+                name in ACCOUNT_PREFERENCE_KEYS || ACCOUNT_PREFERENCE_PREFIXES.any { name.startsWith(it) }
+
+            fun shouldIncludePreference(
+                name: String,
+                includeSettings: Boolean,
+                includeAccount: Boolean,
+            ): Boolean {
+                if (name in ScheduledBackupRepository.NON_PORTABLE_PREFERENCE_KEYS) return false
+                return if (isAccountPreference(name)) {
+                    includeAccount
+                } else {
+                    includeSettings
+                }
+            }
 
             fun isExcludedPreference(
                 name: String,
@@ -343,6 +377,8 @@ class BackupArchiveRepository
                     "spotify_session_expired",
                     "spotify_hash_cache",
                     "spotify_sync_restore_epoch",
+                    // Vibra: exclude cached Spotify folders from non-account backups.
+                    "spotify_folders_cache_v1",
                 )
         }
     }

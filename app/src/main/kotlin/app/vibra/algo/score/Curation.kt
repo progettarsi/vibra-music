@@ -4,6 +4,7 @@
  */
 package app.vibra.algo.score
 
+import app.vibra.algo.AlgoMode
 import app.vibra.algo.AlgoTuning
 import app.vibra.algo.session.SessionState
 import kotlin.math.ceil
@@ -57,8 +58,10 @@ internal fun curate(
     session: SessionState,
     previousArtists: List<String> = emptyList(),
     freshShare: Double = 0.0,
+    mode: AlgoMode = AlgoMode.DYNAMIC,
 ): List<Scored> {
     if (page.isEmpty() && extras.isEmpty()) return emptyList()
+    val preset = mode.profile()
     val state = drift(page, session)
     val size = page.size
 
@@ -76,11 +79,11 @@ internal fun curate(
     val base = maxOf(size, AlgoTuning.MIN_PAGE)
     val effectiveShare =
         if (session.discoveryCooldown > 0) 0.0
-        else discoveryShare.coerceIn(0.0, AlgoTuning.EXPLORE_SESSION_CAP)
+        else discoveryShare.coerceIn(0.0, preset.exploreSessionCap)
     // Without drift the engine only adds what clearly beats YouTube's middle; with drift it steps in.
     val wanted =
         if (state.drifting) ceil(state.severity * base / 2.0).toInt().coerceAtLeast(2)
-        else (base * AlgoTuning.EXTRA_SHARE * (0.5 + confidence)).roundToInt()
+        else (base * preset.extraShare * (0.5 + confidence)).roundToInt()
     val totalInject = wanted + dropped.size.coerceAtMost(wanted)
 
     // Discoveries lack song/artist/liked affinity bonuses, so on a familiar-heavy page they would
@@ -110,7 +113,19 @@ internal fun curate(
             .take((totalInject - extraDiscoveries.size).coerceAtLeast(0))
     val injected = extraDiscoveries + extraRest
 
-    val pool = kept + injected
+    // When bold modes inject more engine tracks, displace the weakest kept YouTube proposals
+    // rather than bloating the batch far past its natural size (which would dilute freshShare).
+    val maxPoolSize = size + (size / 4).coerceAtLeast(3)
+    val excess = (kept.size + injected.size - maxPoolSize).coerceAtLeast(0)
+    val trimmedKept =
+        if (excess > 0 && injected.isNotEmpty() && kept.size > excess) {
+            val displaced = kept.sortedBy { it.score }.take(excess).mapTo(HashSet()) { it.id }
+            kept.filterNot { it.id in displaced }
+        } else {
+            kept
+        }
+
+    val pool = trimmedKept + injected
     val discoveries = pool.filter { it.discovery }.sortedByDescending { it.score }
     val allowedByShare = (effectiveShare * pool.size).roundToInt()
     // With a thin profile "never heard" describes nearly everything, so the share is not enforced yet.
@@ -213,12 +228,14 @@ internal fun mix(
     session: SessionState,
     previousArtists: List<String> = emptyList(),
     freshShare: Double = 0.0,
+    mode: AlgoMode = AlgoMode.DYNAMIC,
 ): List<Scored> {
     if (candidates.isEmpty() || size <= 0) return emptyList()
+    val preset = mode.profile()
     val usable = candidates.filter { it.id !in session.skipped }.distinctBy { it.id }
     val safe = usable.filterNot { it.discovery }.sortedByDescending { it.score }
     val discoveries = usable.filter { it.discovery }.sortedByDescending { it.score }
-    val share = if (session.discoveryCooldown > 0) 0.0 else discoveryShare.coerceIn(0.0, AlgoTuning.EXPLORE_SESSION_CAP)
+    val share = if (session.discoveryCooldown > 0) 0.0 else discoveryShare.coerceIn(0.0, preset.exploreSessionCap)
     val wanted = (share * size).roundToInt()
     // An untrusted profile cannot tell what is safe; let discoveries make up the difference.
     val relaxed = wanted + ((1.0 - confidence.coerceIn(0.0, 1.0)) * (size - wanted)).roundToInt()

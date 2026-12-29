@@ -11,7 +11,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -109,12 +108,14 @@ import app.vibra.ui.components.ProvideVibraBlurStack
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurTokens
-import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.VibraEdgeFade
+import app.vibra.ui.components.VibraElevation
+import app.vibra.ui.components.VibraGlassRole
 import app.vibra.ui.components.VibraMarquee
 import app.vibra.ui.components.rememberQuantizedEdgeBlur
 import app.vibra.ui.components.rememberVibraSharedBlurLayer
 import app.vibra.ui.components.vibraGlassSurface
+import app.vibra.ui.components.vibraOuterShadow
 import app.vibra.ui.components.vibraSharedBlurSource
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
@@ -267,7 +268,7 @@ fun VibraQueuePanel(
     }
 
     val density = LocalDensity.current
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusTop = rememberStableStatusBarTopDp()
     val topBarInset = statusTop + PlayerTopBarTotalHeight
     val topFadeEnd = topBarInset + QueueTopFadeExtra
     val topZeroEnd = maxOf(statusTop + 14.dp, 18.dp)
@@ -1096,12 +1097,15 @@ private fun QueueGlassRow(
     val reorderLabel = stringResource(R.string.vibra_reorder)
     val interactionSource = remember(window.uid) { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val lift by
+    val liftState =
         animateFloatAsState(
             targetValue = if (isDragging) 1f else 0f,
             animationSpec = Liquid.spatial(LiquidSpeed.Fast),
             label = "queueRowLift",
         )
+    val showDragSurface by remember(window.uid, isDragging) {
+        derivedStateOf { isDragging || liftState.value > 0.001f }
+    }
     val radii = app.vibra.ui.theme.LocalVibraRadii.current
     val rowShape = radii.glassRowShape
     val cornerRadiusDp = radii.glassRow
@@ -1110,20 +1114,10 @@ private fun QueueGlassRow(
     val dangerDeep = remember(dangerBright) { lerp(dangerBright, Color(0xFF7A1022), 0.38f) }
     val dangerBorderBase = vibraColors.dangerSoft
 
-    val rowBg by animateColorAsState(
-        targetValue =
-            when {
-                isDragging -> Color(0xFF26262E).copy(alpha = 0.90f)
-                pressed -> Color.White.copy(alpha = 0.08f)
-                else -> Color.Transparent
-            },
+    val pressedBg by animateColorAsState(
+        targetValue = if (pressed && !isDragging) vibraColors.nestedTapped else Color.Transparent,
         animationSpec = Liquid.effects(),
-        label = "queueRowBg",
-    )
-    val rowStroke by animateColorAsState(
-        targetValue = if (isDragging) Color.White.copy(alpha = 0.24f) else Color.Transparent,
-        animationSpec = Liquid.effects(),
-        label = "queueRowStroke",
+        label = "queueRowPressedBg",
     )
     val handleTint by animateColorAsState(
         targetValue = if (isDragging) Color.White else PlayerGlassTokens.SecondaryInk,
@@ -1356,39 +1350,65 @@ private fun QueueGlassRow(
         }
         }
 
-        Row(
+        Box(
             modifier =
                 Modifier
                     .fillMaxWidth()
                     .graphicsLayer {
+                        val lift = liftState.value
                         val scale = 1f + 0.03f * lift
                         scaleX = scale
                         scaleY = scale
                         translationX = offsetPx.value
                         val dragPx = (-offsetPx.value).coerceAtLeast(0f)
                         alpha = QueueSwipeMath.rowSwipeAlpha(dragPx, rowWidthPx)
-                        shadowElevation = 14.dp.toPx() * lift
-                        shape = rowShape
                         clip = false
-                    }.clip(rowShape)
-                    .background(rowBg, rowShape)
-                    .then(
-                        if (rowStroke.alpha > 0.001f) {
-                            Modifier.border(1.2.dp, rowStroke, rowShape)
+                    }.then(
+                        if (showDragSurface) {
+                            Modifier.vibraOuterShadow(
+                                elevation = VibraElevation.Level4,
+                                shape = rowShape,
+                                alphaProvider = { liftState.value },
+                            )
                         } else {
                             Modifier
                         },
-                    ).combinedClickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        onClick = {
-                            if (!isDismissing && offsetPx.value > -2f) {
-                                onClick()
-                            }
-                        },
-                    ).padding(horizontal = highlightBleed, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                    ),
         ) {
+            // Mounted only while lifted/settling so resting and scrolling rows pay 0 blur/shadow cost.
+            if (showDragSurface) {
+                Box(
+                    modifier =
+                        Modifier
+                            .matchParentSize()
+                            .graphicsLayer { alpha = liftState.value }
+                            .vibraGlassSurface(
+                                shape = rowShape,
+                                blurRadius = VibraBlurTokens.SurfaceBlur,
+                                tint = vibraColors.contentGlassTapped,
+                                role = VibraGlassRole.Content,
+                            ),
+                )
+            }
+
+            Row(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(rowShape)
+                        .background(pressedBg, rowShape)
+                        .combinedClickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            bounce = false,
+                            onClick = {
+                                if (!isDismissing && offsetPx.value > -2f) {
+                                    onClick()
+                                }
+                            },
+                        ).padding(horizontal = highlightBleed, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
             val enrichmentRegistry = LocalMetadataEnrichment.current
             val artworkUrl =
                 remember(
@@ -1444,6 +1464,7 @@ private fun QueueGlassRow(
                     tint = handleTint,
                     modifier = Modifier.size(20.dp),
                 )
+            }
             }
         }
     }

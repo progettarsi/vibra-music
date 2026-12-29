@@ -49,35 +49,6 @@ class PinnedShelfTest {
     }
 
     @Test
-    fun defaultShelfBuildsBalancedBentoRespectingLegacyPinnedPlaylists() {
-        val defaults =
-            defaultPinnedShelf(
-                playlistIds = listOf("p1", "p2"),
-                albumIds = listOf("al1"),
-                artistIds = listOf("ar1"),
-                hasLikedSongs = true,
-                legacyPinnedPlaylistIds = listOf("p2"),
-            )
-        assertEquals(3, defaults.size)
-        assertEquals(PinnedShelfEntry(PinnedItemKind.Playlist, "p2", PinnedTileSize.Wide), defaults[0])
-        assertEquals(PinnedShelfEntry(PinnedItemKind.Playlist, "p1", PinnedTileSize.Compact), defaults[1])
-        assertEquals(PinnedShelfEntry(PinnedItemKind.Album, "al1", PinnedTileSize.Compact), defaults[2])
-        assertEveryRowFillsTwoColumns(layoutPinnedShelf(defaults) { it })
-    }
-
-    @Test
-    fun defaultShelfFallsBackToLikedSongsWhenLibraryOnlyHasLikes() {
-        val defaults =
-            defaultPinnedShelf(
-                playlistIds = emptyList(),
-                albumIds = emptyList(),
-                artistIds = emptyList(),
-                hasLikedSongs = true,
-            )
-        assertEquals(listOf(PinnedShelfEntry(PinnedItemKind.Liked, LikedShelfItemId, PinnedTileSize.Wide)), defaults)
-    }
-
-    @Test
     fun layoutPinnedShelfEliminatesMidGridAndTrailingOrphans() {
         // Case 1: [Compact A, Wide B, Compact C] -> pairs A+C on row 1, then Wide B on row 2
         val mixed =
@@ -145,6 +116,46 @@ class PinnedShelfTest {
         )
         assertEquals(PinnedTileSize.Wide, PinnedTileGeometry.toggleSize(PinnedTileSize.Compact))
         assertEquals(PinnedTileSize.Compact, PinnedTileGeometry.toggleSize(PinnedTileSize.Wide))
+    }
+
+    @Test
+    fun remapPinnedShelfPlaylistIdsMigratesDuplicatesDeduplicatesAndPreservesNonPlaylists() {
+        val entries =
+            listOf(
+                PinnedShelfEntry(PinnedItemKind.Album, "LP_DUP", PinnedTileSize.Compact), // Album with same id must stay untouched
+                PinnedShelfEntry(PinnedItemKind.Playlist, "LP_DUP", PinnedTileSize.Wide),
+                PinnedShelfEntry(PinnedItemKind.Artist, "UC_1", PinnedTileSize.Compact),
+                PinnedShelfEntry(PinnedItemKind.Playlist, "LP_KEEP", PinnedTileSize.Compact),
+            )
+
+        // 1. Only duplicate pinned -> survivor inherits slot & Wide size.
+        val singlePinned = entries.take(3)
+        assertEquals(
+            listOf(
+                PinnedShelfEntry(PinnedItemKind.Album, "LP_DUP", PinnedTileSize.Compact),
+                PinnedShelfEntry(PinnedItemKind.Playlist, "LP_SURV", PinnedTileSize.Wide),
+                PinnedShelfEntry(PinnedItemKind.Artist, "UC_1", PinnedTileSize.Compact),
+            ),
+            remapPinnedShelfPlaylistIds(singlePinned, mapOf("LP_DUP" to "LP_SURV")),
+        )
+
+        // 2. Both duplicate and survivor pinned -> deduplicates and preserves survivor's existing size.
+        val bothPinned =
+            listOf(
+                PinnedShelfEntry(PinnedItemKind.Playlist, "LP_DUP", PinnedTileSize.Wide),
+                PinnedShelfEntry(PinnedItemKind.Artist, "UC_1", PinnedTileSize.Compact),
+                PinnedShelfEntry(PinnedItemKind.Playlist, "LP_SURV", PinnedTileSize.Compact),
+            )
+        assertEquals(
+            listOf(
+                PinnedShelfEntry(PinnedItemKind.Playlist, "LP_SURV", PinnedTileSize.Compact),
+                PinnedShelfEntry(PinnedItemKind.Artist, "UC_1", PinnedTileSize.Compact),
+            ),
+            remapPinnedShelfPlaylistIds(bothPinned, mapOf("LP_DUP" to "LP_SURV")),
+        )
+
+        // 3. No matching IDs -> unchanged.
+        assertEquals(entries, remapPinnedShelfPlaylistIds(entries, mapOf("LP_OTHER" to "LP_SURV")))
     }
 
     private fun <T> assertEveryRowFillsTwoColumns(placed: List<PlacedPinnedTile<T>>) {

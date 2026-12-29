@@ -79,32 +79,74 @@ class AudioWindowDecoder(
         }
 
         val vocalPrior = resolveVocalPrior(mediaId, durationMs, skipRanges)
-        val windowMs = TAIL_WINDOW_MS.coerceAtMost(durationMs)
-        val startMs = (durationMs - windowMs).coerceAtLeast(0L)
-        val result =
-            withTimeoutOrNull(ANALYSIS_TIMEOUT_MS) {
-                withContext(analysisDispatcher) {
-                    val ctx = currentCoroutineContext()
-                    StreamingWindowExtractor.extractAndAnalyze(
-                        context = context,
-                        cache = pickCacheForMedia(mediaId),
+        val backingCache = pickCacheForMedia(mediaId)
+        val fullWindowMs = TAIL_WINDOW_MS.coerceAtMost(durationMs)
+        var result =
+            extractTailWindow(
+                cache = backingCache,
+                mediaId = mediaId,
+                uri = uri,
+                durationMs = durationMs,
+                windowMs = fullWindowMs,
+                vocalPrior = vocalPrior,
+            )
+
+        // Streaming seek fallback: if the user scrubbed near the end of an uncached stream,
+        // `duration - 60 s` is a cache hole while the final 18-30 s ARE cached by ExoPlayer.
+        // Fall back to shorter cached tail windows so Auto DJ still gets real BPM/energy/vocals!
+        if (result == null && fullWindowMs > 30_000L) {
+            for (fallbackWindowMs in longArrayOf(30_000L, 18_000L)) {
+                if (fallbackWindowMs >= durationMs) continue
+                val partial =
+                    extractTailWindow(
+                        cache = backingCache,
                         mediaId = mediaId,
                         uri = uri,
-                        startMs = startMs,
-                        windowMs = windowMs,
-                        totalDurationMs = durationMs,
-                        isTail = true,
+                        durationMs = durationMs,
+                        windowMs = fallbackWindowMs,
                         vocalPrior = vocalPrior,
-                        isCancelled = { !ctx.isActive },
                     )
+                if (partial != null) {
+                    // Never persist a shortened fallback window as a complete 60 s profile.
+                    result = partial.copy(isCompleteWindow = false)
+                    break
                 }
             }
+        }
 
         if (result != null && result.isCompleteWindow) {
             synchronized(cache) { cache.put(key, result) }
             persistProfile(mediaId = mediaId, durationMs = durationMs, tail = result, head = null)
         }
         return result
+    }
+
+    private suspend fun extractTailWindow(
+        cache: Cache?,
+        mediaId: String,
+        uri: Uri?,
+        durationMs: Long,
+        windowMs: Long,
+        vocalPrior: VocalPrior?,
+    ): TrackWindowAnalysis? {
+        val startMs = (durationMs - windowMs).coerceAtLeast(0L)
+        return withTimeoutOrNull(ANALYSIS_TIMEOUT_MS) {
+            withContext(analysisDispatcher) {
+                val ctx = currentCoroutineContext()
+                StreamingWindowExtractor.extractAndAnalyze(
+                    context = context,
+                    cache = cache,
+                    mediaId = mediaId,
+                    uri = uri,
+                    startMs = startMs,
+                    windowMs = windowMs,
+                    totalDurationMs = durationMs,
+                    isTail = true,
+                    vocalPrior = vocalPrior,
+                    isCancelled = { !ctx.isActive },
+                )
+            }
+        }
     }
 
     suspend fun analyzeHead(

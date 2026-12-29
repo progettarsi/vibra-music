@@ -15,10 +15,14 @@ import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.annotation.MainThread
 import androidx.collection.ArrayMap
+import androidx.webkit.UserAgentMetadata
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import java.net.SocketTimeoutException
 import java.time.Instant
 import java.time.temporal.ChronoUnit
@@ -28,15 +32,19 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiNetworkConfiguration
 import moe.rukamori.archivetune.playback.stream.PlaybackHttpClient
@@ -62,8 +70,7 @@ object BotGuardTokenGenerator {
     private const val CHALLENGE_PAGE_URL = "https://www.youtube.com/?hl=en"
     private const val GENERATE_IT_URL = "https://www.youtube.com/api/jnn/v1/GenerateIT"
     private const val REQUEST_KEY = "O43z0dpjhgX20SCx4KAo"
-    private const val WV_USER_AGENT =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.3"
+    private const val FALLBACK_CHROME_MAJOR_VERSION = 131
     private const val JS_BRIDGE = "BotGuardBridge"
 
     /** Strict timeout for first call (cold start: WebView boot + BotGuard bootstrap). */
@@ -78,7 +85,21 @@ object BotGuardTokenGenerator {
     /** Cooldown applied after BotGuard timeout / renderProcessGone to prevent repeated stalls. */
     internal const val FAILURE_COOLDOWN_MS = BotGuardMintCoordinator.DEFAULT_FAILURE_COOLDOWN_MS
 
+    private val clientUserAgent: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val chromeMajorVersion =
+            WebView
+                .getCurrentWebViewPackage()
+                ?.versionName
+                ?.substringBefore('.')
+                ?.toIntOrNull()
+                ?: FALLBACK_CHROME_MAJOR_VERSION
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/${chromeMajorVersion}.0.0.0 Safari/537.36"
+    }
+
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val preWarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val backgroundPreWarmInFlight = AtomicBoolean(false)
 
     @Volatile
     private var appContext: Context? = null
@@ -112,7 +133,7 @@ object BotGuardTokenGenerator {
                     .build(),
             )
         playbackHttpClient = httpClient
-        botGuardHttp = BotGuardHttp(httpClient, WV_USER_AGENT)
+        botGuardHttp = BotGuardHttp(httpClient, { clientUserAgent })
         coordinator =
             BotGuardMintCoordinator(
                 coldStartTimeoutMs = COLD_START_TIMEOUT_MS,
@@ -126,15 +147,7 @@ object BotGuardTokenGenerator {
                         cookie = YouTube.currentPlaybackAuthState().cookie,
                     )
                 },
-                createEngine = {
-                    BotGuardEngine.create(appCtx) { deadEngine, didCrash ->
-                        coordinator?.let { activeCoordinator ->
-                            MainScope().launch(Dispatchers.IO) {
-                                activeCoordinator.onRenderProcessGone(deadEngine, didCrash)
-                            }
-                        }
-                    }
-                },
+                createEngine = { createTrustedEngine(appCtx) },
                 logWarn = { message -> Timber.tag(TAG).w(message) },
                 logDebug = { message -> Timber.tag(TAG).d(message) },
             )
@@ -143,6 +156,9 @@ object BotGuardTokenGenerator {
 
     /** True while BotGuard is temporarily bypassed after a recent timeout or renderer death. */
     fun isInFailureCooldown(): Boolean = coordinator?.isInCooldown() == true
+
+    /** Vibra: true when a live WebView BotGuard minter is already warm and ready for ~10ms mints. */
+    fun isEngineWarm(): Boolean = coordinator?.isEngineWarm() == true
 
     /**
      * Mint a PoToken pair for the given [videoId] and [sessionId].
@@ -230,6 +246,23 @@ object BotGuardTokenGenerator {
     }
 
     /**
+     * Vibra: fire-and-forget single-flight pre-warm used after an anonymous hedge cancels a cold
+     * primary bootstrap, preventing consecutive tracks from repeatedly spawning and killing WebViews.
+     */
+    fun scheduleBackgroundPreWarm() {
+        val activeCoordinator = coordinator ?: return
+        if (activeCoordinator.isEngineWarm() || activeCoordinator.isInCooldown() || activeCoordinator.permanentlyBroken) return
+        if (!backgroundPreWarmInFlight.compareAndSet(false, true)) return
+        preWarmScope.launch {
+            try {
+                activeCoordinator.preWarmEngine()
+            } finally {
+                backgroundPreWarmInFlight.set(false)
+            }
+        }
+    }
+
+    /**
      * Clears cached session/video tokens on login/account switch while keeping the
      * login-independent WebView + BotGuard minter warm.
      */
@@ -249,6 +282,27 @@ object BotGuardTokenGenerator {
         coordinator?.discardMinter(generation)
     }
 
+    private suspend fun createSingleEngine(ctx: Context): BotGuardEngine =
+        BotGuardEngine.create(ctx) { deadEngine, didCrash ->
+            coordinator?.let { activeCoordinator ->
+                MainScope().launch(Dispatchers.IO) {
+                    activeCoordinator.onRenderProcessGone(deadEngine, didCrash)
+                }
+            }
+        }
+
+    // Vibra: accept the first bootstrapped engine immediately instead of looping 6 WebViews
+    // sequentially (7-12s mutex stall when YouTube returns 67-70B integrity tokens).
+    private suspend fun createTrustedEngine(ctx: Context): BotGuardEngine {
+        val candidate = createSingleEngine(ctx)
+        Timber.tag(TAG).d(
+            "Token generator ready with %d byte integrity token (trusted=%s)",
+            candidate.integritySizeBytes,
+            candidate.isTrusted,
+        )
+        return candidate
+    }
+
     // ── WebView wrapper ──────────────────────────────────────────────
 
     private class BotGuardEngine private constructor(
@@ -264,6 +318,12 @@ object BotGuardTokenGenerator {
                 ArrayMap<String, CancellableContinuation<String>>(),
             )
         private var expiry: Instant? = null
+
+        @Volatile
+        var integritySizeBytes: Int = Int.MAX_VALUE
+            private set
+
+        val isTrusted: Boolean get() = integritySizeBytes <= TRUSTED_INTEGRITY_TOKEN_MAX_BYTES
 
         override val isExpired: Boolean
             get() {
@@ -337,14 +397,15 @@ object BotGuardTokenGenerator {
                 Timber.tag(TAG).d("BotGuard executed — requesting integrity token from GenerateIT")
                 requestBotGuard(GENERATE_IT_URL, JSONArray().put(REQUEST_KEY).put(botguardResponse).toString()) { body ->
                     try {
-                        val (tokenU8, lifetimeSec) = parseIntegrityToken(body)
-                        expiry = Instant.now().plusSeconds(lifetimeSec).minus(10, ChronoUnit.MINUTES)
+                        val integrity = parseIntegrityToken(body)
+                        expiry = Instant.now().plusSeconds(integrity.lifetimeSeconds).minus(10, ChronoUnit.MINUTES)
+                        integritySizeBytes = integrity.sizeBytes
 
                         if (closed.get()) return@requestBotGuard
                         webView.evaluateJavascript(
                             """
                             try {
-                                this.integrityToken = $tokenU8;
+                                this.integrityToken = ${integrity.bytesLiteral};
                                 createPoTokenMinter(webPoSignalOutput, integrityToken).then(function() {
                                     $JS_BRIDGE.onMinterReady();
                                 }).catch(function(e) {
@@ -530,7 +591,8 @@ object BotGuardTokenGenerator {
                         val wv =
                             WebView(context).apply {
                                 settings.javaScriptEnabled = true
-                                settings.userAgentString = WV_USER_AGENT
+                                settings.userAgentString = clientUserAgent
+                                applyDesktopClientHints(settings)
                                 settings.blockNetworkLoads = true
                                 webChromeClient =
                                     object : WebChromeClient() {
@@ -565,6 +627,28 @@ object BotGuardTokenGenerator {
                         engine.startBootstrap()
                     }
                 }
+
+            private fun applyDesktopClientHints(settings: WebSettings) {
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
+                    try {
+                        val metadata =
+                            UserAgentMetadata
+                                .Builder(WebSettingsCompat.getUserAgentMetadata(settings))
+                                .setMobile(false)
+                                .setPlatform("Linux")
+                                .setPlatformVersion("")
+                                .setModel("")
+                                .apply {
+                                    if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA_FORM_FACTORS)) {
+                                        setFormFactors(listOf(UserAgentMetadata.FORM_FACTOR_DESKTOP))
+                                    }
+                                }.build()
+                        WebSettingsCompat.setUserAgentMetadata(settings, metadata)
+                    } catch (failure: Exception) {
+                        Timber.tag(TAG).w(failure, "Unable to align user-agent client hints with the desktop user agent")
+                    }
+                }
+            }
         }
     }
 }

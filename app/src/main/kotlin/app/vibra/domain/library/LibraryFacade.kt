@@ -202,9 +202,9 @@ class RoomLibraryFacade
         }
 
         override fun recordSearchQuery(query: String) {
-            val trimmed = query.trim()
-            if (trimmed.isNotEmpty()) {
-                database.query { insert(SearchHistory(query = trimmed)) }
+            val normalized = app.vibra.search.normalizeSearchWhitespace(query)
+            if (normalized.isNotEmpty()) {
+                database.query { upsertSearchHistory(normalized) }
             }
         }
     }

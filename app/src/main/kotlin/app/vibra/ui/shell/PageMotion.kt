@@ -146,9 +146,9 @@ internal val LocalShellOffset = staticCompositionLocalOf<(() -> Offset)?> { null
  * The shell's record of where pages came from, shared by the NavHost transitions (which
  * decide each page's [PageRole]) and every [PageFrame] (which draws it).
  *
- * Roles are decided while the NavHost composes a transition and read when the pages draw,
- * so they are plain fields, not snapshot state: the animated progress already redraws
- * each frame.
+ * Roles are stored in a snapshot state map (mutated only on discrete navigation transitions,
+ * never per frame) so shell-hoisted overlays reactively update their z-ordering via
+ * [PageFlight.isTopOverlay], while per-frame animation stays strictly in the draw/layer phase.
  */
 @Stable
 class PageMotion {
@@ -286,6 +286,7 @@ class PageMotion {
         if (role?.top == true || lastTransition?.endsWith(">$entryId") == true) {
             lastTransition = null
         }
+        statsFlight?.onTransitionSettled(entryId)
     }
 
     /**
@@ -332,7 +333,7 @@ class PageMotion {
     internal var maxOriginCornerPx: Float = 0f
 
     private val origins = HashMap<String, PageOrigin>()
-    private val roles = HashMap<String, PageRole>()
+    private val roles = mutableStateMapOf<String, PageRole>()
     private val watched = HashSet<String>()
     internal var lastTransition: String? = null
         private set
@@ -347,7 +348,8 @@ class PageMotion {
         val isStatsMorph =
             from.destination.route == VibraRoutes.Profile &&
                 to.destination.route == VibraRoutes.Stats &&
-                statsFlight?.canMorphForward(window) == true
+                statsFlight?.canMorphForward(window) == true &&
+                statsFlight?.statsBounds?.isValid() == true
         val isMoodFlight =
             to.destination.route == VibraRoutes.MoodPattern &&
                 moodFlight?.activeSession != null
@@ -368,7 +370,10 @@ class PageMotion {
         isMoodFlight: Boolean = false,
         toIsProfile: Boolean = false,
     ) {
-        if (fromId == toId) return
+        if (fromId == toId) {
+            statsFlight?.cancelFlight()
+            return
+        }
         // During a predictive back gesture (especially when triggered quickly after opening),
         // NavHost can drop inPredictiveBack to false while isPop is still false and invoke
         // enterTransition/exitTransition with (B -> A) right after pop(B -> A, predictive = true).
@@ -397,6 +402,11 @@ class PageMotion {
 
         if (isStatsMorph || isMoodFlight) {
             origins.remove(toId)
+            if (isStatsMorph) {
+                statsFlight?.onForwardStarted(toId)
+            } else {
+                statsFlight?.cancelFlight()
+            }
             assign(
                 topId = toId,
                 underId = fromId,
@@ -408,6 +418,7 @@ class PageMotion {
             )
             return
         }
+        statsFlight?.cancelFlight()
 
         val origin: PageOrigin? =
             when {
@@ -526,6 +537,11 @@ class PageMotion {
         if (!begin(if (predictive) "gesture" else "back", fromId, toId)) return
 
         if (isStatsMorph || isMoodFlight) {
+            if (isStatsMorph) {
+                statsFlight?.onReturnStarted(fromId)
+            } else {
+                statsFlight?.cancelFlight()
+            }
             assign(
                 topId = fromId,
                 underId = toId,
@@ -537,6 +553,7 @@ class PageMotion {
             )
             return
         }
+        statsFlight?.cancelFlight()
 
         // Keep the origin fixed for this transition. The source can be reattached by
         // the revealed page after the animation starts, without changing the page's pose.
@@ -570,6 +587,7 @@ class PageMotion {
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_DESTROY) {
                     expansion?.takeIf { it.entry == entry.id }?.let { finishExpansion(it) }
+                    statsFlight?.onEntryDestroyed(entry.id)
                     origins.remove(entry.id)
                     expansionOrigins.remove(entry.id)
                     expansionDescriptors.remove(entry.id)
@@ -716,6 +734,57 @@ class PageFlight internal constructor(
     fun originBounds(): Rect? = motion?.role(entry = entryId)?.origin?.bounds
 
     /**
+     * Whether this page is currently the foreground (or at-rest) destination, used to order
+     * shell-hoisted overlays when two pages with overlays overlap during a transition.
+     */
+    internal fun isTopOverlay(): Boolean = motion?.role(entry = entryId)?.top != false
+
+    /**
+     * Applies this page's container transition pose (`RoundedRectClip`, depth/origin scale, alpha)
+     * inside a draw-phase [GraphicsLayerScope]. When [fadeUnderneath] is true (for shell-hoisted
+     * overlays rendered above [VibraNavHost]), receding underneath overlays also fade out cleanly
+     * so they scale with their owner page without bleeding over the incoming foreground page.
+     */
+    internal fun GraphicsLayerScope.applyContainerPose(
+        screenCorners: WindowCornerPixels,
+        reducedMotion: Boolean,
+        fadeUnderneath: Boolean = false,
+    ) {
+        // Always read the animated value first so the layer stays subscribed across role changes.
+        val shownNow = shown()
+        val role = motion?.role(entry = entryId) ?: return
+        val progress = PagePose.progress(shownNow, role.predictive)
+        val windowOffset = shellOffset?.invoke() ?: frame.windowOffset
+        poseContainer(
+            role = role,
+            progress = progress,
+            windowOffset = windowOffset,
+            screenCorners = screenCorners,
+            reducedMotion = reducedMotion,
+        )
+        if (fadeUnderneath && !role.top && !role.isStatsMorph && progress < 1f) {
+            alpha = PagePose.underneathOverlayAlpha(progress, reducedMotion)
+        }
+    }
+
+    /**
+     * Applies this page's origin-expansion content scaling/translation inside a draw-phase
+     * [GraphicsLayerScope], matching [PageFrame]'s inner content layer pixel-for-pixel.
+     */
+    internal fun GraphicsLayerScope.applyOriginContentPose(reducedMotion: Boolean) {
+        // Read the progress before anything else: a layer only re-runs for the state
+        // it read last time. Had it returned early while this page was beneath another
+        // (Settings over the profile), it would never pose the page again and the
+        // profile would close by being cut away instead of shrinking.
+        val shownNow = shown()
+        val role = motion?.role(entry = entryId) ?: return
+        if (!reducedMotion && role.top && role.style == PageStyle.Origin && role.origin != null) {
+            val windowOffset = shellOffset?.invoke() ?: frame.windowOffset
+            poseOriginContent(role.origin, PagePose.progress(shownNow, role.predictive), windowOffset)
+        }
+    }
+
+    /**
      * Where [coordinates] (something inside this page) sits in the window when the page is at
      * rest — i.e. ignoring the page's own transition pose (and any shell overlay scale), which
      * scales and moves the content while it opens or closes.
@@ -749,6 +818,8 @@ internal fun AnimatedVisibilityScope.PageFrame(
     val originSpringSpec = Liquid.container<Float>(minimumDurationScale = 0.85f)
     val depthEnterSpec = VibraNavTransitions.rememberDepthSpringSpec(isPop = false, reducedMotion = reducedMotion)
     val depthPopSpec = VibraNavTransitions.rememberDepthSpringSpec(isPop = true, reducedMotion = reducedMotion)
+    val statsMorphEnterSpec = VibraNavTransitions.rememberStatsMorphSpringSpec(isPop = false, reducedMotion = reducedMotion)
+    val statsMorphPopSpec = VibraNavTransitions.rememberStatsMorphSpringSpec(isPop = true, reducedMotion = reducedMotion)
     val depthGestureSpec: FiniteAnimationSpec<Float> = if (reducedMotion) snap() else VibraNavTransitions.DepthGestureSpec
     val originGestureSpec: FiniteAnimationSpec<Float> = if (reducedMotion) snap() else VibraNavTransitions.OriginGestureSpec
     // 1 = the page at rest, 0 = not there (still to come in, or gone).
@@ -761,6 +832,7 @@ internal fun AnimatedVisibilityScope.PageFrame(
                     role?.predictive == true ->
                         if (role.style == PageStyle.Origin) originGestureSpec else depthGestureSpec
                     role?.style == PageStyle.Origin -> originSpringSpec
+                    role?.isStatsMorph == true -> if (role.isPop) statsMorphPopSpec else statsMorphEnterSpec
                     role?.isPop == true -> depthPopSpec
                     else -> depthEnterSpec
                 }
@@ -789,7 +861,20 @@ internal fun AnimatedVisibilityScope.PageFrame(
     val currentRole = motion?.role(entry.id)
     val isExiting = transition.targetState == EnterExitState.PostExit
     val isExitingTop = isExiting && currentRole?.top == true
-    val isStatsMorphExit = isExitingTop && currentRole?.isStatsMorph == true
+    val isStatsMorphExit = isExitingTop && currentRole.isStatsMorph
+    val isStatsTopPage = currentRole?.top == true && currentRole.isStatsMorph
+    val statsFlight = motion?.statsFlight
+    DisposableEffect(statsFlight, flight, isStatsTopPage) {
+        val provider: (() -> Float?)? = if (isStatsTopPage) flight::statsMorphProgress else null
+        if (provider != null) {
+            statsFlight?.attachProgress(provider)
+        }
+        onDispose {
+            if (provider != null) {
+                statsFlight?.detachProgress(provider)
+            }
+        }
+    }
     val isCoveredPage =
         !isExitingTop &&
             currentRole?.top == false &&
@@ -848,23 +933,19 @@ internal fun AnimatedVisibilityScope.PageFrame(
                 .fillMaxSize()
                 .onPlaced { frame.windowOffset = it.positionInWindow() }
                 .graphicsLayer {
-                    val shownNow = shown.value
-                    val role = motion?.role(entry.id) ?: return@graphicsLayer
-                    val windowOffset = shellOffset?.invoke() ?: frame.windowOffset
-                    poseContainer(
-                        role = role,
-                        progress = PagePose.progress(shownNow, role.predictive),
-                        windowOffset = windowOffset,
-                        screenCorners = screenCorners,
-                        reducedMotion = reducedMotion,
-                    )
+                    with(flight) {
+                        applyContainerPose(
+                            screenCorners = screenCorners,
+                            reducedMotion = reducedMotion,
+                        )
+                    }
                 }
                 .drawWithContent {
                     val shownNow = shown.value
                     val role = motion?.role(entry.id)
                     val progress = role?.let { PagePose.progress(shownNow, it.predictive) } ?: 1f
                     if (!reducedMotion && role != null && role.top && role.isStatsMorph) {
-                        val bgAlpha = ((progress - 0.10f) / 0.52f).coerceIn(0f, 1f)
+                        val bgAlpha = StatsTransitionChoreography.statsBackdropAlpha(progress)
                         if (bgAlpha > 0.001f) {
                             drawRect(background, alpha = bgAlpha)
                         }
@@ -889,15 +970,8 @@ internal fun AnimatedVisibilityScope.PageFrame(
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        // Read the progress before anything else: a layer only re-runs for the state
-                        // it read last time. Had it returned early while this page was beneath another
-                        // (Settings over the profile), it would never pose the page again and the
-                        // profile would close by being cut away instead of shrinking.
-                        val shownNow = shown.value
-                        val role = motion?.role(entry.id) ?: return@graphicsLayer
-                        if (!reducedMotion && role.top && role.style == PageStyle.Origin && role.origin != null) {
-                            val windowOffset = shellOffset?.invoke() ?: frame.windowOffset
-                            poseOriginContent(role.origin, PagePose.progress(shownNow, role.predictive), windowOffset)
+                        with(flight) {
+                            applyOriginContentPose(reducedMotion = reducedMotion)
                         }
                     }.onPlaced { flight.contentCoordinates = it }
                     .vibraFrozenSnapshot(frozen = isExitingTop && !isStatsMorphExit),
@@ -1105,6 +1179,22 @@ internal object PagePose {
 
     fun scrim(covered: Float): Float =
         VibraNavTransitions.depthUnderScrim(covered, VibraNavTransitionProfile.DepthZoom)
+
+    /**
+     * Opacity of a screen-owned floating overlay rendered above [VibraNavHost] (such as Library
+     * category chips above the bottom scrim) while its owner page recedes underneath another
+     * destination. Fades out over [VibraNavTransitions.DepthTopFadeSpan] so the receding overlay
+     * scales/clips with its page without bleeding in front of the incoming foreground screen.
+     */
+    fun underneathOverlayAlpha(
+        progress: Float,
+        reducedMotion: Boolean = false,
+    ): Float {
+        val p = progress.coerceIn(0f, 1f)
+        if (reducedMotion) return if (p >= 0.999f) 1f else 0f
+        val covered = 1f - p
+        return (1f - covered / VibraNavTransitions.DepthTopFadeSpan).coerceIn(0f, 1f)
+    }
 }
 
 /** Close to the finger while swiping (a little ahead of it), soft at the end. */

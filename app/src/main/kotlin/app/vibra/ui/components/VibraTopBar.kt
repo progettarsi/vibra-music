@@ -6,12 +6,9 @@
 package app.vibra.ui.components
 
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,17 +17,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -40,14 +31,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
 import app.vibra.ui.theme.VibraTheme
 import moe.rukamori.archivetune.R
-import moe.rukamori.archivetune.constants.AppBarHeight
 
 /**
  * Floating Noir glass topbar aligned 1:1 to Figma "topbar" (Node 59121:3769):
@@ -222,61 +211,6 @@ fun VibraFloatingTopBar(
             }
         }
         }
-    }
-}
-
-/** Compatibility topbar used by engine screens that reserve [AppBarHeight]. */
-@Composable
-fun VibraTopBar(
-    title: String,
-    onBack: (() -> Unit)?,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier =
-            modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .height(AppBarHeight)
-                .padding(horizontal = VibraDimens.Gutter),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (onBack != null) {
-            VibraGlassPillButton(
-                text = stringResource(R.string.vibra_back),
-                icon = VibraIcons.Back,
-                onClick = onBack,
-                height = VibraDimens.TopBarButtonHeight,
-                iconSize = 18.dp,
-                useRealBlur = true,
-            )
-        }
-        if (title.isNotEmpty()) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
-                color = VibraNoir.Accent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier =
-                    Modifier
-                        .padding(start = 12.dp)
-                        .semantics { heading() },
-            )
-        }
-    }
-}
-
-/** Hosts an engine screen with a [VibraTopBar] drawn over its reserved app-bar area. */
-@Composable
-fun WithVibraTopBar(
-    title: String,
-    onBack: (() -> Unit)?,
-    content: @Composable BoxScope.() -> Unit,
-) {
-    Box {
-        content()
-        VibraTopBar(title = title, onBack = onBack, modifier = Modifier.align(Alignment.TopStart))
     }
 }
 

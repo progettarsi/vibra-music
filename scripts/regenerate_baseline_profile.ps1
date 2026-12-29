@@ -44,11 +44,18 @@ try {
             $env:JAVA_HOME = $jbr
         }
     }
+    $defaultSdk = Join-Path $env:LOCALAPPDATA "Android\Sdk"
+    if ((-not $env:ANDROID_HOME -or -not (Test-Path $env:ANDROID_HOME)) -and (Test-Path $defaultSdk)) {
+        $env:ANDROID_HOME = $defaultSdk
+    }
+    if ((-not $env:ANDROID_SDK_ROOT -or -not (Test-Path $env:ANDROID_SDK_ROOT)) -and $env:ANDROID_HOME -and (Test-Path $env:ANDROID_HOME)) {
+        $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
+    }
     if ($Serial) {
         $env:ANDROID_SERIAL = $Serial
     }
 
-    $adb = Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe"
+    $adb = if ($env:ANDROID_HOME) { Join-Path $env:ANDROID_HOME "platform-tools\adb.exe" } else { Join-Path $defaultSdk "platform-tools\adb.exe" }
     if (-not (Test-Path $adb)) { $adb = "adb" }
 
     $capDist = $Distribution.Substring(0, 1).ToUpperInvariant() + $Distribution.Substring(1)
@@ -72,6 +79,12 @@ try {
     & $adb @adbArgs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+    $shortBuildDirArg = $null
+    if ($repoRoot.Length -gt 45 -and $env:TEMP) {
+        $shortBuildDir = Join-Path $env:TEMP "vbp"
+        $shortBuildDirArg = "-PbaselineBuildDir=$shortBuildDir"
+    }
+
     Write-Host "==> [3/4] Collecting Baseline Profile via :baselineprofile..." -ForegroundColor Cyan
     $gradleArgs = @(
         ":baselineprofile:connectedNonMinifiedBenchmarkAndroidTest",
@@ -80,6 +93,9 @@ try {
         "-PbaselineAbi=$Abi",
         "-Pandroid.testInstrumentationRunnerArguments.class=app.vibra.benchmark.BaselineProfileGenerator"
     )
+    if ($shortBuildDirArg) {
+        $gradleArgs += $shortBuildDirArg
+    }
     if ($SuppressEmulatorError) {
         $gradleArgs += "-Pandroid.testInstrumentationRunnerArguments.androidx.benchmark.suppressErrors=EMULATOR"
     }
@@ -87,7 +103,16 @@ try {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     Write-Host "==> [4/4] Syncing HRF profile into app/src/main/baseline-prof.txt and validating R8 ART compilation..." -ForegroundColor Cyan
-    & .\gradlew.bat ":baselineprofile:syncBaselineProfile" "-PenableBaselineProfiles=true" "-PbaselineDistribution=$Distribution" "-PbaselineAbi=$Abi"
+    $syncArgs = @(
+        ":baselineprofile:syncBaselineProfile",
+        "-PenableBaselineProfiles=true",
+        "-PbaselineDistribution=$Distribution",
+        "-PbaselineAbi=$Abi"
+    )
+    if ($shortBuildDirArg) {
+        $syncArgs += $shortBuildDirArg
+    }
+    & .\gradlew.bat @syncArgs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     & .\gradlew.bat $artProfileTask "-PvibraBeta=true"

@@ -7,7 +7,11 @@
 
 package moe.rukamori.archivetune.playback
 
+import app.vibra.playback.canReusePlaybackCacheForDownload
 import app.vibra.playback.downloadRepresentationSignature
+import app.vibra.playback.resolveDownloadFormatEntity
+import app.vibra.playback.resolveDownloadStreamWithPlan
+import app.vibra.playback.toResolvedDownloadStream
 import app.vibra.power.PowerSave
 import app.vibra.power.PowerSaveLevel
 import androidx.media3.exoplayer.offline.DownloadRequest
@@ -280,7 +284,14 @@ class DownloadUtil
                     playbackCacheDataSourceFactory = playbackCacheDataSourceFactory,
                     networkDataSourceFactory = invalidatingNetworkDataSourceFactory,
                     playbackCacheReuseIds = playbackCacheReuseIds,
-                    canReusePlaybackCache = { recoveryPlans[it]?.stage?.let { stage -> stage == app.vibra.playback.PlaybackStage.DIRECT } != false },
+                    // Vibra: skip reusing YouTube playback cache when online external download modules are active.
+                    canReusePlaybackCache = { mediaId ->
+                        canReusePlaybackCacheForDownload(
+                            hasActiveAudioSources = externalSourceRouter.hasActiveAudioSources(),
+                            isOnline = networkMonitor.isCurrentlyOnline(),
+                            plan = recoveryPlans[mediaId],
+                        )
+                    },
                 )
             }
 
@@ -306,8 +317,15 @@ class DownloadUtil
                 context,
                 DefaultDownloadIndex(databaseProvider),
                 DownloaderFactory { request ->
-                    val plan = app.vibra.playback.DownloadRecoveryPlan(YouTube.currentPlaybackAuthState().hasLoginCookie)
-                    recoveryPlans[request.id] = plan
+                    val mediaKey = request.customCacheKey ?: request.id
+                    // Vibra: prefer active external audio modules before YouTube DIRECT and respect YouTube toggle.
+                    val plan =
+                        app.vibra.playback.DownloadRecoveryPlan(
+                            signedIn = YouTube.currentPlaybackAuthState().hasLoginCookie,
+                            preferExternal = externalSourceRouter.hasActiveAudioSources(),
+                            allowYouTubeFallback = externalSourceRouter.isYouTubeEnabled(),
+                        )
+                    recoveryPlans[mediaKey] = plan
                     ResumingDownloader(request, downloaderFactory, ::resetDownloadContent) { failure ->
                         var cause: Throwable? = failure
                         var restricted = false
@@ -315,11 +333,23 @@ class DownloadUtil
                             if (cause is YTPlayerUtils.LoginRequiredForPlaybackException) restricted = true
                             cause = cause.cause
                         }
-                        if (restricted || !networkMonitor.isCurrentlyOnline()) false else plan.advance().also { advanced ->
-                            if (advanced) {
-                                invalidateResolvedStream(request.id)
-                                Timber.tag(TAG).i("Download recovery for %s: %s", request.id, plan.stage.name)
+                        if (restricted || !networkMonitor.isCurrentlyOnline()) {
+                            false
+                        } else {
+                            val advanceResult = plan.advanceWithFailure()
+                            advanceResult.failedExternalSourceId?.let { failedSourceId ->
+                                externalSourceRouter.reportExternalPlaybackFailure(failedSourceId)
                             }
+                            if (advanceResult.advanced) {
+                                invalidateResolvedStream(mediaKey)
+                                Timber.tag(TAG).i(
+                                    "Download recovery for %s: external=%s stage=%s",
+                                    mediaKey,
+                                    plan.shouldTryExternal,
+                                    plan.stage.name,
+                                )
+                            }
+                            advanceResult.advanced
                         }
                     }
                 },
@@ -354,14 +384,31 @@ class DownloadUtil
                             if (previous == null || previous.hasObservableChangeComparedTo(snapshot)) {
                                 scheduleDownloadsSnapshotFlush(immediate = immediate)
                             }
+                            val mediaKey = download.request.customCacheKey ?: download.request.id
                             if (download.state == Download.STATE_COMPLETED) {
-                                recoveryPlans.remove(download.request.id)
+                                recoveryPlans.remove(mediaKey)
                                 scheduleDownloadedArtwork(download.request.id)
-                                playbackCacheReuseIds.remove(download.request.id)
+                                playbackCacheReuseIds.remove(mediaKey)
+                                // Vibra: backfill FormatEntity.contentLength for external streams whose size is known only after transfer.
+                                val completedLength =
+                                    download.contentLength.takeIf { it > 0L }
+                                        ?: download.bytesDownloaded.takeIf { it > 0L }
+                                if (completedLength != null) {
+                                    downloadScope.launch {
+                                        runCatching {
+                                            database.withTransaction {
+                                                val existingFormat = getFormatByIdBlocking(download.request.id)
+                                                if (existingFormat != null && existingFormat.contentLength <= 0L) {
+                                                    upsert(existingFormat.copy(contentLength = completedLength))
+                                                }
+                                            }
+                                        }.onFailure { if (it is CancellationException) throw it }
+                                    }
+                                }
                             } else if (download.state == Download.STATE_FAILED) {
-                                recoveryPlans.remove(download.request.id)
-                                playbackCacheReuseIds.remove(download.request.id)
-                                invalidateResolvedStream(download.request.id)
+                                recoveryPlans.remove(mediaKey)
+                                playbackCacheReuseIds.remove(mediaKey)
+                                invalidateResolvedStream(mediaKey)
                                 Timber.tag(TAG).e(
                                     "Download failed for %s (reason=%d, bytes=%d, contentLength=%d, cause=%s)",
                                     download.request.id,
@@ -378,14 +425,15 @@ class DownloadUtil
                             downloadManager: DownloadManager,
                             download: Download,
                         ) {
+                            val mediaKey = download.request.customCacheKey ?: download.request.id
                             liveDownloads.remove(download.request.id)
                             updateCompletedDownloadId(download.request.id, completed = false)
                             ensureActiveProgressPoller()
                             pendingMetadataWrites.remove(download.request.id)
                             scheduleDownloadsSnapshotFlush(immediate = downloadManager.currentDownloads.isEmpty())
-                            recoveryPlans.remove(download.request.id)
+                            recoveryPlans.remove(mediaKey)
                             cancelDownloadedArtworkJob(download.request.id)
-                            playbackCacheReuseIds.remove(download.request.id)
+                            playbackCacheReuseIds.remove(mediaKey)
                             persistedMetadata.remove(download.request.id)
                             downloadScope.launch {
                                 downloadedArtworkRepository.remove(download.request.id)
@@ -557,42 +605,60 @@ class DownloadUtil
             downloadCache.applyContentMetadataMutations(mediaId, mutations)
             playbackCacheReuseIds.remove(mediaId)
             persistedMetadata.remove(mediaId)
+            // Vibra: drop queued metadata from a failed/reset source so it cannot flush after recovery.
+            pendingMetadataWrites.remove(mediaId)
         }
 
         private fun resolveDownloadDataSpec(dataSpec: DataSpec): DataSpec {
             val mediaId = dataSpec.key ?: throw IOException("Download has no media id")
-            // Vibra: prefer eligible external download modules when enabled before YouTube.
-            if (externalSourceRouter.hasActiveAudioSources() && recoveryPlans[mediaId] == null) {
-                val dbSong = runCatching { database.getSongByIdBlocking(mediaId) }.getOrNull()
-                if (dbSong != null) {
-                    val query = app.vibra.modules.core.ExternalTrackQuery(
-                        title = dbSong.song.title,
-                        artists = dbSong.artists.map { it.name },
-                        album = dbSong.album?.title,
-                        durationMs = dbSong.song.duration.takeIf { it > 0 }?.times(1000L),
-                        videoId = mediaId,
-                    )
-                    val route = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-                        runCatching { externalSourceRouter.routeDownload(query) }.getOrNull()
-                    }
-                    if (route is app.vibra.modules.core.ExternalSourceRouter.Route.External) {
-                        return dataSpec.buildUpon()
-                            .setUri(route.stream.url.toUri())
-                            .setHttpRequestHeaders(dataSpec.httpRequestHeaders + route.stream.headers)
-                            .build()
-                    }
-                }
-            }
-            val request = createDownloadStreamRequest(mediaId)
+            val plan = recoveryPlans[mediaId]
+            var ytRequest: AudioStreamRequest? = null
             val resolved =
                 try {
-                    val plan = recoveryPlans[mediaId]
-                    if (plan?.exhausted == true) throw IOException("Download sources exhausted")
-                    if (plan == null || plan.stage == app.vibra.playback.PlaybackStage.DIRECT) {
-                        resolveAudioStream.resolveBlocking(request.copy(allowCatalogReplacement = false))
-                    } else kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-                        downloadFallback.resolve(request, plan.stage)
+                    val dbSong by lazy(LazyThreadSafetyMode.NONE) {
+                        runCatching { database.getSongByIdBlocking(mediaId) }.getOrNull()
                     }
+                    // Vibra: route eligible downloads through active external modules before YouTube,
+                    // keeping representation validation and FormatEntity persistence unified.
+                    resolveDownloadStreamWithPlan(
+                        plan = plan,
+                        hasActiveExternalSources = externalSourceRouter.hasActiveAudioSources(),
+                        allowYouTubeFallback = externalSourceRouter.isYouTubeEnabled(),
+                        routeExternal = { skipIds ->
+                            val song = dbSong ?: return@resolveDownloadStreamWithPlan null
+                            val query =
+                                app.vibra.modules.core.ExternalTrackQuery(
+                                    title = song.song.title,
+                                    artists = song.artists.map { it.name },
+                                    album = song.album?.title,
+                                    durationMs = song.song.duration.takeIf { it > 0 }?.times(1000L),
+                                    videoId = mediaId,
+                                )
+                            kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                                externalSourceRouter.routeDownload(query, skipIds = skipIds)
+                            }
+                        },
+                        mapExternalStream = { stream ->
+                            val song = dbSong
+                            stream.toResolvedDownloadStream(
+                                title = song?.song?.title,
+                                durationSeconds = song?.song?.duration?.takeIf { it > 0 },
+                                thumbnailUrl = song?.song?.thumbnailUrl,
+                            )
+                        },
+                        resolveYouTubeDirect = {
+                            val request = createDownloadStreamRequest(mediaId).also { ytRequest = it }
+                            resolveAudioStream.resolveBlocking(request.copy(allowCatalogReplacement = false))
+                        },
+                        resolveYouTubeFallback = { stage ->
+                            val request = createDownloadStreamRequest(mediaId).also { ytRequest = it }
+                            kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                                downloadFallback.resolve(request, stage)
+                            }
+                        },
+                    )
+                } catch (exception: IOException) {
+                    throw exception
                 } catch (exception: YTPlayerUtils.BotDetectionPlaybackException) {
                     throw IOException("Download stream token resolution failed", exception)
                 } catch (exception: YTPlayerUtils.BadStreamPlayerResponseException) {
@@ -612,8 +678,8 @@ class DownloadUtil
                     .takeIf { it > 0L }
                     ?: ContentMetadata.getContentLength(metadata)
             val formatChanged =
-                request.pinnedFormatId != null && resolved.formatId > 0 &&
-                    request.pinnedFormatId != resolved.formatId
+                ytRequest?.pinnedFormatId != null && resolved.formatId > 0 &&
+                    ytRequest?.pinnedFormatId != resolved.formatId
             val lengthChanged =
                 previousLength > 0L && resolved.contentLength > 0L &&
                     previousLength != resolved.contentLength
@@ -626,9 +692,13 @@ class DownloadUtil
             val mutations = ContentMetadataMutations().set(DOWNLOAD_REPRESENTATION_METADATA_KEY, signature)
             if (resolved.formatId > 0) {
                 mutations.set(DOWNLOAD_FORMAT_ID_METADATA_KEY, resolved.formatId.toLong())
+            } else {
+                mutations.remove(DOWNLOAD_FORMAT_ID_METADATA_KEY)
             }
             if (resolved.contentLength > 0L) {
                 mutations.set(DOWNLOAD_CONTENT_LENGTH_METADATA_KEY, resolved.contentLength)
+            } else {
+                mutations.remove(DOWNLOAD_CONTENT_LENGTH_METADATA_KEY)
             }
             downloadCache.applyContentMetadataMutations(mediaId, mutations)
             persistPlaybackMetadata(mediaId, resolved)
@@ -697,8 +767,14 @@ class DownloadUtil
                 }
             // During bulk playlist downloads, avoid launching an extra speculative stream resolution
             // in parallel with active downloads to prevent CPU/modem heat and BotGuard contention.
+            // Vibra: skip speculative YouTube preload when external audio modules are active or YouTube is disabled.
             val nextTargetId =
-                if (activeDownloadCount >= MAX_PARALLEL_DOWNLOADS && queuedDownloadCount in 1 until BULK_DOWNLOAD_THRESHOLD) {
+                if (
+                    !externalSourceRouter.hasActiveAudioSources() &&
+                    externalSourceRouter.isYouTubeEnabled() &&
+                    activeDownloadCount >= MAX_PARALLEL_DOWNLOADS &&
+                    queuedDownloadCount in 1 until BULK_DOWNLOAD_THRESHOLD
+                ) {
                     currentDownloads
                         .firstOrNull { download -> download.state == Download.STATE_QUEUED }
                         ?.request
@@ -777,22 +853,16 @@ class DownloadUtil
                             val download = liveDownloads[mediaId] ?: downloads.value[mediaId]
                             if (download == null || download.state == Download.STATE_REMOVING) continue
                             val existingFormat = getFormatByIdBlocking(mediaId)
+                            val observedLength =
+                                download.contentLength.takeIf { it > 0L }
+                                    ?: download.bytesDownloaded.takeIf { download.state == Download.STATE_COMPLETED && it > 0L }
+                                    ?: 0L
                             upsert(
-                                FormatEntity(
-                                    id = mediaId,
-                                    itag = resolved.formatId.takeIf { it > 0 } ?: existingFormat?.itag ?: -1,
-                                    mimeType = resolved.mimeType.ifBlank { existingFormat?.mimeType.orEmpty() },
-                                    codecs = resolved.codecs.ifBlank { existingFormat?.codecs.orEmpty() },
-                                    bitrate = resolved.bitrate.takeIf { it > 0 } ?: existingFormat?.bitrate ?: 0,
-                                    sampleRate = resolved.sampleRate ?: existingFormat?.sampleRate,
-                                    contentLength =
-                                        resolved.contentLength.takeIf { it > 0L }
-                                            ?: existingFormat?.contentLength
-                                            ?: 0L,
-                                    loudnessDb = resolved.loudnessDb ?: existingFormat?.loudnessDb,
-                                    perceptualLoudnessDb =
-                                        resolved.perceptualLoudnessDb ?: existingFormat?.perceptualLoudnessDb,
-                                    playbackUrl = resolved.playbackTrackingUrl ?: existingFormat?.playbackUrl,
+                                resolveDownloadFormatEntity(
+                                    mediaId = mediaId,
+                                    resolved = resolved,
+                                    existingFormat = existingFormat,
+                                    observedContentLength = observedLength,
                                 ),
                             )
 

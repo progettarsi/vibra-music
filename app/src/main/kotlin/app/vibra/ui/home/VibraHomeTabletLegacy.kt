@@ -183,6 +183,7 @@ internal fun VibraHomeTabletLegacy(
     val forYou: ForYouViewModel = hiltViewModel()
     val algoHome: app.vibra.algo.home.AlgoHomeViewModel = hiltViewModel()
     val algoPlan by algoHome.plan.collectAsStateWithLifecycle()
+    val algoSessionNonce by algoHome.composedSessionNonceState.collectAsStateWithLifecycle()
     val spotifyFeed by algoHome.spotifyFeed.collectAsStateWithLifecycle()
     val upcomingReleases by algoHome.upcomingReleases.collectAsStateWithLifecycle()
     val reminderController = rememberUpcomingReleaseReminderController()
@@ -220,6 +221,7 @@ internal fun VibraHomeTabletLegacy(
     val feedId = homeUi?.homePage?.sections?.firstOrNull()?.blockKey()
     LaunchedEffect(
         feedId,
+        algoSessionNonce,
         homeUi?.similarRecommendations?.size,
         homeUi?.forgottenFavorites?.isEmpty(),
         spotifyFeed,
@@ -262,6 +264,17 @@ internal fun VibraHomeTabletLegacy(
                             visibleKeys.any { it.contains(key) } && reported.add(key)
                         }.flatMap { it.items.take(SeenItemsPerSection) }
                 if (seen.isNotEmpty()) viewModel.markHomeItemsShown(seen)
+
+                val visibleShelfItems =
+                    algoHome.plan.value.blendedShelves
+                        .filter { shelf -> visibleKeys.any { it.contains(shelf.key) } }
+                        .flatMap { it.items.take(4) }
+                if (visibleShelfItems.isNotEmpty()) {
+                    algoHome.recordVisibleShelfItems(
+                        visibleShelfItems,
+                        "tablet_${algoHome.plan.value.feedId ?: "default"}_${algoHome.composedSessionNonceState.value}",
+                    )
+                }
             }
     }
 
@@ -311,6 +324,8 @@ internal fun VibraHomeTabletLegacy(
                 onRefresh = { viewModel.onAction(HomeAction.Refresh) },
                 onLoadMore = { cont -> viewModel.onAction(HomeAction.LoadMore(cont)) },
                 onOpenSpotify = { item -> algoHome.openSpotifyItem(item, navController) },
+                onRecordShelfItemClick = { item -> algoHome.recordShelfItemInteraction(item) },
+                onRecordVisibleShelfItems = { items, sessionId -> algoHome.recordVisibleShelfItems(items, sessionId) },
                 modifier = travel,
                 logoState = logoState,
             )
