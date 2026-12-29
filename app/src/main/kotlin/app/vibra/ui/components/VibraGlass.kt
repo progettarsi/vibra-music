@@ -1384,7 +1384,7 @@ private class GroupedGlassDrawNode(
                 } else {
                     null
                 }
-            if (baked != null) {
+            if (baked != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val rel = host!!.localPositionOf(self!!, Offset.Zero)
                 clipRect {
                     translate(left = -rel.x, top = -(rel.y - baked.regionTopPx)) {

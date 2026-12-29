@@ -104,9 +104,7 @@ import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraTheme
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
 import moe.rukamori.archivetune.LocalPlayerConnection
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.mediainfo.MediaInfoDetail
@@ -748,10 +746,8 @@ private fun StatsForNerdsCard(
     val playerConnection = LocalPlayerConnection.current ?: return
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
-    val activeMediaId by
-        remember(playerConnection) {
-            playerConnection.mediaMetadata.map { it?.id }.distinctUntilChanged()
-        }.collectAsStateWithLifecycle(initialValue = playerConnection.mediaMetadata.value?.id)
+    val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
+    val activeMediaId = mediaMetadata?.id
 
     if (videoId.isBlank() || activeMediaId != videoId) return
 

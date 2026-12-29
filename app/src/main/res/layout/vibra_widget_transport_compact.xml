@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Vibra (2026) — Queue widget. GPL-3.0 License. Derived from ArchiveTune © Rukamori (github.com/rukamori). -->
+<!-- RemoteViews inflates framework ImageView without AppCompat, so android:tint is required. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/widget_root_click"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -9,7 +11,8 @@
     android:paddingBottom="@dimen/vibra_widget_padding_compact"
     android:paddingEnd="@dimen/vibra_widget_padding_end_compact"
     android:paddingStart="@dimen/vibra_widget_padding_compact"
-    android:paddingTop="@dimen/vibra_widget_padding_compact">
+    android:paddingTop="@dimen/vibra_widget_padding_compact"
+    tools:ignore="UseAppTint">
 
     <FrameLayout
         android:id="@+id/widget_cover_container"
