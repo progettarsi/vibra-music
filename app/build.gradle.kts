@@ -74,8 +74,8 @@ android {
         buildConfigField("boolean", "STARTUP_DEFERRED", "true")
         minSdk = 26
         targetSdk = 37
-        versionCode = if (vibraBeta && vibraBetaVersionCode != null) vibraBetaVersionCode else 31
-        versionName = if (vibraBeta) "2.1.0-beta" else "2.1.0"
+        versionCode = if (vibraBeta && vibraBetaVersionCode != null) vibraBetaVersionCode else 32
+        versionName = if (vibraBeta) "2.2.0-beta" else "2.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -95,6 +95,7 @@ android {
         buildConfigField("String", "API_BEARER_TOKEN", apiBearerToken.asBuildConfigString())
         buildConfigField("boolean", "GATEKEEPER_ENABLED", "false")
         buildConfigField("boolean", "LEAK_CANARY_TOGGLE_AVAILABLE", "false")
+        buildConfigField("boolean", "UI_TUNER_ENABLED", "false")
 
         val nightlyBuildHash =
             (
@@ -213,6 +214,7 @@ android {
     buildTypes {
         release {
             if (vibraBeta) applicationIdSuffix = ".beta"
+            buildConfigField("boolean", "UI_TUNER_ENABLED", "false")
             buildConfigField("String", "VIBRA_UPDATE_URL", (if (vibraBeta) "" else (vibraUpdateUrl ?: vibraReleaseUpdateUrl)).asBuildConfigString())
             signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true
@@ -224,8 +226,20 @@ android {
         }
         debug {
             buildConfigField("boolean", "GATEKEEPER_ENABLED", "false")
+            buildConfigField("boolean", "UI_TUNER_ENABLED", "true")
             applicationIdSuffix = ".debug"
             isDebuggable = true
+        }
+        create("uiFast") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".uifast"
+            isDebuggable = false
+            isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = signingConfigs.getByName("debug")
+            buildConfigField("boolean", "UI_TUNER_ENABLED", "true")
+            buildConfigField("String", "VIBRA_UPDATE_URL", "\"\"")
+            matchingFallbacks += listOf("release", "debug")
         }
         create("benchmark") {
             initWith(getByName("release"))
@@ -281,6 +295,16 @@ android {
         listOf("benchmark", "nonMinifiedBenchmark").forEach { name ->
             getByName(name) {
                 kotlin.srcDir("src/benchmarkShared/kotlin")
+            }
+        }
+        listOf("debug", "uiFast").forEach { name ->
+            getByName(name) {
+                kotlin.srcDir("src/uiTunerEnabled/kotlin")
+            }
+        }
+        listOf("release", "benchmark", "nonMinifiedBenchmark", "nightly").forEach { name ->
+            getByName(name) {
+                kotlin.srcDir("src/uiTunerDisabled/kotlin")
             }
         }
     }

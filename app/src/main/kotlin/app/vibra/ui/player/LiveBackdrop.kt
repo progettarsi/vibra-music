@@ -147,7 +147,7 @@ internal fun LiveCoverExtension(
         if (visibility() <= 0.001f) return@Canvas
         val canvas = size
         val small = IntSize((canvas.width * LiveScale).roundToInt().coerceAtLeast(1), (canvas.height * LiveScale).roundToInt().coerceAtLeast(1))
-        val blur = BackdropBlur.toPx()
+        val blur = app.vibra.ui.tuner.PlayerUiTunerBridge.backdropBlurDp(BackdropBlur).toPx()
         val overlayBlur = OverlayBackdropBlur.toPx()
         val top = crop?.topScrim ?: MinTopScrim
         val coverWeight = 1f - videoMix().coerceIn(0f, 1f)

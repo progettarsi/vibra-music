@@ -1351,6 +1351,13 @@ class BackdropBaker internal constructor(
     /** The same backdrop with every level at full blur (behind lyrics and queue), or null while it is being made. */
     fun blurredBitmap(url: String?): ImageBitmap? = url?.let { bakedBlurred[it] }
 
+    /** Marks cached bakes stale after a live UI tuner change without flashing empty. */
+    fun invalidateForTuner() {
+        generation++
+        bakedGeneration.clear()
+        bakedBlurredGeneration.clear()
+    }
+
     /** Marks prior bakes stale on geometry change (without flashing empty) and re-bakes [urls]. */
     suspend fun bake(
         slot: Rect,
@@ -1448,7 +1455,10 @@ class BackdropBaker internal constructor(
         val root = graphicsContext.createGraphicsLayer()
         try {
             val small = IntSize((size.width * BakeScale).roundToInt().coerceAtLeast(1), (size.height * BakeScale).roundToInt().coerceAtLeast(1))
-            val blur = with(density) { (if (levels == 1) OverlayBackdropBlur else BackdropBlur).toPx() }
+            val blur =
+                with(density) {
+                    (if (levels == 1) OverlayBackdropBlur else app.vibra.ui.tuner.PlayerUiTunerBridge.backdropBlurDp(BackdropBlur)).toPx()
+                }
             root.record(density, LayoutDirection.Ltr, small) {
                 drawBackdrop(
                     pictureLayers = pictureLayers,
@@ -1518,10 +1528,23 @@ internal const val BackdropBlurLevels = 4
  */
 private val BackdropBlurEffectCache = LruCache<Int, BlurEffect>(24)
 
-private fun cachedBackdropBlurEffect(radiusPx: Float): BlurEffect {
-    val key = (radiusPx * 4f).roundToInt().coerceAtLeast(1)
+private fun tileModeOrdinal(tileMode: TileMode): Int =
+    when (tileMode) {
+        TileMode.Clamp -> 0
+        TileMode.Decal -> 1
+        TileMode.Mirror -> 2
+        TileMode.Repeated -> 3
+        else -> 0
+    }
+
+private fun cachedBackdropBlurEffect(
+    radiusPx: Float,
+    tileMode: TileMode = TileMode.Clamp,
+): BlurEffect {
+    val quantized = (radiusPx * 4f).roundToInt().coerceAtLeast(1)
+    val key = (quantized shl 3) or tileModeOrdinal(tileMode)
     return BackdropBlurEffectCache.get(key)
-        ?: BlurEffect(key / 4f, key / 4f, TileMode.Clamp).also { BackdropBlurEffectCache.put(key, it) }
+        ?: BlurEffect(quantized / 4f, quantized / 4f, tileMode).also { BackdropBlurEffectCache.put(key, it) }
 }
 
 private data class BlurMaskBrushKey(
@@ -1554,6 +1577,7 @@ private data class ToneEffectCacheKey(
     val sourceColor: Color,
     val lightBottom: Boolean,
     val fullField: Boolean,
+    val tunerFingerprint: Long = 0L,
 )
 
 private val ToneRenderEffectCache = WeakHashMap<StudioAToneShader, Pair<ToneEffectCacheKey, RenderEffect>>()
@@ -1567,7 +1591,16 @@ private fun cachedToneRenderEffect(
     lightBottom: Boolean,
     fullField: Boolean,
 ): RenderEffect? {
-    val key = ToneEffectCacheKey(surfaceHeight, slotTop, slotHeight, sourceColor, lightBottom, fullField)
+    val key =
+        ToneEffectCacheKey(
+            surfaceHeight,
+            slotTop,
+            slotHeight,
+            sourceColor,
+            lightBottom,
+            fullField,
+            app.vibra.ui.tuner.PlayerUiTunerBridge.fingerprint(),
+        )
     synchronized(ToneRenderEffectCache) {
         ToneRenderEffectCache[toneShader]?.let { (cachedKey, effect) ->
             if (cachedKey == key) return effect
@@ -1626,11 +1659,14 @@ internal fun DrawScope.drawBackdrop(
     picture: DrawScope.(Rect, Rect) -> Unit,
 ) = scale(surfaceScale, Offset.Zero) {
     val small = IntSize((canvas.width * surfaceScale).roundToInt().coerceAtLeast(1), (canvas.height * surfaceScale).roundToInt().coerceAtLeast(1))
+    val blurTileMode = app.vibra.ui.tuner.PlayerUiTunerBridge.backdropBlurTileMode(TileMode.Clamp)
+    val blurAlpha = app.vibra.ui.tuner.PlayerUiTunerBridge.backdropBlurAlpha(1f)
+    val blurTint = app.vibra.ui.tuner.PlayerUiTunerBridge.backdropBlurTint(Color.Transparent)
     val last = pictureLayers.lastIndex
     pictureLayers.forEachIndexed { level, layer ->
         val radius = blur * surfaceScale * (if (level == last) 1f else BlurLevelRadius[level.coerceAtMost(BlurLevelRadius.lastIndex)])
         layer.compositingStrategy = androidx.compose.ui.graphics.layer.CompositingStrategy.Offscreen
-        layer.renderEffect = cachedBackdropBlurEffect(radius)
+        layer.renderEffect = cachedBackdropBlurEffect(radius, blurTileMode)
         layer.record(small) {
             scale(surfaceScale, Offset.Zero) {
                 drawArtworkField(slot, canvas, topSpread, picture)
@@ -1655,6 +1691,7 @@ internal fun DrawScope.drawBackdrop(
             lightBottom = lightBottom,
             fullField = fullField,
         )
+    toneLayer.alpha = blurAlpha
     toneLayer.renderEffect = toneEffect
     toneLayer.record(small) {
         for (level in last downTo 0) drawLayer(pictureLayers[level])
@@ -1665,6 +1702,9 @@ internal fun DrawScope.drawBackdrop(
         }
     }
     scale(1f / surfaceScale, Offset.Zero) { drawLayer(toneLayer) }
+    if (blurTint.alpha > 0.001f) {
+        drawRect(blurTint, size = canvas)
+    }
     if (toneEffect == null) {
         drawFallbackStudioAVeil(
             slot = slot,

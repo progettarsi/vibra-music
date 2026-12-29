@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import app.vibra.ui.tuner.PlayerUiTunerBridge
 import kotlin.math.abs
 import kotlin.math.cbrt
 import kotlin.math.exp
@@ -574,7 +575,9 @@ internal fun PlayerBottomScrimGrain(
                     val drawTopLeft = Offset(0f, startY)
                     val drawSize = Size(size.width, (h - startY).coerceAtLeast(0f))
                     onDrawBehind {
-                        val alpha = PlayerScrimGrainAlpha * visibility().coerceIn(0f, 1f)
+                        val alpha =
+                            PlayerUiTunerBridge.effectiveScrimGrainAlpha(PlayerScrimGrainAlpha) *
+                                visibility().coerceIn(0f, 1f)
                         if (alpha > 0.001f) {
                             drawRect(
                                 brush = maskedBrush,
@@ -691,14 +694,15 @@ internal class StudioAToneShader {
         lightBottom: Boolean,
         fullField: Boolean,
     ): RenderEffect {
+        val effectiveLight = PlayerUiTunerBridge.effectiveLightBottom(lightBottom)
         val slotBottom = slotTop + slotHeight
         val fadeStartY = slotTop + slotHeight * (EdgeFadeBottom - 0.04f)
         val zoneEndY = slotBottom + slotHeight * 0.16f
         val bottomStartY = slotTop + slotHeight * 0.90f
         val bottomEndY = (surfaceHeight * 0.78f).coerceAtLeast(bottomStartY + 1f)
-        val veilY0 = surfaceHeight * StudioAVeilStartFraction
-        val veilY1 = (surfaceHeight * StudioAVeilEndFraction).coerceAtLeast(veilY0 + 1f)
-        val veilLab = studioAVeilOkLab(sourceColor, lightBottom)
+        val veilY0 = surfaceHeight * PlayerUiTunerBridge.effectiveVeilStartFraction(StudioAVeilStartFraction)
+        val veilY1 = (surfaceHeight * PlayerUiTunerBridge.effectiveVeilEndFraction(StudioAVeilEndFraction)).coerceAtLeast(veilY0 + 1f)
+        val veilLab = PlayerUiTunerBridge.effectiveVeilLab(studioAVeilOkLab(sourceColor, effectiveLight))
 
         shader.setFloatUniform("fadeStartY", fadeStartY)
         shader.setFloatUniform("zoneEndY", zoneEndY.coerceAtLeast(fadeStartY + 1f))
@@ -706,12 +710,14 @@ internal class StudioAToneShader {
         shader.setFloatUniform("bottomEndY", bottomEndY)
         shader.setFloatUniform("veilY0", veilY0)
         shader.setFloatUniform("veilY1", veilY1)
-        shader.setFloatUniform("vibrance", StudioAVibrance)
-        shader.setFloatUniform("maxL", StudioAMaxOklchL)
-        shader.setFloatUniform("veilAlpha", StudioAVeilAlpha)
-        shader.setFloatUniform("veilCurve", StudioAVeilCurve)
+        if (!PlayerUiTunerBridge.applyStudioAUniforms(shader)) {
+            shader.setFloatUniform("vibrance", StudioAVibrance)
+            shader.setFloatUniform("maxL", StudioAMaxOklchL)
+            shader.setFloatUniform("veilAlpha", StudioAVeilAlpha)
+            shader.setFloatUniform("veilCurve", StudioAVeilCurve)
+        }
         shader.setFloatUniform("veilLab", veilLab.l, veilLab.a, veilLab.b)
-        shader.setFloatUniform("lightMode", if (lightBottom) 1f else 0f)
+        shader.setFloatUniform("lightMode", if (effectiveLight) 1f else 0f)
         shader.setFloatUniform("fullField", if (fullField) 1f else 0f)
 
         return FrameworkRenderEffect

@@ -521,6 +521,7 @@ fun VibraPlayerSheet(
     // Hoisted ahead of backdrop/accent so a track skip keeps cover, baked extension, radial wash,
     // and accent strictly lockstep-synchronized until BOTH incoming artwork and bleed backdrop are ready.
     val backdropBaker = rememberBackdropBaker()
+    var tunerRebakeTick by remember { mutableIntStateOf(0) }
     @Suppress("StateFlowValueCalledInComposition")
     val autoDjMeta by
         remember(connection) {
@@ -1339,7 +1340,7 @@ fun VibraPlayerSheet(
                     bottom = o.bottom,
                 )
             }
-            LaunchedEffect(isDslSkinActive, coverSlot, fullWidthPx, fullHeightPx, effectiveCoverUrl) {
+            LaunchedEffect(isDslSkinActive, coverSlot, fullWidthPx, fullHeightPx, effectiveCoverUrl, tunerRebakeTick) {
                 if (isDslSkinActive) return@LaunchedEffect
                 val slot = coverSlot ?: return@LaunchedEffect
                 val size = IntSize(fullWidthPx.toInt(), fullHeightPx.toInt())
@@ -2151,7 +2152,10 @@ fun VibraPlayerSheet(
                                 translationY = pose.translationYPx + o * BottomRowSink.toPx()
                                 renderEffect = timerUnboundedBlurEffect(timerBlurRadius())
                             }.navigationBarsPadding()
-                            .padding(horizontal = VibraDimens.Gutter, vertical = 18.dp),
+                            .padding(
+                                horizontal = app.vibra.ui.tuner.PlayerUiTunerBridge.effectiveControlsPaddingH(VibraDimens.Gutter),
+                                vertical = 18.dp,
+                            ),
                 )
             }
 
@@ -2257,6 +2261,15 @@ fun VibraPlayerSheet(
                 onEndOfSong = {
                     connection.startSleepTimer(-1)
                     timerPanel.close()
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+            app.vibra.ui.tuner.VibraPlayerTunerOverlayHost(
+                sheet = sheet,
+                isPlayerVisible = sheet.isOpenOrOpening,
+                onRequestRebake = {
+                    backdropBaker.invalidateForTuner()
+                    tunerRebakeTick++
                 },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -2997,6 +3010,8 @@ private fun PlayerContent(
         )
     }
 
+    val controlsPaddingH = app.vibra.ui.tuner.PlayerUiTunerBridge.effectiveControlsPaddingH(VibraDimens.Gutter)
+
     if (landscape) {
         Column(
             modifier =
@@ -3004,7 +3019,7 @@ private fun PlayerContent(
                     .fillMaxSize()
                     .stableStatusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = VibraDimens.Gutter),
+                    .padding(horizontal = controlsPaddingH),
         ) {
             Spacer(Modifier.height(PlayerTopBarTotalHeight))
             Row(
@@ -3065,7 +3080,7 @@ private fun PlayerContent(
                         Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
-                            .padding(horizontal = VibraDimens.Gutter),
+                            .padding(horizontal = controlsPaddingH),
                 ) {
                     title()
                     lyricsPreview()
