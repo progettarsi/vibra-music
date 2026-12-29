@@ -5,6 +5,7 @@ import android.database.Cursor
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import java.io.File
+import java.util.Locale
 
 /**
  * Lightweight row snapshot returned by [ReadOnlySqlite.query], decoupled from Android's [Cursor]
@@ -14,7 +15,7 @@ class SqliteRow(
     private val columnsByLowerName: Map<String, Any?>,
 ) {
     fun text(column: String): String? =
-        when (val value = columnsByLowerName[column.lowercase()]) {
+        when (val value = columnsByLowerName[column.lowercase(Locale.ROOT)]) {
             null -> null
             is String -> value
             is ByteArray -> value.toString(Charsets.UTF_8)
@@ -22,7 +23,7 @@ class SqliteRow(
         }
 
     fun long(column: String): Long? =
-        when (val value = columnsByLowerName[column.lowercase()]) {
+        when (val value = columnsByLowerName[column.lowercase(Locale.ROOT)]) {
             null -> null
             is Number -> value.toLong()
             is String -> value.trim().toLongOrNull()
@@ -45,12 +46,12 @@ interface ReadOnlySqlite : AutoCloseable {
 
     fun tableNames(): Set<String> =
         query("SELECT name FROM sqlite_master WHERE type = 'table'")
-            .mapNotNullTo(linkedSetOf()) { it.text("name")?.lowercase() }
+            .mapNotNullTo(linkedSetOf()) { it.text("name")?.lowercase(Locale.ROOT) }
 
     fun tableColumns(table: String): Set<String> {
         val escaped = table.replace("`", "``")
         return query("PRAGMA table_info(`$escaped`)")
-            .mapNotNullTo(linkedSetOf()) { it.text("name")?.lowercase() }
+            .mapNotNullTo(linkedSetOf()) { it.text("name")?.lowercase(Locale.ROOT) }
     }
 }
 
@@ -104,7 +105,7 @@ private class AndroidReadOnlySqlite(
         val rows = ArrayList<SqliteRow>()
         db.rawQuery(sql, args).use { cursor ->
             val colCount = cursor.columnCount
-            val colNames = Array(colCount) { idx -> cursor.getColumnName(idx).lowercase() }
+            val colNames = Array(colCount) { idx -> cursor.getColumnName(idx).lowercase(Locale.ROOT) }
             while (cursor.moveToNext()) {
                 val map = HashMap<String, Any?>(colCount * 2)
                 for (i in 0 until colCount) {

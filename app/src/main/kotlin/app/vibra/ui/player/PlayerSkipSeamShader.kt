@@ -9,6 +9,7 @@ package app.vibra.ui.player
 import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.RuntimeShader
 import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.asComposeRenderEffect
@@ -148,31 +149,60 @@ half4 main(float2 coord) {
 }
 """
 
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private object SkipSeamShaderApi33 {
+    fun createShader(): Any = RuntimeShader(CURVED_SEAM_WIPE_AGSL)
+
+    fun buildEffect(
+        shader: Any,
+        effect: SkipSeamEffect,
+        widthPx: Float,
+        heightPx: Float,
+    ): RenderEffect {
+        val runtimeShader = shader as RuntimeShader
+        runtimeShader.setFloatUniform("uResolution", widthPx, heightPx)
+        runtimeShader.setFloatUniform("uFrac", effect.progress.coerceIn(0f, 1f))
+        runtimeShader.setFloatUniform("uDirection", if (effect.direction >= 0) 1f else -1f)
+        runtimeShader.setFloatUniform("uTouchY", (effect.touchYFraction * heightPx).coerceIn(0f, heightPx))
+        runtimeShader.setFloatUniform("uBulge", effect.bulgePx)
+        runtimeShader.setFloatUniform("uCurveSpread", effect.curveSpread.coerceIn(0.12f, 0.65f))
+        runtimeShader.setFloatUniform("uFeather", effect.featherPx.coerceAtLeast(1f))
+        runtimeShader.setFloatUniform("uSeamBlurWidth", effect.seamBlurWidthPx.coerceAtLeast(1f))
+        runtimeShader.setFloatUniform("uSeamBlurRadius", effect.seamBlurRadiusPx.coerceAtLeast(0f))
+        runtimeShader.setFloatUniform("uMotionBlurRadius", effect.motionBlurRadiusPx.coerceAtLeast(0f))
+        runtimeShader.setFloatUniform("uApplyMask", if (effect.applyMask) 1f else 0f)
+        runtimeShader.setFloatUniform("uCullOccluded", if (effect.cullOccludedOutgoing) 1f else 0f)
+        return AndroidRenderEffect
+            .createRuntimeShaderEffect(runtimeShader, "content")
+            .asComposeRenderEffect()
+    }
+}
+
 /**
  * Bounded pool of pre-compiled [RuntimeShader] instances so mounting Slot 0 / Slot 2 on Frame 0
  * of a skip or swipe never pays SkSL parse/compile cost on the main thread.
  */
 internal object SkipSeamShaderPool {
     private const val MAX_POOLED = 4
-    private val pool = ArrayDeque<RuntimeShader>(MAX_POOLED)
+    private val pool = ArrayDeque<Any>(MAX_POOLED)
 
     @Synchronized
     fun warmUp(count: Int = 2) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         val target = count.coerceIn(0, MAX_POOLED)
         while (pool.size < target) {
-            pool.addLast(RuntimeShader(CURVED_SEAM_WIPE_AGSL))
+            pool.addLast(SkipSeamShaderApi33.createShader())
         }
     }
 
     @Synchronized
-    fun acquire(): RuntimeShader? {
+    fun acquire(): Any? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
-        return pool.removeLastOrNull() ?: RuntimeShader(CURVED_SEAM_WIPE_AGSL)
+        return pool.removeLastOrNull() ?: SkipSeamShaderApi33.createShader()
     }
 
     @Synchronized
-    fun release(shader: RuntimeShader) {
+    fun release(shader: Any) {
         if (pool.size < MAX_POOLED) {
             pool.addLast(shader)
         }
@@ -191,7 +221,7 @@ internal object SkipSeamShaderPool {
  */
 @Stable
 internal class SkipSeamRenderEffectHolder {
-    private var shader: RuntimeShader? = null
+    private var shader: Any? = null
 
     fun buildEffect(
         effect: SkipSeamEffect,
@@ -201,21 +231,7 @@ internal class SkipSeamRenderEffectHolder {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
         if (widthPx <= 2f || heightPx <= 2f) return null
         val runtimeShader = shader ?: SkipSeamShaderPool.acquire()?.also { shader = it } ?: return null
-        runtimeShader.setFloatUniform("uResolution", widthPx, heightPx)
-        runtimeShader.setFloatUniform("uFrac", effect.progress.coerceIn(0f, 1f))
-        runtimeShader.setFloatUniform("uDirection", if (effect.direction >= 0) 1f else -1f)
-        runtimeShader.setFloatUniform("uTouchY", (effect.touchYFraction * heightPx).coerceIn(0f, heightPx))
-        runtimeShader.setFloatUniform("uBulge", effect.bulgePx)
-        runtimeShader.setFloatUniform("uCurveSpread", effect.curveSpread.coerceIn(0.12f, 0.65f))
-        runtimeShader.setFloatUniform("uFeather", effect.featherPx.coerceAtLeast(1f))
-        runtimeShader.setFloatUniform("uSeamBlurWidth", effect.seamBlurWidthPx.coerceAtLeast(1f))
-        runtimeShader.setFloatUniform("uSeamBlurRadius", effect.seamBlurRadiusPx.coerceAtLeast(0f))
-        runtimeShader.setFloatUniform("uMotionBlurRadius", effect.motionBlurRadiusPx.coerceAtLeast(0f))
-        runtimeShader.setFloatUniform("uApplyMask", if (effect.applyMask) 1f else 0f)
-        runtimeShader.setFloatUniform("uCullOccluded", if (effect.cullOccludedOutgoing) 1f else 0f)
-        return AndroidRenderEffect
-            .createRuntimeShaderEffect(runtimeShader, "content")
-            .asComposeRenderEffect()
+        return SkipSeamShaderApi33.buildEffect(runtimeShader, effect, widthPx, heightPx)
     }
 
     fun recycle() {

@@ -30,6 +30,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -43,6 +44,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.OkHttpClient
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Runtime adapter for BitChord QuickJS module indexes (`category:*` -> `SpineModule`).
@@ -64,6 +66,7 @@ class QuickJsModuleAdapter(
 
     private val indexLock = Mutex()
     private var cachedIndex: CachedIndex? = null
+    private val closed = AtomicBoolean(false)
     private val loadedModules = ConcurrentHashMap<String, LoadedJs>()
     private val loads = SharedCalls<LoadedJs>(ttlMs = 0L, scope = calls)
     private val searches = SharedCalls<SpineSearchResponse>(SEARCH_TTL_MS, calls)
@@ -247,7 +250,9 @@ class QuickJsModuleAdapter(
     }
 
     override fun close() {
-        loadedModules.keys.forEach { quickJsPool.unload(namespacedId(it)) }
+        closed.set(true)
+        calls.cancel()
+        quickJsPool.unloadByPrefix("${info.id}:")
         loadedModules.clear()
         loads.clear()
         searches.clear()
@@ -260,23 +265,34 @@ class QuickJsModuleAdapter(
             if (!force && cached != null && System.currentTimeMillis() - cached.fetchedAtMs < INDEX_TTL_MS) {
                 return@withContext Result.success(cached.modules)
             }
-            runCatching {
+            try {
                 val body = ModuleUrlGuard.fetchCappedText(sandboxClient, info.id, indexUrl, maxBytes = 512 * 1024)
-                SpineIndexParser.parseModules(body)
-            }.onSuccess {
-                cachedIndex = CachedIndex(it, System.currentTimeMillis())
+                val modules = SpineIndexParser.parseModules(body)
+                cachedIndex = CachedIndex(modules, System.currentTimeMillis())
+                Result.success(modules)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Result.failure(t)
             }
         }
     }
 
     private suspend fun loadSpineModule(spine: SpineModule): Result<LoadedJs> =
         loads.get(spine.id) {
+            if (closed.get()) throw CancellationException("QuickJS module adapter closed")
             val namespaced = namespacedId(spine.id)
             val cached = loadedModules[spine.id]
             if (cached != null) {
                 if (quickJsPool.isLoaded(namespaced)) return@get cached
                 val revived = quickJsPool.loadModule(namespaced, cached.jsCode, cached.baseUrl)
-                if (revived.isSuccess) return@get cached
+                if (revived.isSuccess) {
+                    if (closed.get()) {
+                        quickJsPool.unload(namespaced)
+                        throw CancellationException("QuickJS module adapter closed")
+                    }
+                    return@get cached
+                }
                 loadedModules.remove(spine.id)
             }
             val downloadUrl = if (spine.download.startsWith("http", true)) {
@@ -291,9 +307,21 @@ class QuickJsModuleAdapter(
                 maxBytes = 2 * 1024 * 1024,
                 accept = "application/javascript, text/javascript, */*",
             )
+            if (closed.get()) throw CancellationException("QuickJS module adapter closed")
             val baseUrl = downloadUrl.substringBeforeLast('/')
             quickJsPool.loadModule(namespaced, jsCode, baseUrl).getOrThrow()
-            LoadedJs(spine, jsCode, baseUrl).also { loadedModules[spine.id] = it }
+            if (closed.get()) {
+                quickJsPool.unload(namespaced)
+                throw CancellationException("QuickJS module adapter closed")
+            }
+            val loaded = LoadedJs(spine, jsCode, baseUrl)
+            loadedModules[spine.id] = loaded
+            if (closed.get()) {
+                loadedModules.remove(spine.id, loaded)
+                quickJsPool.unload(namespaced)
+                throw CancellationException("QuickJS module adapter closed")
+            }
+            loaded
         }
 
     private suspend fun fanOutSearch(

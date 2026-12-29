@@ -35,6 +35,7 @@ import com.mochyy.mochymusic.module.bridge.shared.BridgeReply
 import com.mochyy.mochymusic.module.bridge.shared.BridgeResponse
 import com.mochyy.mochymusic.module.bridge.shared.HostBridge
 import com.mochyy.mochymusic.module.bridge.shared.ModuleBridge
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -45,6 +46,7 @@ import timber.log.Timber
 import java.io.File
 import java.io.IOException
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -119,8 +121,13 @@ class MochyBridgeAdapter internal constructor(
     override suspend fun verifyHealth(): ModuleHealth = verifyAccount()
 
     override suspend fun verifyAccount(): ModuleHealth =
-        runCatching { MochyWire.accountFrom(call("verifyAccount")) }
-            .getOrElse { ModuleHealth.Unreachable(it.message ?: "Verification failed") }
+        try {
+            MochyWire.accountFrom(call("verifyAccount"))
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            ModuleHealth.Unreachable(t.message ?: "Verification failed")
+        }
 
     override fun onSignInHeader(name: String, value: String, url: String): Boolean =
         runCatching {
@@ -269,7 +276,11 @@ class MochyBridgeAdapter internal constructor(
         onStep: (kotlinx.serialization.json.JsonElement) -> Unit = {},
     ) = suspendCancellableCoroutine { cont ->
         val id = callIds.getAndIncrement()
-        cont.invokeOnCancellation { runCatching { bridge.cancel(id) } }
+        val settled = AtomicBoolean(false)
+        cont.invokeOnCancellation {
+            settled.set(true)
+            runCatching { bridge.cancel(id) }
+        }
         bridge.start(
             id,
             method,
@@ -277,14 +288,26 @@ class MochyBridgeAdapter internal constructor(
             data,
             object : BridgeReply {
                 override fun step(json: String) {
-                    onStep(MochyWire.parseJson(json))
+                    if (settled.get()) return
+                    val parsed = runCatching { MochyWire.parseJson(json) }.getOrNull() ?: return
+                    runCatching { onStep(parsed) }
                 }
 
                 override fun done(json: String) {
-                    if (cont.isActive) cont.resume(MochyWire.parseJson(json))
+                    if (!settled.compareAndSet(false, true)) return
+                    val parsed = try {
+                        MochyWire.parseJson(json)
+                    } catch (t: Throwable) {
+                        if (cont.isActive) {
+                            cont.resumeWithException(IOException("Invalid JSON from module $method", t))
+                        }
+                        return
+                    }
+                    if (cont.isActive) cont.resume(parsed)
                 }
 
                 override fun failed(message: String) {
+                    if (!settled.compareAndSet(false, true)) return
                     if (cont.isActive) cont.resumeWithException(IOException(message))
                 }
             },

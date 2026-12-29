@@ -24,6 +24,7 @@ import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.size.Scale
 import coil3.toBitmap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -40,6 +41,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.extensions.metadata
 import moe.rukamori.archivetune.models.resolvedArtistLine
+import java.util.concurrent.atomic.AtomicReference
 
 internal data class QueueEntry(
     val index: Int,
@@ -65,8 +67,12 @@ internal object QueueWidget {
     const val LIMIT = 12
 
     // A launcher can reconnect to the legacy adapter independently of the provider.
-    @Volatile
-    var current = WidgetQueue()
+    private val currentRef = AtomicReference(WidgetQueue())
+    var current: WidgetQueue
+        get() = currentRef.get()
+        set(value) {
+            currentRef.set(value)
+        }
 
     fun ids(context: Context): IntArray =
         AppWidgetManager.getInstance(context).getAppWidgetIds(ComponentName(context, VibraWidget4x4Provider::class.java))
@@ -105,8 +111,16 @@ internal object QueueWidget {
                 val value = withContext(Dispatchers.Main.immediate) {
                     if (player.isPlaying) progress(player.currentPosition, player.duration) else null
                 } ?: return@collectLatest
-                if (value != current.progress) {
-                    current = current.copy(progress = value)
+                var updated = false
+                while (true) {
+                    val snapshot = currentRef.get()
+                    if (value == snapshot.progress) break
+                    if (currentRef.compareAndSet(snapshot, snapshot.copy(progress = value))) {
+                        updated = true
+                        break
+                    }
+                }
+                if (updated) {
                     val patch = RemoteViews(context.packageName, R.layout.vibra_widget_4x4)
                     patch.setProgressBar(R.id.widget_progress, 1000, value, false)
                     manager.partiallyUpdateAppWidget(widgetIds, patch)
@@ -136,11 +150,23 @@ internal object QueueWidget {
             )
         }
         val duration = player.duration
+        val total = if (shuffle) {
+            var remaining = indices.size
+            if (remaining == LIMIT) {
+                val nextAfterLast = timeline.getNextWindowIndex(indices.last(), Player.REPEAT_MODE_OFF, true)
+                if (nextAfterLast in 0 until timeline.windowCount && nextAfterLast != currentIndex && nextAfterLast !in indices) {
+                    remaining = LIMIT + 1
+                }
+            }
+            remaining
+        } else {
+            (timeline.windowCount - currentIndex - 1).coerceAtLeast(0)
+        }
         return WidgetQueue(
             upcoming = indices.map(::entry),
             restart = if (indices.isEmpty()) entry(timeline.getFirstWindowIndex(shuffle)) else null,
             progress = progress(player.currentPosition, duration),
-            total = timeline.windowCount - currentIndex - 1,
+            total = total,
         )
     }
 
@@ -159,12 +185,18 @@ internal object QueueWidget {
         val covers = queue.upcoming.mapNotNull { it.artwork }.distinct().map { url ->
             async {
                 val bitmap = current.covers[url] ?: permits.withPermit {
-                    val request = ImageRequest.Builder(context).data(url).size(96).scale(Scale.FILL)
-                        .allowHardware(false).build()
-                    withTimeoutOrNull(1100) {
-                        (loader.execute(request) as? SuccessResult)?.image?.toBitmap()?.let {
-                            VibraWidgetRenderer.renderCoverBitmap(it, 36, 8, 96)
+                    try {
+                        val request = ImageRequest.Builder(context).data(url).size(96).scale(Scale.FILL)
+                            .allowHardware(false).build()
+                        withTimeoutOrNull(1100) {
+                            (loader.execute(request) as? SuccessResult)?.image?.toBitmap()?.let {
+                                VibraWidgetRenderer.renderCoverBitmap(it, 36, 8, 96)
+                            }
                         }
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Throwable) {
+                        null
                     }
                 }
                 bitmap?.let { url to it }

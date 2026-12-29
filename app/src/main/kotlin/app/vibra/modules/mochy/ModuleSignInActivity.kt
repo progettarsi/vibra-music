@@ -37,9 +37,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import app.vibra.modules.core.SignInCapability
 import app.vibra.modules.core.VibraModuleRegistry
+import app.vibra.modules.security.ModuleUrlGuard
 import dagger.hilt.android.AndroidEntryPoint
 import moe.rukamori.archivetune.R
 import timber.log.Timber
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 /**
@@ -53,7 +56,7 @@ class ModuleSignInActivity : ComponentActivity() {
     lateinit var registry: VibraModuleRegistry
 
     private var webView: WebView? = null
-    private var completed = false
+    private val completed = AtomicBoolean(false)
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,8 +70,23 @@ class ModuleSignInActivity : ComponentActivity() {
             return
         }
 
-        val allowedOrigins = (spec.origins + spec.sessionOrigins).mapNotNull(::originOf).toSet()
+        val declaredOrigins = spec.origins.mapNotNull(::originOf).toSet()
         val sessionOrigins = spec.sessionOrigins.mapNotNull(::originOf).toSet()
+        val startOrigin = originOf(spec.startUrl)
+        val baseAllowedOrigins = declaredOrigins + sessionOrigins
+        if (!ModuleUrlGuard.isSafeRemoteUrl(spec.startUrl) ||
+            startOrigin == null ||
+            (spec.origins.isNotEmpty() && startOrigin !in baseAllowedOrigins)
+        ) {
+            finish()
+            return
+        }
+        val allowedOrigins =
+            if (spec.origins.isEmpty() && sessionOrigins.isNotEmpty()) {
+                baseAllowedOrigins + startOrigin
+            } else {
+                baseAllowedOrigins
+            }
 
         setContent {
             MaterialTheme {
@@ -84,6 +102,8 @@ class ModuleSignInActivity : ComponentActivity() {
                                     webView = this
                                     settings.javaScriptEnabled = true
                                     settings.domStorageEnabled = true
+                                    settings.allowFileAccess = false
+                                    settings.allowContentAccess = false
                                     if (spec.desktopSite) {
                                         settings.userAgentString = DESKTOP_UA
                                     }
@@ -92,8 +112,12 @@ class ModuleSignInActivity : ComponentActivity() {
                                             view: WebView?,
                                             request: WebResourceRequest?,
                                         ): Boolean {
-                                            val reqOrigin = request?.url?.toString()?.let(::originOf)
-                                            return reqOrigin != null && allowedOrigins.isNotEmpty() && reqOrigin !in allowedOrigins
+                                            val reqUrl = request?.url?.toString()
+                                            val reqOrigin = reqUrl?.let(::originOf)
+                                            return reqUrl == null ||
+                                                !ModuleUrlGuard.isSafeRemoteUrl(reqUrl) ||
+                                                reqOrigin == null ||
+                                                (allowedOrigins.isNotEmpty() && reqOrigin !in allowedOrigins)
                                         }
 
                                         override fun shouldInterceptRequest(
@@ -102,7 +126,7 @@ class ModuleSignInActivity : ComponentActivity() {
                                         ): android.webkit.WebResourceResponse? {
                                             val url = request?.url?.toString() ?: return null
                                             val origin = originOf(url)
-                                            if (!completed && origin != null && origin in sessionOrigins) {
+                                            if (!completed.get() && origin != null && origin in sessionOrigins) {
                                                 val headers = request.requestHeaders.orEmpty()
                                                 var captured = false
                                                 headers.forEach { (k, v) ->
@@ -111,8 +135,7 @@ class ModuleSignInActivity : ComponentActivity() {
                                                 CookieManager.getInstance().getCookie(url)?.let { cookie ->
                                                     if (signIn.onSignInHeader("Cookie", cookie, url)) captured = true
                                                 }
-                                                if (captured) {
-                                                    completed = true
+                                                if (captured && completed.compareAndSet(false, true)) {
                                                     runOnUiThread {
                                                         setResult(RESULT_OK)
                                                         finish()
@@ -167,10 +190,12 @@ class ModuleSignInActivity : ComponentActivity() {
 
     private fun originOf(rawUrl: String): String? {
         val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return null
-        val scheme = uri.scheme?.lowercase() ?: return null
-        val host = uri.host?.lowercase() ?: return null
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return null
         val port = uri.port
-        return if (port > 0) "$scheme://$host:$port" else "$scheme://$host"
+        val normalizedPort = if ((scheme == "https" && port == 443) || (scheme == "http" && port == 80)) -1 else port
+        return if (normalizedPort > 0) "$scheme://$host:$normalizedPort" else "$scheme://$host"
     }
 
     companion object {

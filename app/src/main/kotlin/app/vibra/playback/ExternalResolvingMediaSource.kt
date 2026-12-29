@@ -45,6 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.extensions.metadata
@@ -223,7 +224,7 @@ private class ExternalResolvingMediaSource(
     @Volatile private var fetchError: IOException? = null
     private var fetchScope = CoroutineScope(Dispatchers.IO + Job())
     @Volatile private var playbackHandler: Handler? = null
-    private var generation = 0
+    @Volatile private var generation = 0
 
     override fun prepareSourceInternal(mediaTransferListener: androidx.media3.datasource.TransferListener?) {
         super.prepareSourceInternal(mediaTransferListener)
@@ -234,86 +235,98 @@ private class ExternalResolvingMediaSource(
         fetchError = null
 
         fetchScope.launch {
-            val mediaId = originalMediaItem.mediaId
-            if (mediaId.startsWith(ExternalAwareMediaSourceFactory.EXT_PREFIX)) {
-                localPlaybackMatchTracker?.clear(mediaId)
-                resolvePinned(gen, mediaId)
-                return@launch
-            }
+            try {
+                val mediaId = originalMediaItem.mediaId
+                if (mediaId.startsWith(ExternalAwareMediaSourceFactory.EXT_PREFIX)) {
+                    localPlaybackMatchTracker?.clear(mediaId)
+                    resolvePinned(gen, mediaId)
+                    return@launch
+                }
 
-            // Vibra: check user override or quality-prioritized local library match before any network/remote resolution.
-            val localMatch = resolveLocalLibraryMatch(mediaId)
-            if (localMatch != null) {
-                router.clearStreamInfo(mediaId)
-                localPlaybackMatchTracker?.markActive(
-                    ActiveLocalPlaybackMatch(
-                        mediaId = mediaId,
-                        localSongId = localMatch.localSong.id,
-                        localTitle = localMatch.localSong.title,
-                        localArtist = localMatch.localSong.artists.joinToString { it.name }.takeIf { it.isNotBlank() },
-                        qualityBadge = localMatch.qualityRank.badgeLabel,
-                        isManual = localMatch.isManual,
-                    ),
-                )
-                onLocalFileMatched(mediaId)
-                val localItem =
-                    originalMediaItem
-                        .buildUpon()
-                        .setUri(Uri.parse(localMatch.localSong.id))
-                        .setCustomCacheKey(null)
-                        .build()
-                prepareInner(gen, baseFactory, localItem)
-                return@launch
-            } else {
-                localPlaybackMatchTracker?.clear(mediaId)
-            }
+                // Vibra: check user override or quality-prioritized local library match before any network/remote resolution.
+                val localMatch = resolveLocalLibraryMatch(mediaId)
+                if (localMatch != null) {
+                    router.clearStreamInfo(mediaId)
+                    localPlaybackMatchTracker?.markActive(
+                        ActiveLocalPlaybackMatch(
+                            mediaId = mediaId,
+                            localSongId = localMatch.localSong.id,
+                            localTitle = localMatch.localSong.title,
+                            localArtist = localMatch.localSong.artists.joinToString { it.name }.takeIf { it.isNotBlank() },
+                            qualityBadge = localMatch.qualityRank.badgeLabel,
+                            isManual = localMatch.isManual,
+                        ),
+                    )
+                    onLocalFileMatched(mediaId)
+                    val localItem =
+                        originalMediaItem
+                            .buildUpon()
+                            .setUri(Uri.parse(localMatch.localSong.id))
+                            .setCustomCacheKey(null)
+                            .build()
+                    prepareInner(gen, baseFactory, localItem)
+                    return@launch
+                } else {
+                    localPlaybackMatchTracker?.clear(mediaId)
+                }
 
-            if (mediaId.isHybridTrackId()) {
-                resolveHybridTrack(gen, mediaId)
-                return@launch
-            }
+                if (mediaId.isHybridTrackId()) {
+                    resolveHybridTrack(gen, mediaId)
+                    return@launch
+                }
 
-            val cacheKey = originalMediaItem.localConfiguration?.customCacheKey ?: mediaId
-            if ((cacheKey.isNotBlank() && (router.isRollbackBlocked(cacheKey) || isLocallyAvailable(cacheKey))) ||
-                !router.hasActiveAudioSources()
-            ) {
-                if (cacheKey.isNotBlank()) router.clearStreamInfo(cacheKey)
-                prepareInner(gen, baseFactory, originalMediaItem)
-                return@launch
-            }
-
-            val query = buildQuery(mediaId)
-            if (query == null) {
-                prepareInner(gen, baseFactory, originalMediaItem)
-                return@launch
-            }
-
-            val upgradeScope = backgroundUpgradeScope(mediaId)
-            val hedged = externalRouteResult {
-                router.routePlaybackHedged(
-                    mediaId = mediaId,
-                    query = query,
-                    backgroundScope = upgradeScope,
-                    isMetered = isMetered(),
-                )
-            }.getOrElse {
-                Timber.w(it, "External route failed for %s", mediaId)
-                if (router.isYouTubeEnabled()) ExternalSourceRouter.HedgedRoute.ImmediateYouTube else ExternalSourceRouter.HedgedRoute.Exhausted
-            }
-
-            when (hedged) {
-                is ExternalSourceRouter.HedgedRoute.ImmediateExternal -> prepareExternalStream(gen, mediaId, hedged.stream)
-                ExternalSourceRouter.HedgedRoute.ImmediateYouTube -> prepareInner(gen, baseFactory, originalMediaItem)
-                is ExternalSourceRouter.HedgedRoute.YouTubeWithBackgroundUpgrade -> {
-                    // Soft deadline elapsed: start fast YouTube fallback immediately while plugin continues up to 14s.
+                val cacheKey = originalMediaItem.localConfiguration?.customCacheKey ?: mediaId
+                if ((cacheKey.isNotBlank() && (router.isRollbackBlocked(cacheKey) || isLocallyAvailable(cacheKey))) ||
+                    !router.hasActiveAudioSources()
+                ) {
+                    if (cacheKey.isNotBlank()) router.clearStreamInfo(cacheKey)
                     prepareInner(gen, baseFactory, originalMediaItem)
-                    upgradeScope.launch {
-                        val lateStream = runCatching { hedged.upgrade.await() }.getOrNull() ?: return@launch
-                        onLateExternalStreamReady(mediaId, lateStream)
+                    return@launch
+                }
+
+                val query = buildQuery(mediaId)
+                if (query == null) {
+                    prepareInner(gen, baseFactory, originalMediaItem)
+                    return@launch
+                }
+
+                val upgradeScope = backgroundUpgradeScope(mediaId)
+                val hedged = externalRouteResult {
+                    router.routePlaybackHedged(
+                        mediaId = mediaId,
+                        query = query,
+                        backgroundScope = upgradeScope,
+                        isMetered = isMetered(),
+                    )
+                }.getOrElse {
+                    Timber.w(it, "External route failed for %s", mediaId)
+                    if (router.isYouTubeEnabled()) ExternalSourceRouter.HedgedRoute.ImmediateYouTube else ExternalSourceRouter.HedgedRoute.Exhausted
+                }
+
+                when (hedged) {
+                    is ExternalSourceRouter.HedgedRoute.ImmediateExternal -> prepareExternalStream(gen, mediaId, hedged.stream)
+                    ExternalSourceRouter.HedgedRoute.ImmediateYouTube -> prepareInner(gen, baseFactory, originalMediaItem)
+                    is ExternalSourceRouter.HedgedRoute.YouTubeWithBackgroundUpgrade -> {
+                        // Soft deadline elapsed: start fast YouTube fallback immediately while plugin continues up to 14s.
+                        prepareInner(gen, baseFactory, originalMediaItem)
+                        upgradeScope.launch {
+                            val lateStream = runCatching { hedged.upgrade.await() }.getOrNull() ?: return@launch
+                            onLateExternalStreamReady(mediaId, lateStream)
+                        }
+                    }
+                    ExternalSourceRouter.HedgedRoute.Exhausted -> {
+                        reportFetchError(gen, IOException("No external or YouTube source available"))
                     }
                 }
-                ExternalSourceRouter.HedgedRoute.Exhausted -> {
-                    fetchError = IOException("No external or YouTube source available")
+            } catch (cancelled: CancellationException) {
+                if (!isActive || gen != generation) throw cancelled
+                Timber.w(cancelled, "External/hybrid media source resolution cancelled for %s", originalMediaItem.mediaId)
+                reportFetchError(gen, IOException(cancelled.message ?: "Media source resolution cancelled", cancelled))
+            } catch (error: Throwable) {
+                Timber.w(error, "Failed to resolve external/hybrid media source for %s", originalMediaItem.mediaId)
+                if (isActive && gen == generation) {
+                    val ioError = (error as? IOException) ?: IOException(error.message ?: "Media source resolution failed", error)
+                    reportFetchError(gen, ioError)
                 }
             }
         }
@@ -408,14 +421,16 @@ private class ExternalResolvingMediaSource(
                 prepareExternalStream(gen, mediaId, fallbackStream)
                 return
             }
-            fetchError =
+            reportFetchError(
+                gen,
                 IOException(
                     if (resolver == null || meta == null) {
                         "Hybrid track resolver unavailable"
                     } else {
                         "No matching YouTube Music stream for hybrid track"
                     },
-                )
+                ),
+            )
             return
         }
         onHybridTrackResolved(mediaId, match.videoId)
@@ -442,7 +457,7 @@ private class ExternalResolvingMediaSource(
         val rest = mediaId.removePrefix(ExternalAwareMediaSourceFactory.EXT_PREFIX)
         val sep = rest.indexOf(':')
         if (sep <= 0) {
-            fetchError = IOException("Invalid external track id")
+            reportFetchError(gen, IOException("Invalid external track id"))
             return
         }
         val moduleId = rest.substring(0, sep)
@@ -451,9 +466,9 @@ private class ExternalResolvingMediaSource(
             ?.takeIf { it.startsWith("http", ignoreCase = true) }
         when (val res = router.resolvePinned(mediaId, moduleId, trackId, directUrl, isMetered())) {
             is ExternalResolveResult.Found -> prepareExternalStream(gen, mediaId, res.stream)
-            is ExternalResolveResult.NotFound -> fetchError = IOException(res.reason)
-            is ExternalResolveResult.Unavailable -> fetchError = IOException(res.reason)
-            ExternalResolveResult.BitChordAuthRequired -> fetchError = IOException("Requires official BitChord app")
+            is ExternalResolveResult.NotFound -> reportFetchError(gen, IOException(res.reason))
+            is ExternalResolveResult.Unavailable -> reportFetchError(gen, IOException(res.reason))
+            ExternalResolveResult.BitChordAuthRequired -> reportFetchError(gen, IOException("Requires official BitChord app"))
         }
     }
 
@@ -478,6 +493,14 @@ private class ExternalResolvingMediaSource(
             val source = factory.createMediaSource(builder.build())
             innerMediaSource = source
             prepareChildSource(null, source)
+        }
+    }
+
+    private fun reportFetchError(gen: Int, error: IOException) {
+        val handler = playbackHandler ?: Handler(Looper.getMainLooper())
+        handler.post {
+            if (gen != generation) return@post
+            fetchError = error
         }
     }
 

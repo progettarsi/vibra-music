@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import moe.rukamori.archivetune.utils.dataStore
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.BuildConfig
 import timber.log.Timber
 import java.io.File
@@ -383,22 +384,49 @@ object VibraUpdates {
     }
 
     /** First broadcast of the new version: tidy up, and announce an update the user didn't see. */
-    internal fun onUpdated(context: Context) {
-        val prefs = prefs(context)
-        val silently = prefs.getString(KeyUpdatedSilently, null)
-        prefs.edit { remove(KeyUpdatedSilently) }
-        updatesDir(context).deleteRecursively()
-        if (silently != null) {
-            val appContext = context.applicationContext
-            scope.launch(Dispatchers.IO) {
-                val enabled =
-                    runCatching {
-                        appContext.dataStore.data.first()[
-                            moe.rukamori.archivetune.constants.EnableUpdateNotificationKey,
-                        ] ?: true
-                    }.getOrDefault(true)
-                if (enabled) VibraInstaller.notifyUpdated(appContext)
+    internal fun onUpdated(
+        context: Context,
+        onComplete: () -> Unit = {},
+    ) {
+        var handedOff = false
+        try {
+            val prefs = prefs(context)
+            val silently = prefs.getString(KeyUpdatedSilently, null)
+            prefs.edit { remove(KeyUpdatedSilently) }
+            updatesDir(context).deleteRecursively()
+            if (silently != null) {
+                val appContext = context.applicationContext
+                scope.launch(Dispatchers.IO) {
+                    try {
+                        withTimeoutOrNull(5_000L) {
+                            val enabled =
+                                try {
+                                    appContext.dataStore.data.first()[
+                                        moe.rukamori.archivetune.constants.EnableUpdateNotificationKey,
+                                    ] ?: true
+                                } catch (c: CancellationException) {
+                                    throw c
+                                } catch (_: Throwable) {
+                                    true
+                                }
+                            if (enabled) {
+                                try {
+                                    VibraInstaller.notifyUpdated(appContext)
+                                } catch (c: CancellationException) {
+                                    throw c
+                                } catch (t: Throwable) {
+                                    Timber.d(t, "Update notification failed")
+                                }
+                            }
+                        }
+                    } finally {
+                        onComplete()
+                    }
+                }
+                handedOff = true
             }
+        } finally {
+            if (!handedOff) onComplete()
         }
     }
 
