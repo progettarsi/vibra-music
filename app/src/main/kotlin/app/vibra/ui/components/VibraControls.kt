@@ -24,9 +24,11 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +41,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -52,6 +55,7 @@ import app.vibra.ui.motion.VibraPressScale
 import app.vibra.ui.motion.vibraPressScale
 import app.vibra.ui.theme.LocalVibraRadii
 import app.vibra.ui.theme.VibraDimens
+import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
 import app.vibra.ui.theme.VibraTheme
 
@@ -276,6 +280,71 @@ fun VibraRadio(
                             scaleY = dotScale
                         }.clip(CircleShape)
                         .background(VibraNoir.Accent),
+            )
+        }
+    }
+}
+
+/**
+ * Monochrome 22 dp rounded-square checkbox for multi-selection.
+ * Uses hardware-analytic [RoundedCornerShape] so it stays Hybrid 1B compliant inside LazyColumns.
+ */
+@Composable
+fun VibraCheckbox(
+    checked: Boolean,
+    onCheckedChange: ((Boolean) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val haptics = rememberVibraHaptics()
+    val shape = RoundedCornerShape(7.dp)
+    val fillColor by animateColorAsState(
+        targetValue = if (checked) VibraNoir.Accent else Color.Transparent,
+        animationSpec = VibraMotion.screen(),
+        label = "checkboxFill",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (checked) VibraNoir.Accent else Color(0x52FFFFFF),
+        animationSpec = VibraMotion.screen(),
+        label = "checkboxBorder",
+    )
+    val checkScale by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = VibraMotion.expand(),
+        label = "checkboxMark",
+    )
+    val clickMod =
+        if (onCheckedChange != null) {
+            Modifier.clickable(role = Role.Checkbox) {
+                haptics.tick()
+                onCheckedChange(!checked)
+            }
+        } else {
+            Modifier
+        }
+
+    Box(
+        modifier =
+            modifier
+                .size(22.dp)
+                .clip(shape)
+                .background(fillColor)
+                .border(1.75.dp, borderColor, shape)
+                .then(clickMod),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (checkScale > 0.01f) {
+            Icon(
+                painter = painterResource(VibraIcons.Check),
+                contentDescription = null,
+                tint = VibraNoir.OnAccent,
+                modifier =
+                    Modifier
+                        .size(14.dp)
+                        .graphicsLayer {
+                            scaleX = checkScale
+                            scaleY = checkScale
+                            alpha = checkScale.coerceIn(0f, 1f)
+                        },
             )
         }
     }

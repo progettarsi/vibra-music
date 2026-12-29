@@ -57,8 +57,8 @@ import app.vibra.ui.components.GroupedItemPosition
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.VibraBlurTokens
+import app.vibra.ui.components.VibraCheckbox
 import app.vibra.ui.components.VibraGlassRole
-import app.vibra.ui.components.VibraRadio
 import app.vibra.ui.components.VibraSkeletonBox
 import app.vibra.ui.components.VibraTrackSubtitleRow
 import app.vibra.ui.components.rememberSkeletonAlphaState
@@ -66,9 +66,15 @@ import app.vibra.ui.components.vibraGlassSurface
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.Liquid
 import app.vibra.ui.motion.LiquidSpeed
+import app.vibra.ui.motion.VibraPressScale
+import app.vibra.ui.motion.vibraPressScale
+import app.vibra.ui.theme.LocalVibraContentSurfaceTint
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
+import app.vibra.ui.theme.VibraTheme
+import app.vibra.ui.theme.resolveContentGlassColor
+import app.vibra.ui.theme.resolveContentGlassStroke
 import moe.rukamori.archivetune.R
 
 /** Max item count rendered inside a single unified real-blur [VibraTracklistGlassCard]. */
@@ -155,6 +161,8 @@ fun VibraDetailTrackRowContent(
     trailingContent: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val haptics = rememberVibraHaptics()
+    val colors = VibraTheme.colors
+    val screenTint = LocalVibraContentSurfaceTint.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val radii = app.vibra.ui.theme.LocalVibraRadii.current
@@ -169,17 +177,25 @@ fun VibraDetailTrackRowContent(
     val innerBg by animateColorAsState(
         targetValue =
             when {
-                isDragging -> Color(0xFF26262E).copy(alpha = 0.92f)
-                isSelected -> Color.White.copy(alpha = 0.14f)
-                pressed -> VibraNoir.TappedSurface
-                isActive -> Color.White.copy(alpha = 0.08f)
+                isDragging -> resolveContentGlassColor(colors.contentGlassFallback, screenTint)
+                isSelected && pressed -> colors.nestedTapped.copy(alpha = 0.16f)
+                isSelected -> colors.nestedTapped
+                pressed -> colors.nestedTapped
+                isActive -> colors.nestedSurface
                 else -> Color.Transparent
             },
         animationSpec = Liquid.effects(),
         label = "detailTrackRowBg",
     )
-    val dragStroke by animateColorAsState(
-        targetValue = if (isDragging) Color.White.copy(alpha = 0.22f) else Color.Transparent,
+    val rowStroke by animateColorAsState(
+        targetValue =
+            when {
+                isDragging ->
+                    resolveContentGlassStroke(colors.surfaceStroke, screenTint)
+                        .takeIf { it.alpha > 0f } ?: colors.hairlineDivider
+                isSelected -> resolveContentGlassStroke(colors.surfaceStroke, screenTint)
+                else -> Color.Transparent
+            },
         animationSpec = Liquid.effects(),
         label = "detailTrackRowStroke",
     )
@@ -189,6 +205,7 @@ fun VibraDetailTrackRowContent(
             modifier
                 .fillMaxWidth()
                 .heightIn(min = VibraDimens.RowHeight)
+                .vibraPressScale(pressed = pressed && enabled && !isDragging, scale = VibraPressScale.Row)
                 .graphicsLayer {
                     if (lift > 0.001f) {
                         val s = 1f + 0.025f * lift
@@ -201,8 +218,8 @@ fun VibraDetailTrackRowContent(
                 }.clip(innerShape)
                 .background(innerBg)
                 .then(
-                    if (dragStroke.alpha > 0.001f) {
-                        Modifier.border(1.dp, dragStroke, innerShape)
+                    if (rowStroke.alpha > 0.001f) {
+                        Modifier.border(1.dp, rowStroke, innerShape)
                     } else {
                         Modifier
                     },
@@ -210,9 +227,9 @@ fun VibraDetailTrackRowContent(
                     interactionSource = interactionSource,
                     indication = null,
                     enabled = enabled,
-                    role = Role.Button,
+                    role = if (isSelectionMode) Role.Checkbox else Role.Button,
                     onClick = {
-                        haptics.press()
+                        if (isSelectionMode) haptics.tick() else haptics.press()
                         onClick()
                     },
                     onLongClick =
@@ -333,7 +350,7 @@ fun VibraDetailTrackRowContent(
         }
 
         if (isSelectionMode) {
-            VibraRadio(selected = isSelected, onClick = null)
+            VibraCheckbox(checked = isSelected, onCheckedChange = null)
         } else if (trailingContent != null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

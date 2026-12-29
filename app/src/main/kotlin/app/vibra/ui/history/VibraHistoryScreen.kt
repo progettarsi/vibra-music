@@ -1289,15 +1289,32 @@ private fun HistoryTopBarOverlay(
                             iconSize = 20.dp,
                             useRealBlur = true,
                         )
-                        Text(
-                            text = pluralStringResource(R.plurals.n_song, selectionCount, selectionCount),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = VibraNoir.Accent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        Box(
                             modifier = Modifier.weight(1f),
-                        )
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .height(38.dp)
+                                        .vibraGlassSurface(shape = CircleShape, blurRadius = VibraBlurTokens.SurfaceBlur)
+                                        .padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = pluralStringResource(R.plurals.n_song, selectionCount, selectionCount),
+                                    style =
+                                        MaterialTheme.typography.titleSmall.copy(
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                    color = VibraNoir.Accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                         VibraGlassIconButton(
                             icon = if (allSelected) VibraIcons.CloseSquare else VibraIcons.Checklist,
                             contentDescription =
