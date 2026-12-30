@@ -37,16 +37,16 @@
 - **Smart Crossfade** — Seamless, smooth transitions between tracks without abrupt cuts.
 - **Enhanced Recommendation Engine** — Upgraded discovery algorithm tuned to your listening habits for better mixes and a sharper For You feed.
 - **Online-First with Multi-Source Import** — Stream seamlessly and bring your library and playlists over from **YouTube Music** and **Spotify**.
-- **External Modules & Lossless Support** — Compatible with external audio and source modules from the **Mochy** and **Bitchord** ecosystems, including **Lossless** playback via third-party addons.
+- **External Modules & Lossless Support** — Compatible with external audio and source modules from the **[Mochy](https://github.com/realidkroo/Mochy-Music)** and **[Bitchord](https://github.com/TeamBitChord/BitChord)** ecosystems, including **Lossless** playback via third-party addons.
 
 ## Credits & Inspiration
 
 - **[ArchiveTune](https://github.com/rukamori/ArchiveTune)** — Core playback, streaming, and library engine powering vibra under GPL-3.0 (vibra is an independent project, neither affiliated with nor endorsed by ArchiveTune).
-- **Mochy Music** — Sparked the visual redesign with its exceptional craft and inspired external module compatibility.
-- **Bitchord** — Inspired the translucent blur architecture, rendering optimization approach, Apple-like polish, and addon/module integration.
-- **InnerTune** — The project that first opened the door to the open-source music client world.
-- **Koda** — Inspiration and general appreciation for its interface and player aesthetic.
-- **Metrolist** — Benchmark reference for a clean, reliable, and functional open-source client; also thanks for the inspiration for Smart Crossfade transition animation <3
+- **[Mochy Music](https://github.com/realidkroo/Mochy-Music)** — Sparked the visual redesign with its exceptional craft and inspired external module compatibility.
+- **[Bitchord](https://github.com/TeamBitChord/BitChord)** — Inspired the translucent blur architecture, rendering optimization approach, Apple-like polish, and addon/module integration.
+- **[InnerTune](https://github.com/z-huang/InnerTune)** — The project that first opened the door to the open-source music client world.
+- **[Koda](https://github.com/Ivorisnoob/Koda)** — Inspiration and general appreciation for its interface and player aesthetic.
+- **[Metrolist](https://github.com/MetrolistGroup/Metrolist)** — Benchmark reference for a clean, reliable, and functional open-source client; also thanks for the inspiration for Smart Crossfade transition animation <3
 
 <details>
 <summary><strong>Legal &amp; Disclaimers</strong></summary>
