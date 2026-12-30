@@ -36,6 +36,7 @@ import androidx.navigation.NavController
 import app.vibra.dj.AutoDjStyle
 import app.vibra.dj.TransitionSection
 import app.vibra.dj.TransitionSectionPolicy
+import app.vibra.playback.AudioMicroFadeController
 import app.vibra.ui.components.VibraDialogButton
 import app.vibra.ui.motion.LiquidSpeed
 import app.vibra.ui.motion.effects
@@ -58,6 +59,8 @@ import moe.rukamori.archivetune.constants.CrossfadeEnabledKey
 import moe.rukamori.archivetune.constants.CrossfadeGaplessKey
 import moe.rukamori.archivetune.constants.DeviceMutePlaybackRecoveryVolumeKey
 import moe.rukamori.archivetune.constants.PauseOnDeviceMuteKey
+import moe.rukamori.archivetune.constants.PlaybackFadeDurationKey
+import moe.rukamori.archivetune.constants.PlaybackFadeEnabledKey
 import moe.rukamori.archivetune.constants.PreferLocalFilesForPlaybackKey
 import moe.rukamori.archivetune.constants.SkipSilenceKey
 import moe.rukamori.archivetune.constants.StopMusicOnTaskClearKey
@@ -91,6 +94,9 @@ fun VibraPlaybackSettingsScreen(
     val (crossfadeEnabled, setCrossfadeEnabled) = rememberPreference(CrossfadeEnabledKey, false)
     val (crossfadeDuration, setCrossfadeDuration) = rememberPreference(CrossfadeDurationKey, 6f)
     val (crossfadeGapless, setCrossfadeGapless) = rememberPreference(CrossfadeGaplessKey, true)
+    val (playbackFadeEnabled, setPlaybackFadeEnabled) = rememberPreference(PlaybackFadeEnabledKey, true)
+    val (playbackFadeDuration, setPlaybackFadeDuration) =
+        rememberPreference(PlaybackFadeDurationKey, AudioMicroFadeController.PLAYBACK_FADE_DEFAULT_SECONDS)
     val (transitionSectionKeys, setTransitionSectionKeys) =
         rememberPreference(TransitionSectionsKey, TransitionSectionPolicy.DEFAULT_ENABLED_KEYS)
 
@@ -285,6 +291,32 @@ fun VibraPlaybackSettingsScreen(
                         subtitle = stringResource(R.string.vibra_settings_gapless_desc),
                         checked = crossfadeGapless,
                         onCheckedChange = setCrossfadeGapless,
+                    )
+                }
+                row {
+                    VibraSettingsSwitchRow(
+                        title = stringResource(R.string.vibra_settings_playback_fade_title),
+                        subtitle = stringResource(R.string.vibra_settings_playback_fade_desc),
+                        checked = playbackFadeEnabled,
+                        onCheckedChange = setPlaybackFadeEnabled,
+                    )
+                }
+                row {
+                    val tenths =
+                        (playbackFadeDuration.takeIf { it.isFinite() } ?: AudioMicroFadeController.PLAYBACK_FADE_DEFAULT_SECONDS)
+                            .let { (it * 10f).roundToInt().coerceIn(2, 20) }
+                    val secs = tenths / 10f
+                    VibraSettingsSliderRow(
+                        title = stringResource(R.string.vibra_settings_duration),
+                        valueLabel = String.format(Locale.getDefault(), "%.1f s", secs),
+                        value = tenths.toFloat(),
+                        valueRange = 2f..20f,
+                        onValueChange = { nextTenths ->
+                            setPlaybackFadeDuration(nextTenths.roundToInt().coerceIn(2, 20) / 10f)
+                        },
+                        minLabel = String.format(Locale.getDefault(), "%.1f s", AudioMicroFadeController.PLAYBACK_FADE_MIN_SECONDS),
+                        maxLabel = String.format(Locale.getDefault(), "%.1f s", AudioMicroFadeController.PLAYBACK_FADE_MAX_SECONDS),
+                        enabled = playbackFadeEnabled,
                     )
                 }
             }

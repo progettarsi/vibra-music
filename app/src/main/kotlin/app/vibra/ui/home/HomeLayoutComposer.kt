@@ -21,6 +21,7 @@ import moe.rukamori.archivetune.db.entities.Artist
 import moe.rukamori.archivetune.db.entities.LocalItem
 import moe.rukamori.archivetune.db.entities.Playlist
 import moe.rukamori.archivetune.db.entities.Song
+import moe.rukamori.archivetune.extensions.hasBlockedArtist
 import moe.rukamori.archivetune.innertube.models.AlbumItem
 import moe.rukamori.archivetune.innertube.models.AlbumReleaseType
 import moe.rukamori.archivetune.innertube.models.ArtistItem
@@ -1291,10 +1292,10 @@ object HomeLayoutComposer {
         }
 
         // Priority tiers: speedDial & keepListening -> algo MOMENT/DISCOVERIES/ROTATION -> local albums & playlists -> quickPicks/forgotten
-        input.speedDialItems.forEachIndexed { idx, item ->
+        input.speedDialItems.filterNot { it.hasBlockedArtist() }.forEachIndexed { idx, item ->
             addCandidate(item.toHomeCard(labels), baseAffinity = (0.94 - idx * 0.015).coerceAtLeast(0.75), explicitArtist = item.primaryArtistName())
         }
-        input.keepListening.forEachIndexed { idx, item ->
+        input.keepListening.filterNot { it.hasBlockedArtist() }.forEachIndexed { idx, item ->
             addCandidate(item.toHomeCard(labels), baseAffinity = (0.90 - idx * 0.012).coerceAtLeast(0.70), explicitArtist = item.primaryArtistName())
         }
         input.algoSections.forEach { section ->
@@ -1319,13 +1320,13 @@ object HomeLayoutComposer {
                 )
             }
         }
-        input.localQuickAccessExtras.forEachIndexed { idx, item ->
+        input.localQuickAccessExtras.filterNot { it.hasBlockedArtist() }.forEachIndexed { idx, item ->
             addCandidate(item.toHomeCard(labels), baseAffinity = (0.85 - idx * 0.012).coerceAtLeast(0.65), explicitArtist = item.primaryArtistName())
         }
-        input.quickPicks.forEachIndexed { idx, song ->
+        input.quickPicks.filterNot { it.hasBlockedArtist() }.forEachIndexed { idx, song ->
             addCandidate(song.toHomeCard(labels), baseAffinity = (0.82 - idx * 0.01).coerceAtLeast(0.62), explicitArtist = song.artists.firstOrNull()?.name)
         }
-        input.forgottenFavorites.forEachIndexed { idx, song ->
+        input.forgottenFavorites.filterNot { it.hasBlockedArtist() }.forEachIndexed { idx, song ->
             addCandidate(song.toHomeCard(labels), baseAffinity = (0.78 - idx * 0.01).coerceAtLeast(0.58), explicitArtist = song.artists.firstOrNull()?.name)
         }
 

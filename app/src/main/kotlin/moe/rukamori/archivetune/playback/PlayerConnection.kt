@@ -199,8 +199,7 @@ class PlayerConnection(
             val index = logical.queue.indexOf(uid)
             if (index >= 0) {
                 service.noteQueueJump() // Vibra: a tap on a queue row is the listener's own choice.
-                player.seekToDefaultPosition(index)
-                player.playWhenReady = true
+                service.seekToQueueIndexAndPlay(index)
             }
         }
     }
@@ -247,23 +246,27 @@ class PlayerConnection(
         val buffering: Boolean,
     )
 
+    private val isFadingOutPlayback = service.isFadingOutPlayback.asStateFlow()
+
     private val coalescedBufferingFlow =
         combine(
             playbackState,
             playbackAttempt,
             playWhenReady,
             isResolvingOrBuffering,
-        ) { state, attempt, wantPlay, resolving ->
+            isFadingOutPlayback,
+        ) { state, attempt, wantPlay, resolving, fadingOut ->
+            val effectiveWantPlay = wantPlay && !fadingOut
             CoalescedBufferingState(
-                wantPlay = wantPlay,
-                buffering = resolving || app.vibra.ui.player.computeIsBuffering(state, attempt.isLoading, wantPlay),
+                wantPlay = effectiveWantPlay,
+                buffering = !fadingOut && (resolving || app.vibra.ui.player.computeIsBuffering(state, attempt.isLoading, effectiveWantPlay)),
             )
         }
 
     val miniNowPlayingState: StateFlow<app.vibra.ui.player.MiniNowPlaying> =
         combine(
             resolvedMediaMetadata,
-            isPlaying,
+            combine(isPlaying, isFadingOutPlayback) { playing, fadingOut -> playing && !fadingOut },
             coalescedBufferingFlow,
             error,
             combine(canSkipPrevious, canSkipNext) { prev, next -> prev to next },
@@ -286,11 +289,11 @@ class PlayerConnection(
                 initialValue =
                     app.vibra.ui.player.MiniNowPlaying(
                         metadata = _resolvedMediaMetadata.value,
-                        isPlaying = _isPlaying.value,
-                        isBuffering = _isResolvingOrBuffering.value,
+                        isPlaying = _isPlaying.value && !isFadingOutPlayback.value,
+                        isBuffering = _isResolvingOrBuffering.value && !isFadingOutPlayback.value,
                         hasError = error.value != null,
-                        playWhenReady = _playWhenReady.value,
-                        isResolvingOrBuffering = _isResolvingOrBuffering.value,
+                        playWhenReady = _playWhenReady.value && !isFadingOutPlayback.value,
+                        isResolvingOrBuffering = _isResolvingOrBuffering.value && !isFadingOutPlayback.value,
                         canSkipPrevious = canSkipPrevious.value,
                         canSkipNext = canSkipNext.value,
                     ),
@@ -299,7 +302,7 @@ class PlayerConnection(
     val nowPlayingState: StateFlow<app.vibra.ui.player.NowPlaying> =
         combine(
             resolvedMediaMetadata,
-            isPlaying,
+            combine(isPlaying, isFadingOutPlayback) { playing, fadingOut -> playing && !fadingOut },
             coalescedBufferingFlow,
             combine(repeatMode, shuffleModeEnabled, queueTitle) { r, s, q -> Triple(r, s, q) },
             combine(canSkipPrevious, canSkipNext) { prev, next -> prev to next },
@@ -324,15 +327,15 @@ class PlayerConnection(
                 initialValue =
                     app.vibra.ui.player.NowPlaying(
                         metadata = _resolvedMediaMetadata.value,
-                        isPlaying = _isPlaying.value,
-                        isBuffering = _isResolvingOrBuffering.value,
+                        isPlaying = _isPlaying.value && !isFadingOutPlayback.value,
+                        isBuffering = _isResolvingOrBuffering.value && !isFadingOutPlayback.value,
                         repeatMode = repeatMode.value,
                         shuffleEnabled = shuffleModeEnabled.value,
                         canSkipPrevious = canSkipPrevious.value,
                         canSkipNext = canSkipNext.value,
                         queueTitle = queueTitle.value,
-                        playWhenReady = _playWhenReady.value,
-                        isResolvingOrBuffering = _isResolvingOrBuffering.value,
+                        playWhenReady = _playWhenReady.value && !isFadingOutPlayback.value,
+                        isResolvingOrBuffering = _isResolvingOrBuffering.value && !isFadingOutPlayback.value,
                     ),
             )
 

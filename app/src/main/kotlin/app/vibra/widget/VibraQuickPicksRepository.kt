@@ -69,6 +69,9 @@ internal object VibraQuickPicksRepository {
             val blockedArtistIds =
                 runCatching { database?.getBlockedArtistIds()?.toSet().orEmpty() }
                     .getOrDefault(emptySet())
+            val blockedArtistNames =
+                runCatching { database?.algo?.blockedArtistNames()?.mapTo(HashSet()) { it.name }.orEmpty() }
+                    .getOrDefault(emptySet())
 
             val candidates = ArrayList<QuickPickCandidate>(64)
 
@@ -132,19 +135,39 @@ internal object VibraQuickPicksRepository {
                 }
             }
 
-            // 4. Preserve previously persisted picks as a low-priority tail if offline DB was sparse
+            // 4. Preserve previously persisted picks as a low-priority tail if offline DB was sparse,
+            //    while always re-validating against current Room artist block flags & IDs.
+            val previousDbSongsById =
+                if (database != null && previousSnapshot.items.isNotEmpty()) {
+                    runCatching {
+                        database.getSongsByIds(previousSnapshot.items.map { it.songId }).associateBy { it.id }
+                    }.getOrDefault(emptyMap())
+                } else {
+                    emptyMap()
+                }
             previousSnapshot.items.forEach { item ->
+                val dbSong = previousDbSongsById[item.songId]
+                val mergedArtistIds =
+                    buildSet {
+                        item.artistIds.forEach { id -> if (id.isNotBlank()) add(id) }
+                        dbSong?.artists?.forEach { artist -> if (artist.id.isNotBlank()) add(artist.id) }
+                    }
+                val hasBlockedInDb =
+                    dbSong?.artists?.any { it.blockedAt != null || it.id in blockedArtistIds } == true
                 candidates +=
                     QuickPickCandidate(
                         songId = item.songId,
                         title = item.title,
                         artist = item.artist,
+                        artistIds = mergedArtistIds,
                         artworkUrl = item.artworkUrl,
                         fallbackArtworkUrl = item.fallbackArtworkUrl,
                         albumId = item.albumId,
                         albumTitle = item.albumTitle,
                         durationSec = item.durationSec,
                         isExplicit = item.isExplicit,
+                        isPodcast = dbSong?.song?.isPodcast == true,
+                        hasBlockedArtist = hasBlockedInDb,
                     )
             }
 
@@ -158,6 +181,8 @@ internal object VibraQuickPicksRepository {
                 maxCount = VibraQuickPicksSelector.DEFAULT_POOL_LIMIT,
                 maxPerArtist = VibraQuickPicksSelector.DEFAULT_MAX_PER_ARTIST,
                 previousCacheBySongId = previousCacheBySongId,
+                blockedArtistIds = blockedArtistIds,
+                blockedArtistNames = blockedArtistNames,
             )
         }
 
@@ -174,11 +199,13 @@ internal object VibraQuickPicksRepository {
         items.map { item ->
             val artistLine = item.artists.joinToString(", ") { it.name }.trim()
             val primaryArtistId = item.artists.firstOrNull()?.id ?: item.artists.firstOrNull()?.name
+            val artistIds = item.artists.mapNotNull { artist -> artist.id?.takeIf(String::isNotBlank) }.toSet()
             val hasBlocked = item.artists.any { artist -> artist.id != null && artist.id in blockedArtistIds }
             QuickPickCandidate(
                 songId = item.id,
                 title = item.title,
                 artist = artistLine,
+                artistIds = artistIds,
                 primaryArtistKey = primaryArtistId,
                 artworkUrl = item.thumbnail.takeIf { it.isNotBlank() },
                 fallbackArtworkUrl = null,
@@ -196,6 +223,7 @@ internal object VibraQuickPicksRepository {
         blockedArtistIds: Set<String>,
     ): QuickPickCandidate {
         val meta = toMediaMetadata()
+        val artistIds = artists.mapNotNull { it.id.takeIf(String::isNotBlank) }.toSet()
         val hasBlocked =
             artists.any { it.blockedAt != null || it.id in blockedArtistIds }
         val rawFallback = song.thumbnailUrl?.takeIf { it.isNotBlank() }
@@ -209,6 +237,7 @@ internal object VibraQuickPicksRepository {
             songId = song.id,
             title = song.title,
             artist = artists.joinToString(", ") { it.name }.trim(),
+            artistIds = artistIds,
             primaryArtistKey = artists.firstOrNull()?.id ?: artists.firstOrNull()?.name,
             artworkUrl = preferred,
             fallbackArtworkUrl = rawFallback?.takeIf { it != preferred },
@@ -225,6 +254,7 @@ internal object VibraQuickPicksRepository {
         enrichmentRegistry: MetadataEnrichmentRegistry?,
         blockedArtistIds: Set<String>,
     ): QuickPickCandidate {
+        val artistIds = artists.mapNotNull { it.id?.takeIf(String::isNotBlank) }.toSet()
         val hasBlocked = artists.any { it.id != null && it.id in blockedArtistIds }
         val rawFallback = thumbnailUrl?.takeIf { it.isNotBlank() }
         val preferred =
@@ -237,6 +267,7 @@ internal object VibraQuickPicksRepository {
             songId = id,
             title = title,
             artist = artists.joinToString(", ") { it.name }.trim(),
+            artistIds = artistIds,
             primaryArtistKey = artists.firstOrNull()?.id ?: artists.firstOrNull()?.name,
             artworkUrl = preferred,
             fallbackArtworkUrl = rawFallback?.takeIf { it != preferred },

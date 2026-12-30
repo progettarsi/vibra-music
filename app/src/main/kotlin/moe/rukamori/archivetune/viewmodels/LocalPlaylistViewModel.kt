@@ -41,6 +41,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.HideExplicitKey
 import moe.rukamori.archivetune.constants.HideVideoKey
@@ -48,6 +49,7 @@ import moe.rukamori.archivetune.constants.PlaylistSongSortType
 import moe.rukamori.archivetune.constants.PlaylistSuggestionSource
 import moe.rukamori.archivetune.constants.PlaylistSuggestionSourceKey
 import moe.rukamori.archivetune.db.MusicDatabase
+import moe.rukamori.archivetune.db.entities.Playlist
 import moe.rukamori.archivetune.db.entities.PlaylistSong
 import moe.rukamori.archivetune.extensions.filterBlockedArtists
 import moe.rukamori.archivetune.extensions.reversed
@@ -191,7 +193,7 @@ class LocalPlaylistViewModel
         private val _playlistSuggestions = MutableStateFlow<PlaylistSuggestion?>(null)
         val playlistSuggestions =
             combine(_playlistSuggestions, playlistSongs) { suggestions, songs ->
-                val songIds = songs.map { it.song.id }.toSet()
+                val songIds = songs.mapTo(HashSet(songs.size)) { it.song.id }
                 val filteredItems = suggestions?.items?.filter { it.id !in songIds } ?: emptyList()
                 suggestions?.copy(
                     items = filteredItems.take(10),
@@ -291,7 +293,7 @@ class LocalPlaylistViewModel
             viewModelScope.launch {
                 combine(playlist, playlistSongs) { playlist, songs ->
                     Pair(playlist, songs)
-                }.collect { (playlist, songs) ->
+                }.collect { (playlist, _) ->
                     playlist?.let {
                         loadPlaylistSuggestions()
                     }
@@ -565,18 +567,38 @@ class LocalPlaylistViewModel
         suspend fun addSongToPlaylist(
             song: moe.rukamori.archivetune.innertube.models.SongItem,
             browseId: String?,
+            allowDuplicates: Boolean = false,
         ): Boolean {
             return try {
-                val downloadSnapshot = downloadUtil.playlistDownloadSnapshot(playlistId)
-                val added = syncUtils.libraryActions.addPlaylistSongs(
-                    playlistId, listOf(song.id), listOf(song.toMediaMetadata()),
-                ).getOrThrow()
-                if (added.isEmpty()) return false
-                downloadUtil.downloadPlaylistAdditions(downloadSnapshot, added)
-                // Update suggested song IDs to avoid duplicates
-                suggestedSongIds.value = suggestedSongIds.value + song.id
-
-                true
+                val currentPlaylist = withContext(Dispatchers.IO) { database.getPlaylistById(playlistId) }
+                addPlaylistSuggestionSong(
+                    playlist = currentPlaylist,
+                    allowDuplicates = allowDuplicates,
+                    waitForPendingContents = {
+                        // Vibra: give in-flight multi-page streaming a short window to finish before
+                        // adopting a shared remote playlist as an editable local playlist.
+                        if (syncUtils.libraryActions.observePlaylistContentsPending(playlistId).first()) {
+                            withTimeoutOrNull(ADOPT_CONTENTS_WAIT_TIMEOUT_MS) {
+                                syncUtils.libraryActions.observePlaylistContentsPending(playlistId).first { !it }
+                            }
+                        }
+                    },
+                    prepareSnapshot = { downloadUtil.playlistDownloadSnapshot(playlistId) },
+                    addSongs = { duplicatesAllowed ->
+                        syncUtils.libraryActions.addPlaylistSongs(
+                            id = playlistId,
+                            songIds = listOf(song.id),
+                            metadata = listOf(song.toMediaMetadata()),
+                            allowDuplicates = duplicatesAllowed,
+                            adoptIfReadOnly = true,
+                        )
+                    },
+                    onAdded = { downloadSnapshot, added ->
+                        downloadUtil.downloadPlaylistAdditions(downloadSnapshot, added)
+                        // Update suggested song IDs to avoid duplicates
+                        suggestedSongIds.value = suggestedSongIds.value + song.id
+                    },
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
@@ -757,4 +779,25 @@ sealed interface PlaylistCoverEvent {
     data class ShowMessage(
         @StringRes val messageRes: Int,
     ) : PlaylistCoverEvent
+}
+
+internal const val ADOPT_CONTENTS_WAIT_TIMEOUT_MS = 5_000L
+
+internal suspend fun <T> addPlaylistSuggestionSong(
+    playlist: Playlist?,
+    allowDuplicates: Boolean = false,
+    waitForPendingContents: suspend () -> Unit,
+    prepareSnapshot: suspend () -> T,
+    addSongs: suspend (allowDuplicates: Boolean) -> Result<List<String>>,
+    onAdded: suspend (snapshot: T, added: List<String>) -> Unit,
+): Boolean {
+    if (playlist == null) return false
+    if (!playlist.playlist.isEditable) {
+        waitForPendingContents()
+    }
+    val snapshot = prepareSnapshot()
+    val added = addSongs(allowDuplicates).getOrThrow()
+    if (added.isEmpty()) return false
+    onAdded(snapshot, added)
+    return true
 }

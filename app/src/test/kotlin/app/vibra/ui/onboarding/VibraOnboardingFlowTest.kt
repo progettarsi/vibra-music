@@ -5,14 +5,9 @@
 
 package app.vibra.ui.onboarding
 
-import androidx.compose.ui.geometry.Rect
-import app.vibra.ui.shell.VibraHomeAnchors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -125,84 +120,59 @@ class VibraOnboardingFlowTest {
         }
 
     @Test
-    fun `step 5 adapts to HomeStyle VIBRA vs CLASSIC and maps morph target to HERO_PLAY vs DOCK_PLAY`() =
+    fun `step 4 persists HomeStyle VIBRA vs CLASSIC cleanly`() =
         runTest(testDispatcher) {
             val vm = VibraOnboardingViewModel(fakeAccount())
             advanceUntilIdle()
 
-            // Default HomeStyle is VIBRA -> morph lands on Hero Play
             assertEquals(HomeStyle.VIBRA, vm.state.value.selectedHomeStyle)
-            assertEquals(OnboardingMorphTarget.HERO_PLAY, vm.state.value.launchMorphTarget)
 
-            // Switching to CLASSIC in Step 4 -> Step 5 card adapts & morph lands on Dock Play/Miniplayer
             vm.setHomeStyle(HomeStyle.CLASSIC)
             assertEquals(HomeStyle.CLASSIC, vm.state.value.selectedHomeStyle)
-            assertEquals(OnboardingMorphTarget.DOCK_PLAY, vm.state.value.launchMorphTarget)
         }
 
     @Test
-    fun `launch morph resolves target within 450 ms, falls back on timeout, and skips flight on reducedMotion`() =
+    fun `launch reveal skips immediately on reducedMotion and resets progress on complete or cancel`() =
         runTest(testDispatcher) {
-            val start = Rect(40f, 1800f, 1040f, 1950f)
-            val heroTarget = Rect(880f, 760f, 1040f, 920f)
+            // 1. ReducedMotion -> remains Idle with full identity progress (zero motion)
+            val reducedController = OnboardingLaunchTransitionController()
+            reducedController.launch(reducedMotion = true)
+            assertEquals(OnboardingLaunchPhase.Idle, reducedController.currentPhase)
+            assertEquals(1f, reducedController.revealProgress.floatValue, 0.001f)
 
-            // 1. ReducedMotion -> direct FallbackCrossfade without ever waiting
-            val reducedController = OnboardingLaunchTransitionController(targetTimeoutMs = 450L)
-            reducedController.launch(startBounds = start, target = OnboardingMorphTarget.HERO_PLAY, reducedMotion = true)
-            assertTrue(reducedController.currentPhase is OnboardingLaunchPhase.FallbackCrossfade)
+            // 2. Normal launch -> enters Revealing at progress 0f, advances cleanly, and completes to Idle (1f)
+            val controller = OnboardingLaunchTransitionController()
+            controller.launch(reducedMotion = false)
+            val revealing = controller.currentPhase as? OnboardingLaunchPhase.Revealing
+            assertTrue("Expected Revealing phase on launch", revealing != null)
+            assertEquals(0f, controller.revealProgress.floatValue, 0.001f)
 
-            // 2. Target measured within 450 ms -> transitions cleanly to Flying with exact targetBounds
-            val anchors = VibraHomeAnchors()
-            val fastController = OnboardingLaunchTransitionController(targetTimeoutMs = 450L)
-            fastController.launch(startBounds = start, target = OnboardingMorphTarget.HERO_PLAY, reducedMotion = false)
-            assertTrue(fastController.currentPhase is OnboardingLaunchPhase.WaitingForTarget)
+            controller.updateProgress(revealing!!.id, 0.5f)
+            assertEquals(0.5f, controller.revealProgress.floatValue, 0.001f)
 
-            val resolveJob = launch { fastController.resolveWaitingTarget(anchors = anchors, reducedMotion = false) }
-            advanceTimeBy(120L)
-            anchors.updateHeroPlay(heroTarget)
-            advanceUntilIdle()
-            resolveJob.join()
+            controller.complete(revealing.id)
+            assertEquals(OnboardingLaunchPhase.Idle, controller.currentPhase)
+            assertEquals(1f, controller.revealProgress.floatValue, 0.001f)
 
-            val flying = fastController.currentPhase as? OnboardingLaunchPhase.Flying
-            assertTrue("Expected Flying phase once hero target arrived within 450 ms", flying != null)
-            assertEquals(heroTarget, flying?.targetBounds)
-
-            // 3. Target never arrives within 450 ms -> anti-block guard switches to FallbackCrossfade
-            val emptyAnchors = VibraHomeAnchors()
-            val timeoutController = OnboardingLaunchTransitionController(targetTimeoutMs = 450L)
-            timeoutController.launch(startBounds = start, target = OnboardingMorphTarget.DOCK_PLAY, reducedMotion = false)
-            val timeoutJob = launch { timeoutController.resolveWaitingTarget(anchors = emptyAnchors, reducedMotion = false) }
-            advanceTimeBy(449L)
-            assertTrue(timeoutController.currentPhase is OnboardingLaunchPhase.WaitingForTarget)
-            advanceTimeBy(2L)
-            timeoutJob.join()
-            assertTrue(
-                "Expected FallbackCrossfade after 450 ms timeout so navigation never freezes",
-                timeoutController.currentPhase is OnboardingLaunchPhase.FallbackCrossfade,
-            )
+            // 3. Cancel mid-reveal (e.g. VibraBrandLoader takeover) resets immediately to Idle + 1f
+            controller.launch(reducedMotion = false)
+            assertTrue(controller.currentPhase is OnboardingLaunchPhase.Revealing)
+            controller.cancel()
+            assertEquals(OnboardingLaunchPhase.Idle, controller.currentPhase)
+            assertEquals(1f, controller.revealProgress.floatValue, 0.001f)
         }
 
     @Test
-    fun `launch morph math preserves circular hero radius and smooth landing heartbeat glow`() {
-        // Wide CTA pill -> exact circular Hero Play (never flattens corners into a square)
-        assertEquals(28f, OnboardingMorphMath.pillCornerRadius(width = 360f, height = 56f), 0.01f)
-        assertEquals(32f, OnboardingMorphMath.pillCornerRadius(width = 64f, height = 64f), 0.01f)
+    fun `launch reveal math dissolves veil smoothly and settles Home scale subtly`() {
+        assertEquals(1f, OnboardingRevealMath.veilAlpha(0f), 0.001f)
+        assertEquals(0.5f, OnboardingRevealMath.veilAlpha(0.5f), 0.001f)
+        assertEquals(0f, OnboardingRevealMath.veilAlpha(1f), 0.001f)
 
-        // Landing heartbeat glow starts and ends cleanly at 0f, peaks right after touch-down, and decays monotonically
-        assertEquals(0f, OnboardingMorphMath.heartbeatGlowAlpha(0f), 0.001f)
-        assertEquals(0f, OnboardingMorphMath.heartbeatGlowAlpha(1f), 0.001f)
-        val peak = OnboardingMorphMath.heartbeatGlowAlpha(0.22f)
-        val mid = OnboardingMorphMath.heartbeatGlowAlpha(0.55f)
-        val tail = OnboardingMorphMath.heartbeatGlowAlpha(0.85f)
-        assertTrue("Expected landing glow peak > 0.7f, got $peak", peak > 0.7f)
-        assertTrue("Expected smooth decay peak ($peak) > mid ($mid) > tail ($tail) > 0", peak > mid && mid > tail && tail > 0f)
-
-        // Landing aura expands smoothly outward around the target
-        assertEquals(0.86f, OnboardingMorphMath.heartbeatGlowScale(0f), 0.001f)
-        assertEquals(1.42f, OnboardingMorphMath.heartbeatGlowScale(1f), 0.001f)
+        assertEquals(OnboardingRevealMath.HOME_START_SCALE, OnboardingRevealMath.homeScale(0f), 0.001f)
+        assertEquals(1f, OnboardingRevealMath.homeScale(1f), 0.001f)
         assertTrue(
-            OnboardingMorphMath.heartbeatGlowScale(0.5f) > OnboardingMorphMath.heartbeatGlowScale(0f) &&
-                OnboardingMorphMath.heartbeatGlowScale(0.5f) < OnboardingMorphMath.heartbeatGlowScale(1f),
+            OnboardingRevealMath.homeScale(0.5f) > OnboardingRevealMath.HOME_START_SCALE &&
+                OnboardingRevealMath.homeScale(0.5f) < 1f,
         )
     }
 
@@ -253,33 +223,10 @@ class VibraOnboardingFlowTest {
             // Syncing from DataStore/backup before manual pick updates selectedHomeStyle
             vm.syncInitialHomeStyle(HomeStyle.CLASSIC)
             assertEquals(HomeStyle.CLASSIC, vm.state.value.selectedHomeStyle)
-            assertEquals(OnboardingMorphTarget.DOCK_PLAY, vm.state.value.launchMorphTarget)
 
             // Explicit user selection takes precedence over subsequent DataStore sync emissions
             vm.setHomeStyle(HomeStyle.VIBRA)
             vm.syncInitialHomeStyle(HomeStyle.CLASSIC)
             assertEquals(HomeStyle.VIBRA, vm.state.value.selectedHomeStyle)
-        }
-
-    @Test
-    fun `launch morph preserves CTA label from WaitingForTarget into Flying`() =
-        runTest(testDispatcher) {
-            val start = Rect(40f, 1800f, 1040f, 1950f)
-            val heroTarget = Rect(880f, 760f, 1040f, 920f)
-            val anchors = VibraHomeAnchors().apply { updateHeroPlay(heroTarget) }
-            val controller = OnboardingLaunchTransitionController(targetTimeoutMs = 450L)
-
-            controller.launch(
-                startBounds = start,
-                target = OnboardingMorphTarget.HERO_PLAY,
-                reducedMotion = false,
-                label = "Let's go",
-            )
-            val waiting = controller.currentPhase as? OnboardingLaunchPhase.WaitingForTarget
-            assertEquals("Let's go", waiting?.label)
-
-            controller.resolveWaitingTarget(anchors = anchors, reducedMotion = false)
-            val flying = controller.currentPhase as? OnboardingLaunchPhase.Flying
-            assertEquals("Let's go", flying?.label)
         }
 }

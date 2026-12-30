@@ -7,7 +7,9 @@
 
 package moe.rukamori.archivetune.artist
 
+import android.content.Context
 import androidx.compose.runtime.Immutable
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -30,6 +32,7 @@ data class ArtistBlockRequest(
 class ArtistBlockRepository
     @Inject
     constructor(
+        @ApplicationContext private val context: Context,
         private val database: MusicDatabase,
     ) {
         fun observeBlocked(artistId: String): Flow<Boolean?> =
@@ -58,5 +61,6 @@ class ArtistBlockRepository
                         )
                     upsert(updated)
                 }
+                app.vibra.widget.VibraQuickPicksWidgetUpdater.onBlockedArtistsChanged(context)
             }
     }

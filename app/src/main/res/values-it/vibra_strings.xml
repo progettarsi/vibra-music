@@ -632,6 +632,8 @@
     <string name="vibra_settings_duration">Durata</string>
     <string name="vibra_settings_gapless_title">Riproduzione senza pause</string>
     <string name="vibra_settings_gapless_desc">Nessun silenzio tra brani dello stesso album</string>
+    <string name="vibra_settings_playback_fade_title">Dissolvenza avvio e pausa</string>
+    <string name="vibra_settings_playback_fade_desc">Sfuma gradualmente l’audio in entrata e in uscita quando avvii, metti in pausa o fermi la riproduzione</string>
     <string name="vibra_settings_default_speed">Velocità predefinita</string>
     <string name="vibra_settings_autoplay_title">Riproduzione automatica</string>
     <string name="vibra_settings_autoplay_desc">Quando la coda finisce, continua con brani simili</string>

@@ -65,12 +65,15 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import moe.rukamori.archivetune.extensions.hasBlockedArtist
 import app.vibra.algo.home.AlgoHomePlan
 import app.vibra.algo.home.AlgoHomeSection
 import app.vibra.home.HomeFeedBlender
@@ -120,6 +123,18 @@ import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeed
 import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem
 
 private val ClassicCoverSize = 140.dp
+private val ClassicCarouselCoverToTitleGap = 8.dp
+private val ClassicCarouselTitleLineHeight = 17.sp
+private val ClassicCarouselTitleToSubtitleGap = 2.dp
+private val ClassicCarouselSubtitleLineHeight = 14.5.sp
+private val ClassicCarouselMicroIconSize = 11.5.dp
+private val ClassicCarouselHeightSlack = 3.dp
+private val ClassicNoFontPadding = PlatformTextStyle(includeFontPadding = false)
+private val ClassicExactLineHeightStyle =
+    LineHeightStyle(
+        alignment = LineHeightStyle.Alignment.Proportional,
+        trim = LineHeightStyle.Trim.None,
+    )
 private val ClassicQuickPickHeight = 54.dp
 private val ClassicQuickPickThumbSize = 42.dp
 private val ClassicQuickPickGap = 8.dp
@@ -832,7 +847,7 @@ private fun buildClassicQuickPickItems(
     }
 
     // Default (All): prioritize pinned speed-dial items -> local quick picks -> keep listening -> remote/blended
-    ui.speedDialItems.forEach { local ->
+    ui.speedDialItems.filterNot { it.hasBlockedArtist() }.forEach { local ->
         val kind = local.toShelfEntry(actions).kind
         candidates +=
             ClassicQuickPickCandidate(
@@ -850,7 +865,7 @@ private fun buildClassicQuickPickItems(
             )
     }
 
-    val quickPickSongs = ui.quickPicks
+    val quickPickSongs = ui.quickPicks.filterNot { it.hasBlockedArtist() }
     quickPickSongs.forEachIndexed { idx, song ->
         candidates +=
             ClassicQuickPickCandidate(
@@ -868,7 +883,7 @@ private fun buildClassicQuickPickItems(
             )
     }
 
-    ui.keepListening.forEach { local ->
+    ui.keepListening.filterNot { it.hasBlockedArtist() }.forEach { local ->
         val kind = local.toShelfEntry(actions).kind
         candidates +=
             ClassicQuickPickCandidate(
@@ -1155,7 +1170,37 @@ private fun ClassicHorizontalCarousel(
     onSeeAll: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val density = LocalDensity.current
+    val titleSlotLines =
+        remember(entries) {
+            val allCircularArtists =
+                entries.isNotEmpty() &&
+                    entries.all { entry ->
+                        ClassicHomeLogic.isCircularArtistCard(
+                            kind = entry.kind,
+                            circular = entry.circular,
+                            playable = entry.playable,
+                        )
+                    }
+            ClassicHomeLogic.carouselTitleSlotLines(allCircularArtists = allCircularArtists)
+        }
+    val carouselRowHeight =
+        remember(density, titleSlotLines) {
+            with(density) {
+                ClassicHomeLogic.computeCarouselRowHeightDp(
+                    coverSizeDp = ClassicCoverSize.value,
+                    coverToTitleGapDp = ClassicCarouselCoverToTitleGap.value,
+                    titleLineHeightDp = ClassicCarouselTitleLineHeight.toDp().value,
+                    titleSlotLines = titleSlotLines,
+                    titleToSubtitleGapDp = ClassicCarouselTitleToSubtitleGap.value,
+                    subtitleLineHeightDp = ClassicCarouselSubtitleLineHeight.toDp().value,
+                    microIconSizeDp = ClassicCarouselMicroIconSize.value,
+                    verticalSlackDp = ClassicCarouselHeightSlack.value,
+                ).dp
+            }
+        }
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         VibraSectionHeader(
             title = title,
             actionLabel = if (onSeeAll != null) stringResource(R.string.vibra_see_all) else null,
@@ -1163,10 +1208,22 @@ private fun ClassicHorizontalCarousel(
             modifier = Modifier.padding(horizontal = VibraDimens.Gutter),
         )
         LazyRow(
+            modifier = Modifier.fillMaxWidth().height(carouselRowHeight),
             contentPadding = PaddingValues(horizontal = VibraDimens.Gutter),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
         ) {
-            items(entries, key = { it.key }) { entry ->
+            items(
+                items = entries,
+                key = { it.key },
+                contentType = { entry ->
+                    if (ClassicHomeLogic.isCircularArtistCard(entry.kind, entry.circular, entry.playable)) {
+                        "classic_artist_card"
+                    } else {
+                        "classic_media_card"
+                    }
+                },
+            ) { entry ->
                 ClassicCarouselCard(
                     entry = entry,
                     kindLabels = kindLabels,
@@ -1257,15 +1314,17 @@ private fun ClassicCarouselCard(
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(ClassicCarouselCoverToTitleGap))
 
         Text(
             text = meta.displayTitle,
             style =
                 MaterialTheme.typography.titleSmall.copy(
                     fontSize = 13.5.sp,
-                    lineHeight = 17.sp,
+                    lineHeight = ClassicCarouselTitleLineHeight,
                     fontWeight = FontWeight.SemiBold,
+                    platformStyle = ClassicNoFontPadding,
+                    lineHeightStyle = ClassicExactLineHeightStyle,
                 ),
             color = VibraNoir.Accent,
             maxLines = if (meta.isCircularArtist) 1 else 2,
@@ -1277,7 +1336,7 @@ private fun ClassicCarouselCard(
                     .expansionElement(meta.displayTitle, "title"),
         )
 
-        Spacer(Modifier.height(2.dp))
+        Spacer(Modifier.height(ClassicCarouselTitleToSubtitleGap))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1293,15 +1352,17 @@ private fun ClassicCarouselCard(
                 painter = painterResource(meta.microIconRes),
                 contentDescription = null,
                 tint = colors.secondary,
-                modifier = Modifier.size(11.5.dp),
+                modifier = Modifier.size(ClassicCarouselMicroIconSize),
             )
             Text(
                 text = meta.displaySubtitle,
                 style =
                     MaterialTheme.typography.labelSmall.copy(
                         fontSize = 11.5.sp,
-                        lineHeight = 14.5.sp,
+                        lineHeight = ClassicCarouselSubtitleLineHeight,
                         fontWeight = FontWeight.Medium,
+                        platformStyle = ClassicNoFontPadding,
+                        lineHeightStyle = ClassicExactLineHeightStyle,
                     ),
                 color = colors.secondary,
                 maxLines = 1,

@@ -148,6 +148,8 @@ import moe.rukamori.archivetune.constants.AutoDjStyleKey
 import moe.rukamori.archivetune.constants.CrossfadeDurationKey
 import moe.rukamori.archivetune.constants.CrossfadeEnabledKey
 import moe.rukamori.archivetune.constants.CrossfadeGaplessKey
+import moe.rukamori.archivetune.constants.PlaybackFadeDurationKey
+import moe.rukamori.archivetune.constants.PlaybackFadeEnabledKey
 import moe.rukamori.archivetune.constants.TransitionSectionsKey
 import moe.rukamori.archivetune.constants.DeviceMutePlaybackRecoveryVolumeKey
 import moe.rukamori.archivetune.constants.EnableLastFMScrobblingKey
@@ -598,7 +600,20 @@ class MusicService :
     private var widgetBestCoverJob: Job? = null
     private var widgetObservedKey: String? = null
     private val playbackRecoveryBackoff = app.vibra.playback.PlaybackRecoveryBackoff()
-    private val microFadeController by lazy { app.vibra.playback.AudioMicroFadeController(scope) }
+    val isFadingOutPlayback = MutableStateFlow(false)
+    private val playbackFadeSignal = MutableStateFlow(0L)
+    @Volatile private var playbackFadeEnabled = true
+    @Volatile private var playbackFadeDurationMs = app.vibra.playback.AudioMicroFadeController.PLAYBACK_FADE_DURATION_MS
+    private val microFadeController by lazy {
+        app.vibra.playback.AudioMicroFadeController(
+            scope = scope,
+            onPhaseChanged = { phase ->
+                isFadingOutPlayback.value =
+                    phase == app.vibra.playback.AudioFadePhase.FADING_OUT_TO_PAUSE ||
+                        phase == app.vibra.playback.AudioFadePhase.FADING_OUT_TO_STOP
+            },
+        )
+    }
     private val externalUpgradeSession = app.vibra.playback.ExternalUpgradeSessionTracker()
     private val externalUpgradeScopes =
         app.vibra.playback.ExternalUpgradeScopeRegistry(
@@ -1741,7 +1756,15 @@ class MusicService :
         val mediaSessionBuilder =
             MediaLibrarySession.Builder(
                 this,
-                MediaSessionNavigationPlayer((player as ProgressivePlayer).sessionPlayer),
+                MediaSessionNavigationPlayer(
+                    player = (player as ProgressivePlayer).sessionPlayer,
+                    onPlayCommand = ::playWithFade,
+                    onPauseCommand = ::pauseWithFade,
+                    onStopCommand = ::stopWithFade,
+                    onSetPlayWhenReadyCommand = { playWhenReady ->
+                        if (playWhenReady) playWithFade() else pauseWithFade()
+                    },
+                ),
                 mediaLibrarySessionCallback,
             )
             .setBitmapLoader(CoilBitmapLoader(this, scope))
@@ -1811,9 +1834,16 @@ class MusicService :
             val volume = (prefs[PlayerVolumeKey] ?: 1f).coerceIn(0f, 1f)
             val crossfadePrefEnabled = prefs[CrossfadeEnabledKey] ?: false
             val autoDjPrefEnabled = prefs[AutoDjEnabledKey] ?: false
+            val playbackFadePrefEnabled = prefs[PlaybackFadeEnabledKey] ?: true
+            val playbackFadePrefDurationMs =
+                app.vibra.playback.AudioMicroFadeController.clampPlaybackFadeDurationMs(
+                    prefs[PlaybackFadeDurationKey] ?: app.vibra.playback.AudioMicroFadeController.PLAYBACK_FADE_DEFAULT_SECONDS,
+                )
             withContext(Dispatchers.Main) {
                 player.repeatMode = repeatMode
                 playerVolume.value = volume
+                playbackFadeEnabled = playbackFadePrefEnabled
+                playbackFadeDurationMs = playbackFadePrefDurationMs
                 updateAudioOffload(!(crossfadePrefEnabled || autoDjPrefEnabled))
             }
         }
@@ -2024,6 +2054,36 @@ class MusicService :
                     scheduleCrossfade()
                 } else {
                     cancelCrossfade(resetVolume = true, resetPauseAtEnd = true)
+                }
+            }
+
+        dataStore.data
+            .map { prefs ->
+                val enabled = prefs[PlaybackFadeEnabledKey] ?: true
+                val durationMs =
+                    app.vibra.playback.AudioMicroFadeController.clampPlaybackFadeDurationMs(
+                        prefs[PlaybackFadeDurationKey] ?: app.vibra.playback.AudioMicroFadeController.PLAYBACK_FADE_DEFAULT_SECONDS,
+                    )
+                enabled to durationMs
+            }.distinctUntilChanged()
+            .collectLatest(scope) { (enabled, durationMs) ->
+                playbackFadeEnabled = enabled
+                playbackFadeDurationMs = durationMs
+                if (!enabled && microFadeController.isRunning) {
+                    val activePhase = microFadeController.phase
+                    microFadeController.cancel { applyEffectiveVolumeImmediately() }
+                    if (::player.isInitialized && !isServiceDestroyed) {
+                        when (activePhase) {
+                            app.vibra.playback.AudioFadePhase.FADING_OUT_TO_PAUSE -> {
+                                player.playWhenReady = false
+                            }
+                            app.vibra.playback.AudioFadePhase.FADING_OUT_TO_STOP -> {
+                                player.playWhenReady = false
+                                player.stop()
+                            }
+                            else -> Unit
+                        }
+                    }
                 }
             }
 
@@ -2370,6 +2430,8 @@ class MusicService :
             currentQueue = EmptyQueue
             queueTitle = null
         }
+        currentMediaMetadata.value = player.currentMetadata.takeIf { player.mediaItemCount > 0 }
+        updateWidget()
     }
 
     private suspend fun restorePersistentQueue(persistedQueue: PersistQueue, expectedQueueGeneration: Int) {
@@ -2509,7 +2571,14 @@ class MusicService :
     }
 
     private fun updateEffectiveVolume(finalVolume: Float) {
-        if (!::player.isInitialized || !shouldRampEffectiveVolume(finalVolume)) {
+        if (!::player.isInitialized) return
+        if (microFadeController.isRunning) {
+            // Keep live ReplayGain/normalization, AudioFocus ducking, and user volume synchronized
+            // with the active fade scale instead of overwriting volume back to full level mid-fade.
+            applyMicroFadeVolume(currentFadeTargetVolume() * microFadeController.currentScale)
+            return
+        }
+        if (!shouldRampEffectiveVolume(finalVolume)) {
             applyEffectiveVolumeImmediately(finalVolume)
             return
         }
@@ -2564,65 +2633,237 @@ class MusicService :
         return true
     }
 
+    private fun signalPlaybackFadeStateChanged() {
+        playbackFadeSignal.value = playbackFadeSignal.value + 1L
+    }
+
+    private fun shouldApplyPlaybackFade(): Boolean =
+        playbackFadeEnabled && !isCrossfading && !isCastConnected() && !isServiceDestroyed
+
     private fun currentMasterTargetVolume(): Float =
         (playerVolume.value * audioFocusVolumeFactor.value).coerceIn(0f, 1f)
 
+    private fun currentFadeTargetVolume(): Float =
+        if (::dualDeckPlayer.isInitialized && !isCastConnected()) {
+            currentMasterTargetVolume()
+        } else {
+            currentEffectivePlayerVolume()
+        }
+
     private fun applyMicroFadeVolume(volume: Float) {
-        if (!::player.isInitialized || isCrossfading) return
-        val clamped = volume.coerceIn(0f, 1f)
+        if (isServiceDestroyed || !::player.isInitialized || isCrossfading) return
+        val clamped = volume.coerceIn(0f, maxSafeGainFactor)
         if (isCastConnected()) {
-            player.volume = clamped
+            player.volume = clamped.coerceIn(0f, 1f)
         } else {
             applyEffectiveVolume(
                 finalVolume = clamped,
-                masterOverride = clamped,
+                masterOverride = clamped.coerceIn(0f, 1f),
             )
         }
     }
 
-    /** Manual Play/Pause with a clean 150–160 ms micro-fade that respects AudioFocus ducking. */
+    private suspend fun awaitPlaybackAudibleStart(
+        expectedMediaId: String? = null,
+        allowPendingQueueLoad: Boolean = false,
+    ): Boolean {
+        if (isServiceDestroyed || !::player.isInitialized) return false
+        return playbackFadeSignal
+            .map {
+                if (isServiceDestroyed || !::player.isInitialized) {
+                    false
+                } else {
+                    val preparing = (player as? ProgressivePlayer)?.isPreparingSource == true
+                    val loadingQueue = allowPendingQueueLoad && queueLoadJob?.isActive == true
+                    val matchesExpected = expectedMediaId == null || player.currentMediaItem?.mediaId == expectedMediaId
+                    when {
+                        !preparing && matchesExpected && player.isPlaying -> true
+                        !preparing && !loadingQueue &&
+                            (
+                                !player.playWhenReady ||
+                                    player.playbackState == Player.STATE_IDLE ||
+                                    player.playbackState == Player.STATE_ENDED
+                            ) -> false
+                        else -> null
+                    }
+                }
+            }.first { it != null } == true
+    }
+
+    private fun prepareAndStartPlayerImmediately() {
+        if (player.playbackState == Player.STATE_IDLE) {
+            player.prepare()
+        } else if (player.playbackState == Player.STATE_ENDED) {
+            player.seekToDefaultPosition()
+        }
+        player.playWhenReady = true
+    }
+
+    /** Starts or resumes playback with a smooth 1.5 s fade-in when enabled. */
+    fun playWithFade() {
+        if (!::player.isInitialized || isServiceDestroyed) return
+        if (!shouldApplyPlaybackFade()) {
+            microFadeController.cancel { applyEffectiveVolumeImmediately() }
+            prepareAndStartPlayerImmediately()
+            return
+        }
+        effectiveVolumeRampJob?.cancel()
+        effectiveVolumeRampJob = null
+        if (microFadeController.isFadingOutToPauseOrStop) {
+            microFadeController.fadeInPlay(
+                resolveTargetVolume = ::currentFadeTargetVolume,
+                applyVolume = ::applyMicroFadeVolume,
+                startPlayback = { player.playWhenReady = true },
+                durationMs = playbackFadeDurationMs,
+                startFromCurrentScaleIfActive = true,
+            )
+            return
+        }
+        if ((player.playWhenReady && player.isPlaying && !microFadeController.isRunning) || microFadeController.isFadingIn) {
+            return
+        }
+        microFadeController.fadeInPlay(
+            resolveTargetVolume = ::currentFadeTargetVolume,
+            applyVolume = ::applyMicroFadeVolume,
+            startPlayback = ::prepareAndStartPlayerImmediately,
+            durationMs = playbackFadeDurationMs,
+            startFromCurrentScaleIfActive = false,
+            awaitPlaybackReady = { awaitPlaybackAudibleStart() },
+        )
+    }
+
+    /** Pauses playback with a smooth 1.5 s fade-out when enabled. */
+    fun pauseWithFade() {
+        if (!::player.isInitialized || isServiceDestroyed) return
+        if (!shouldApplyPlaybackFade()) {
+            microFadeController.cancel { applyEffectiveVolumeImmediately() }
+            player.playWhenReady = false
+            return
+        }
+        effectiveVolumeRampJob?.cancel()
+        effectiveVolumeRampJob = null
+        if (microFadeController.phase == app.vibra.playback.AudioFadePhase.FADING_OUT_TO_PAUSE) {
+            return
+        }
+        if (player.isPlaying) {
+            microFadeController.fadeOutAndPause(
+                resolveTargetVolume = ::currentFadeTargetVolume,
+                applyVolume = ::applyMicroFadeVolume,
+                onFadeOutComplete = {
+                    player.playWhenReady = false
+                },
+                durationMs = playbackFadeDurationMs,
+            )
+        } else {
+            microFadeController.cancel { applyEffectiveVolumeImmediately() }
+            player.playWhenReady = false
+        }
+    }
+
+    /** Stops playback with a smooth 1.5 s fade-out when enabled. */
+    fun stopWithFade() {
+        if (!::player.isInitialized || isServiceDestroyed) return
+        if (!shouldApplyPlaybackFade()) {
+            microFadeController.cancel { applyEffectiveVolumeImmediately() }
+            player.playWhenReady = false
+            player.stop()
+            return
+        }
+        effectiveVolumeRampJob?.cancel()
+        effectiveVolumeRampJob = null
+        if (microFadeController.phase == app.vibra.playback.AudioFadePhase.FADING_OUT_TO_STOP) {
+            return
+        }
+        if (player.isPlaying) {
+            microFadeController.fadeOutAndStop(
+                resolveTargetVolume = ::currentFadeTargetVolume,
+                applyVolume = ::applyMicroFadeVolume,
+                onFadeOutComplete = {
+                    player.playWhenReady = false
+                    player.stop()
+                },
+                durationMs = playbackFadeDurationMs,
+            )
+        } else {
+            microFadeController.cancel { applyEffectiveVolumeImmediately() }
+            player.playWhenReady = false
+            player.stop()
+        }
+    }
+
+    /** Manual Play/Pause with a smooth 1.5 s fade (when enabled) that handles mid-fade reversal and ducking. */
     fun togglePlayPauseWithMicroFade() {
-        if (!::player.isInitialized) return
+        if (!::player.isInitialized || isServiceDestroyed) return
         if (isCrossfading || isCastConnected()) {
             microFadeController.cancel { applyEffectiveVolumeImmediately() }
             player.togglePlayPause()
             return
         }
-        effectiveVolumeRampJob?.cancel()
-        effectiveVolumeRampJob = null
-        if (player.playWhenReady) {
-            if (player.isPlaying) {
-                microFadeController.fadeOutAndPause(
-                    resolveTargetVolume = ::currentMasterTargetVolume,
-                    applyVolume = ::applyMicroFadeVolume,
-                    onFadeOutComplete = {
-                        player.playWhenReady = false
-                    },
-                )
-            } else {
-                microFadeController.cancel { applyEffectiveVolumeImmediately() }
-                player.playWhenReady = false
-            }
+        if (microFadeController.isFadingOutToPauseOrStop) {
+            playWithFade()
+        } else if (player.playWhenReady) {
+            pauseWithFade()
         } else {
+            playWithFade()
+        }
+    }
+
+    /** Jumps to a queue index and starts playback, applying fade-in if starting from paused/fading-out. */
+    fun seekToQueueIndexAndPlay(index: Int) {
+        if (!::player.isInitialized || isServiceDestroyed) return
+        val shouldFadeIn = shouldApplyPlaybackFade() && (!player.isPlaying || microFadeController.isFadingOutToPauseOrStop)
+        if (shouldFadeIn) {
+            val targetMediaId = runCatching { player.getMediaItemAt(index).mediaId }.getOrNull()
+            effectiveVolumeRampJob?.cancel()
+            effectiveVolumeRampJob = null
             microFadeController.fadeInPlay(
-                resolveTargetVolume = ::currentMasterTargetVolume,
+                resolveTargetVolume = ::currentFadeTargetVolume,
                 applyVolume = ::applyMicroFadeVolume,
                 startPlayback = {
+                    player.seekToDefaultPosition(index)
                     if (player.playbackState == Player.STATE_IDLE) {
                         player.prepare()
-                    } else if (player.playbackState == Player.STATE_ENDED) {
-                        player.seekToDefaultPosition()
                     }
                     player.playWhenReady = true
                 },
+                durationMs = playbackFadeDurationMs,
+                startFromCurrentScaleIfActive = false,
+                awaitPlaybackReady = { awaitPlaybackAudibleStart(expectedMediaId = targetMediaId) },
             )
+        } else {
+            microFadeController.cancel { applyEffectiveVolumeImmediately() }
+            player.seekToDefaultPosition(index)
+            player.playWhenReady = true
         }
+    }
+
+    private fun armPlaybackFadeInForQueueLoad(
+        expectedMediaId: String?,
+        loadCompleteGate: kotlinx.coroutines.CompletableDeferred<Unit>,
+    ) {
+        if (!shouldApplyPlaybackFade()) return
+        effectiveVolumeRampJob?.cancel()
+        effectiveVolumeRampJob = null
+        microFadeController.fadeInPlay(
+            resolveTargetVolume = ::currentFadeTargetVolume,
+            applyVolume = ::applyMicroFadeVolume,
+            startPlayback = {},
+            durationMs = playbackFadeDurationMs,
+            startFromCurrentScaleIfActive = false,
+            awaitPlaybackReady = {
+                loadCompleteGate.await()
+                awaitPlaybackAudibleStart(
+                    expectedMediaId = expectedMediaId,
+                    allowPendingQueueLoad = false,
+                )
+            },
+        )
     }
 
     /** Manual skip with a short cancellable micro-fade to avoid abrupt audio cuts. */
     fun skipTrackWithMicroFade(action: () -> Unit) {
-        if (!::player.isInitialized) return
-        if (isCrossfading || isCastConnected()) {
+        if (!::player.isInitialized || isServiceDestroyed) return
+        if (!playbackFadeEnabled || isCrossfading || isCastConnected()) {
             microFadeController.cancel { applyEffectiveVolumeImmediately() }
             action()
             return
@@ -2631,7 +2872,7 @@ class MusicService :
         effectiveVolumeRampJob = null
         microFadeController.fadeSkip(
             wasPlaying = player.isPlaying,
-            resolveTargetVolume = ::currentMasterTargetVolume,
+            resolveTargetVolume = ::currentFadeTargetVolume,
             applyVolume = ::applyMicroFadeVolume,
             performSkip = action,
         )
@@ -2694,7 +2935,7 @@ class MusicService :
 
     private fun ensureAudiblePlaybackVolume(reason: String) {
         if (!::player.isInitialized) return
-        if (isCrossfading) return
+        if (isCrossfading || microFadeController.isRunning) return
         if (!shouldKeepPlaybackAudible()) return
         if (playerVolume.value <= 0f) return
 
@@ -2808,6 +3049,25 @@ class MusicService :
         crossfadeTriggerJob?.cancel()
         crossfadeTriggerJob = null
         cancelCrossfade(resetVolume = true, resetPauseAtEnd = true)
+        if (::player.isInitialized && shouldApplyPlaybackFade() && player.isPlaying) {
+            effectiveVolumeRampJob?.cancel()
+            effectiveVolumeRampJob = null
+            microFadeController.fadeOutAndPause(
+                resolveTargetVolume = ::currentFadeTargetVolume,
+                applyVolume = ::applyMicroFadeVolume,
+                onFadeOutComplete = {
+                    player.pause()
+                    player.playWhenReady = false
+                    if (::dualDeckPlayer.isInitialized) {
+                        dualDeckPlayer.pause()
+                        dualDeckPlayer.playWhenReady = false
+                    }
+                },
+                durationMs = playbackFadeDurationMs,
+            )
+            return
+        }
+        microFadeController.cancel { applyEffectiveVolumeImmediately() }
         player.pause()
         player.playWhenReady = false
         if (::dualDeckPlayer.isInitialized) {
@@ -3317,6 +3577,10 @@ class MusicService :
         val incomingPlayer = prepareStandbyDeckForTarget(target, cuePositionMs = warmPreStartCueMs(djPlan)) ?: return
         val outgoingMediaId = player.currentMediaItem?.mediaId ?: return
 
+        if (microFadeController.isFadingOutToPauseOrStop) return
+        if (microFadeController.isRunning) {
+            microFadeController.cancel { applyEffectiveVolumeImmediately() }
+        }
         crossfadeTriggerJob?.cancel()
         crossfadeTriggerJob = null
         crossfadeJob?.cancel()
@@ -4294,7 +4558,7 @@ class MusicService :
             AudioFocusCommand.NONE -> Unit
             AudioFocusCommand.PLAY -> {
                 if (player.currentMediaItem != null && player.playbackState != Player.STATE_ENDED) {
-                    player.play()
+                    playWithFade()
                 }
             }
             AudioFocusCommand.PAUSE -> {
@@ -4427,7 +4691,7 @@ class MusicService :
                 player.playbackState != Player.STATE_IDLE &&
                 player.playbackState != Player.STATE_ENDED
         if (canResumeNow) {
-            player.play()
+            playWithFade()
         }
     }
 
@@ -4772,6 +5036,7 @@ class MusicService :
         }
         cancelRestoredQueueHydration()
         ensureScopesActive()
+        microFadeController.cancel { applyEffectiveVolumeImmediately() }
         cancelCrossfade(resetVolume = true, resetPauseAtEnd = true)
         cancelInfiniteQueueBootstrap()
         suppressAutoPlayback = false
@@ -4810,8 +5075,21 @@ class MusicService :
                         }
                 if (generation != queueLoadGeneration) return@launch
                 if (preloadItem != null) {
-                    (player as ProgressivePlayer).load(listOf(preloadItem), 0, 0L, playWhenReady)
-                    loadedIntoPlayer = true
+                    val preloadGate =
+                        if (playWhenReady && shouldApplyPlaybackFade()) {
+                            kotlinx.coroutines.CompletableDeferred<Unit>().also { gate ->
+                                armPlaybackFadeInForQueueLoad(preloadItem.mediaId, gate)
+                            }
+                        } else {
+                            null
+                        }
+                    try {
+                        (player as ProgressivePlayer).load(listOf(preloadItem), 0, 0L, playWhenReady)
+                        loadedIntoPlayer = true
+                    } finally {
+                        preloadGate?.complete(Unit)
+                        signalPlaybackFadeStateChanged()
+                    }
                 }
                 var initialStatus =
                     withContext(Dispatchers.IO) {
@@ -4893,8 +5171,21 @@ class MusicService :
                             0L
                         }
 
-                    (player as ProgressivePlayer).load(items, index, resolvedPosition, playWhenReady)
-                    loadedIntoPlayer = true
+                    val loadGate =
+                        if (playWhenReady && shouldApplyPlaybackFade()) {
+                            kotlinx.coroutines.CompletableDeferred<Unit>().also { gate ->
+                                armPlaybackFadeInForQueueLoad(items.getOrNull(index)?.mediaId, gate)
+                            }
+                        } else {
+                            null
+                        }
+                    try {
+                        (player as ProgressivePlayer).load(items, index, resolvedPosition, playWhenReady)
+                        loadedIntoPlayer = true
+                    } finally {
+                        loadGate?.complete(Unit)
+                        signalPlaybackFadeStateChanged()
+                    }
                     if (player.shuffleModeEnabled) {
                         applyCurrentFirstShuffleOrder()
                     }
@@ -4938,6 +5229,13 @@ class MusicService :
                 }
                 return@launch
             } finally {
+                if (!loadedIntoPlayer &&
+                    generation == queueLoadGeneration &&
+                    microFadeController.phase == app.vibra.playback.AudioFadePhase.WAITING_FOR_PLAYBACK
+                ) {
+                    microFadeController.cancel { applyEffectiveVolumeImmediately() }
+                }
+                signalPlaybackFadeStateChanged()
                 if (!loadedIntoPlayer &&
                     !handledOptimisticFailure &&
                     generation == queueLoadGeneration &&
@@ -5234,6 +5532,7 @@ class MusicService :
         cancelRestoredQueueHydration()
         cancelInfiniteQueueBootstrap()
         suppressAutoPlayback = true
+        microFadeController.cancel { applyEffectiveVolumeImmediately() }
         cancelCrossfade(resetVolume = true, resetPauseAtEnd = true)
         clearAutomix()
         cancelQueueLoad()
@@ -5954,6 +6253,17 @@ class MusicService :
         reason: Int,
     ) {
         super.onMediaItemTransition(mediaItem, reason)
+        signalPlaybackFadeStateChanged()
+        if (microFadeController.isFadingOutToPauseOrStop) {
+            val wasStop = microFadeController.phase == app.vibra.playback.AudioFadePhase.FADING_OUT_TO_STOP
+            microFadeController.cancel { applyEffectiveVolumeImmediately() }
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                player.playWhenReady = false
+                if (wasStop) {
+                    player.stop()
+                }
+            }
+        }
         resetExternalUpgradeScopeForTrack(mediaItem?.mediaId)
         val previousId = playbackAttempts.state.value.mediaId
         val previousMeta = currentMediaMetadata.value
@@ -6124,9 +6434,20 @@ class MusicService :
         @Player.State playbackState: Int,
     ) {
         super.onPlaybackStateChanged(playbackState)
+        signalPlaybackFadeStateChanged()
 
         updateHistoryTrackingPlaybackState()
         if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
+            if (microFadeController.isFadingOutToPauseOrStop) {
+                val wasStop = microFadeController.phase == app.vibra.playback.AudioFadePhase.FADING_OUT_TO_STOP
+                microFadeController.cancel { applyEffectiveVolumeImmediately() }
+                player.playWhenReady = false
+                if (wasStop) {
+                    player.stop()
+                }
+            } else if (microFadeController.phase == app.vibra.playback.AudioFadePhase.FADING_IN) {
+                microFadeController.cancel { applyEffectiveVolumeImmediately() }
+            }
             if (playbackState == Player.STATE_ENDED) {
                 persistCurrentPodcastProgress(forceCompleted = true)
             } else {
@@ -6165,8 +6486,11 @@ class MusicService :
         reason: Int,
     ) {
         super.onPlayWhenReadyChanged(playWhenReady, reason)
+        signalPlaybackFadeStateChanged()
         if (playWhenReady) {
             audioFocusState.onPlaybackResumed()
+        } else if (microFadeController.isFadingIn || microFadeController.isFadingOutToPauseOrStop) {
+            microFadeController.cancel { applyEffectiveVolumeImmediately() }
         }
         // Vibra: ignore programmatic pauses initiated for transient/delayed audio focus loss.
         val isUserPause =
@@ -6210,6 +6534,7 @@ class MusicService :
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
         super.onIsPlayingChanged(isPlaying)
+        signalPlaybackFadeStateChanged()
         if (!isPlaying) {
             persistCurrentPodcastProgress(forceCompleted = false)
         } else {
@@ -8057,14 +8382,7 @@ class MusicService :
             "moe.rukamori.archivetune.WIDGET_PLAY_PAUSE" -> {
                 // Vibra: harden background toggle from official widgets (prepare if idle, guard empty queue).
                 if (player.mediaItemCount > 0) {
-                    if (player.isPlaying) {
-                        player.pause()
-                    } else {
-                        if (player.playbackState == Player.STATE_IDLE) {
-                            player.prepare()
-                        }
-                        player.play()
-                    }
+                    togglePlayPauseWithMicroFade()
                 }
             }
 
@@ -8126,7 +8444,26 @@ class MusicService :
 
         ensureScopesActive()
         scope.launch(Dispatchers.IO) {
+            val blockedIds = loadBlockedArtistIds()
+            val blockedNames =
+                runCatching { database.algo.blockedArtistNames().mapTo(HashSet()) { it.name } }
+                    .getOrDefault(emptySet())
             val dbSong = runCatching { database.song(songId).first() }.getOrNull()
+            val normalizedBlockedNames =
+                app.vibra.widget.VibraQuickPicksSelector.normalizeBlockedArtistNames(blockedNames)
+            val isBlocked =
+                if (dbSong != null && dbSong.artists.isNotEmpty()) {
+                    dbSong.artists.any { it.blockedAt != null || it.id in blockedIds }
+                } else {
+                    app.vibra.widget.VibraQuickPicksSelector.isArtistNameBlocked(fallbackArtist, normalizedBlockedNames)
+                }
+            if (isBlocked) {
+                app.vibra.widget.VibraQuickPicksWidgetUpdater.onBlockedArtistsChanged(applicationContext)
+                withContext(Dispatchers.Main) {
+                    scheduleStopIfIdle()
+                }
+                return@launch
+            }
             val queue: Queue =
                 if (dbSong != null && dbSong.song.isLocal) {
                     ListQueue(
@@ -8167,10 +8504,37 @@ class MusicService :
     private fun handleWidgetPlayQuickPicksShuffle() {
         ensureScopesActive()
         scope.launch(Dispatchers.IO) {
+            val blockedIds = loadBlockedArtistIds()
+            val blockedNames =
+                runCatching { database.algo.blockedArtistNames().mapTo(HashSet()) { it.name } }
+                    .getOrDefault(emptySet())
             val snapshot = app.vibra.widget.VibraQuickPicksStore.getSnapshot(applicationContext)
-            val shuffledItems = snapshot.items.shuffled()
+            val dbSongsById =
+                if (snapshot.items.isNotEmpty()) {
+                    runCatching { database.getSongsByIds(snapshot.items.map { it.songId }).associateBy { it.id } }
+                        .getOrDefault(emptyMap())
+                } else {
+                    emptyMap()
+                }
+            val allowedSnapshotItems =
+                snapshot.items.filterNot { item ->
+                    val dbSong = dbSongsById[item.songId]
+                    dbSong?.artists?.any { it.blockedAt != null || it.id in blockedIds } == true ||
+                        app.vibra.widget.VibraQuickPicksSelector.isWidgetItemBlocked(item, blockedIds, blockedNames)
+                }
+            val shuffledItems = allowedSnapshotItems.shuffled()
             if (shuffledItems.isEmpty()) {
-                val fallbackSongs = runCatching { database.quickPicks().first().shuffled().take(12) }.getOrDefault(emptyList())
+                val fallbackSongs =
+                    runCatching {
+                        database
+                            .quickPicks()
+                            .first()
+                            .filter { song ->
+                                !song.song.isPodcast &&
+                                    song.artists.none { it.blockedAt != null || it.id in blockedIds }
+                            }.shuffled()
+                            .take(12)
+                    }.getOrDefault(emptyList())
                 if (fallbackSongs.isEmpty()) {
                     withContext(Dispatchers.Main) {
                         // Vibra: schedule idle stop when Quick Picks pool and DB fallback are both empty.
@@ -8190,9 +8554,6 @@ class MusicService :
                 }
                 return@launch
             }
-            val dbSongsById =
-                runCatching { database.getSongsByIds(shuffledItems.map { it.songId }).associateBy { it.id } }
-                    .getOrDefault(emptyMap())
             val mediaItems =
                 shuffledItems.map { item ->
                     dbSongsById[item.songId]?.toMediaItem()
@@ -8204,7 +8565,12 @@ class MusicService :
                                     .split(",")
                                     .map(String::trim)
                                     .filter(String::isNotEmpty)
-                                    .map { MediaMetadata.Artist(id = null, name = it) },
+                                    .let { names ->
+                                        val alignedIds = item.artistIds.takeIf { it.size == names.size }
+                                        names.mapIndexed { idx, name ->
+                                            MediaMetadata.Artist(id = alignedIds?.get(idx), name = name)
+                                        }
+                                    },
                             duration = item.durationSec,
                             thumbnailUrl = item.artworkUrl ?: item.fallbackArtworkUrl,
                             album =

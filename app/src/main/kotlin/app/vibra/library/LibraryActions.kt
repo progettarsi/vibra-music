@@ -333,27 +333,47 @@ class LibraryActions internal constructor(
         allowDuplicates: Boolean = false,
         suppressSpotifyHook: Boolean = false,
         prependToTop: Boolean = true,
+        adoptIfReadOnly: Boolean = false,
     ): Result<List<String>> = localResult {
         mutate {
-            val playlist = requireNotNull(getPlaylistById(id)).playlist
-            check(playlist.isEditable)
-            val edit = playlistEditFor(playlist, ADD)
+            val stored = requireNotNull(getPlaylistById(id)).playlist
+            if (!adoptIfReadOnly) {
+                check(stored.isEditable)
+            }
             val existing = playlistEntries(id)
             val present = existing.mapTo(mutableSetOf()) { it.songId }
             // Guardrail: never persist unresolved `hybridtrk:` IDs inside local playlists.
             val safeSongIds = songIds.filterNot { app.vibra.hybrid.HybridIds.isAnyHybridId(it) }
             val songs = if (allowDuplicates) safeSongIds else safeSongIds.filter { present.add(it) }
             if (songs.isEmpty()) return@mutate emptyList()
+            val wasAdopted = !stored.isEditable && adoptIfReadOnly
+            val playlist =
+                if (wasAdopted) {
+                    adoptReadOnlyPlaylistAsLocalInTx(
+                        dao = this,
+                        playlist = stored,
+                        nowTime = LocalDateTime.now(),
+                        completedAt = now(),
+                        pendingContinuations = pendingContinuations,
+                        enqueuePlaylistUnbookmark = { remoteId, localId ->
+                            enqueue(PLAYLIST, remoteId, localId, false)
+                        },
+                    )
+                } else {
+                    stored
+                }
+            val effectiveExisting = if (wasAdopted) playlistEntries(id) else existing
+            val edit = playlistEditFor(playlist, ADD)
             val metadataById = metadata.associateBy { it.id }
-            val firstExisting = existing.firstOrNull()
+            val firstExisting = effectiveExisting.firstOrNull()
             val moveEdit = if (prependToTop && edit != null && firstExisting != null) playlistEditFor(playlist, MOVE) else null
             if (prependToTop) {
-                existing.forEachIndexed { index, entry ->
+                effectiveExisting.forEachIndexed { index, entry ->
                     val shifted = index + songs.size
                     if (entry.position != shifted) update(entry.copy(position = shifted))
                 }
             }
-            var appendPosition = (existing.maxOfOrNull { it.position } ?: -1) + 1
+            var appendPosition = (effectiveExisting.maxOfOrNull { it.position } ?: -1) + 1
             songs.forEachIndexed { index, songId ->
                 if (getSongById(songId) == null) insert(requireNotNull(metadataById[songId]))
                 val isLocalSong = getSongById(songId)?.song?.isLocal == true
@@ -1038,6 +1058,8 @@ class LibraryActions internal constructor(
                                 current.rejected ||
                                 playlist?.id != mutation.localId ||
                                 playlist.bookmarkedAt == null ||
+                                playlist.browseId == null ||
+                                !matchesNormalizedPlaylistBrowseId(playlist.browseId, normalizedId) ||
                                 protectsPlaylistEdit(playlist.id, normalizedId, now() - PROPAGATION_MILLIS)
                             ) {
                                 return@withTransaction false
@@ -1173,6 +1195,55 @@ internal suspend fun clearPendingPlaylistContentsInTx(
         cleared++
     }
     return cleared
+}
+
+/**
+ * Atomically converts a read-only playlist (e.g. a shared YouTube playlist saved via link)
+ * into an editable local playlist saved in the user's library, detaching remote YouTube bindings
+ * (`browseId`, `setVideoId`, pending `LOCAL_CONTENTS`) and unfollowing the shared remote playlist
+ * so subsequent YTM syncs do not recreate a read-only duplicate.
+ */
+internal suspend fun adoptReadOnlyPlaylistAsLocalInTx(
+    dao: moe.rukamori.archivetune.db.DatabaseDao,
+    playlist: PlaylistEntity,
+    nowTime: LocalDateTime,
+    completedAt: Long,
+    pendingContinuations: MutableMap<String, String>,
+    enqueuePlaylistUnbookmark: suspend (remoteId: String, localId: String) -> Unit,
+): PlaylistEntity {
+    if (playlist.isEditable) return playlist
+    val oldBrowseId = playlist.browseId
+    val normalizedOldBrowseId = oldBrowseId?.let(::normalizeRemotePlaylistBrowseId)?.takeIf { it.isNotBlank() }
+    clearPendingPlaylistContentsInTx(
+        dao = dao,
+        playlistId = playlist.id,
+        browseId = oldBrowseId,
+        pendingContinuations = pendingContinuations,
+        completedAt = completedAt,
+    )
+    if (!playlist.isLocal && normalizedOldBrowseId != null && playlist.bookmarkedAt != null) {
+        enqueuePlaylistUnbookmark(normalizedOldBrowseId, playlist.id)
+    }
+    dao.playlistEntries(playlist.id).forEach { entry ->
+        if (entry.setVideoId != null) {
+            dao.update(entry.copy(setVideoId = null))
+        }
+    }
+    val adopted =
+        playlist.copy(
+            browseId = null,
+            isEditable = true,
+            bookmarkedAt = playlist.bookmarkedAt ?: nowTime,
+            isAutoSync = false,
+            remoteSongCount = null,
+            playEndpointParams = null,
+            shuffleEndpointParams = null,
+            radioEndpointParams = null,
+            isHidden = false,
+            lastUpdateTime = nowTime,
+        )
+    dao.update(adopted)
+    return adopted
 }
 
 internal fun normalizeRemotePlaylistBrowseId(rawId: String): String =

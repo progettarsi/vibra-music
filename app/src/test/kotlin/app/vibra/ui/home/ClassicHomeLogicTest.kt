@@ -236,6 +236,73 @@ class ClassicHomeLogicTest {
     }
 
     @Test
+    fun carouselTitleSlotsAndRowHeightPreventVerticalJumpOnLongTitles() {
+        assertTrue(ClassicHomeLogic.isCircularArtistCard(MediaCardKind.Artist, circular = true, playable = false))
+        assertTrue(ClassicHomeLogic.isCircularArtistCard(MediaCardKind.Artist, circular = false, playable = false))
+        assertFalse(ClassicHomeLogic.isCircularArtistCard(MediaCardKind.Artist, circular = false, playable = true))
+        assertFalse(ClassicHomeLogic.isCircularArtistCard(MediaCardKind.Song, circular = false, playable = true))
+
+        assertEquals(1, ClassicHomeLogic.carouselTitleSlotLines(allCircularArtists = true))
+        assertEquals(2, ClassicHomeLogic.carouselTitleSlotLines(allCircularArtists = false))
+
+        // At 1.0x font scale: cover 140 + gap 8 + 2*17 + gap 2 + max(14.5, 11.5) + slack 3 = 201.5 dp
+        val twoLineHeight =
+            ClassicHomeLogic.computeCarouselRowHeightDp(
+                coverSizeDp = 140f,
+                coverToTitleGapDp = 8f,
+                titleLineHeightDp = 17f,
+                titleSlotLines = 2,
+                titleToSubtitleGapDp = 2f,
+                subtitleLineHeightDp = 14.5f,
+                microIconSizeDp = 11.5f,
+                verticalSlackDp = 3f,
+            )
+        assertEquals(201.5f, twoLineHeight, 0.001f)
+
+        // Artist-only carousel saves one full title line (17 dp) without dead whitespace
+        val artistOnlyHeight =
+            ClassicHomeLogic.computeCarouselRowHeightDp(
+                coverSizeDp = 140f,
+                coverToTitleGapDp = 8f,
+                titleLineHeightDp = 17f,
+                titleSlotLines = 1,
+                titleToSubtitleGapDp = 2f,
+                subtitleLineHeightDp = 14.5f,
+                microIconSizeDp = 11.5f,
+                verticalSlackDp = 3f,
+            )
+        assertEquals(184.5f, artistOnlyHeight, 0.001f)
+
+        // Scaled font (1.5x) expands text budget proportionally while preserving cover + gaps
+        val scaledHeight =
+            ClassicHomeLogic.computeCarouselRowHeightDp(
+                coverSizeDp = 140f,
+                coverToTitleGapDp = 8f,
+                titleLineHeightDp = 17f * 1.5f,
+                titleSlotLines = 2,
+                titleToSubtitleGapDp = 2f,
+                subtitleLineHeightDp = 14.5f * 1.5f,
+                microIconSizeDp = 11.5f,
+                verticalSlackDp = 3f,
+            )
+        assertEquals(140f + 8f + 51f + 2f + 21.75f + 3f, scaledHeight, 0.001f)
+
+        // Small font scale where subtitle text < micro-icon clamps subtitle row height to icon size
+        val smallFontHeight =
+            ClassicHomeLogic.computeCarouselRowHeightDp(
+                coverSizeDp = 140f,
+                coverToTitleGapDp = 8f,
+                titleLineHeightDp = 11f,
+                titleSlotLines = 0, // clamped to 1
+                titleToSubtitleGapDp = 2f,
+                subtitleLineHeightDp = 9f,
+                microIconSizeDp = 11.5f,
+                verticalSlackDp = 3f,
+            )
+        assertEquals(140f + 8f + 11f + 2f + 11.5f + 3f, smallFontHeight, 0.001f)
+    }
+
+    @Test
     fun staticGuardVerifiesClassicHomeUsesHardwareShapesCleanCoversAndBottomPadding() {
         val root =
             listOf(File("src/main/kotlin"), File("app/src/main/kotlin"))
@@ -260,6 +327,10 @@ class ClassicHomeLogicTest {
         assertTrue(
             "VibraClassicHome must use hardware-analytic VibraShapes.HomeSmallCard and bottomPadding + 32.dp",
             classicCode.contains("VibraShapes.HomeSmallCard") && classicCode.contains("bottom = bottomPadding + 32.dp"),
+        )
+        assertTrue(
+            "VibraClassicHome carousels must lock LazyRow height via computeCarouselRowHeightDp to prevent section jumps on long titles",
+            classicCode.contains("computeCarouselRowHeightDp(") && classicCode.contains(".height(carouselRowHeight)"),
         )
     }
 }

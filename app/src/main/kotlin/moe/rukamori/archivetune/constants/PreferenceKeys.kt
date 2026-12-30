@@ -185,6 +185,9 @@ val AudioNormalizationKey = booleanPreferencesKey("audioNormalization")
 val CrossfadeEnabledKey = booleanPreferencesKey("crossfadeEnabled")
 val CrossfadeDurationKey = floatPreferencesKey("crossfadeDuration")
 val CrossfadeGaplessKey = booleanPreferencesKey("crossfadeGapless")
+// Vibra: smooth audio fade-in/fade-out on playback start, resume, pause, and stop (default ON, 1.5s).
+val PlaybackFadeEnabledKey = booleanPreferencesKey("playbackFadeEnabled")
+val PlaybackFadeDurationKey = floatPreferencesKey("playbackFadeDuration")
 val AutoDjEnabledKey = booleanPreferencesKey("autoDjEnabled")
 val AutoDjStyleKey = stringPreferencesKey("autoDjStyle") // Vibra: Auto DJ mixing personality
 val TransitionSectionsKey = stringSetPreferencesKey("transitionSections")

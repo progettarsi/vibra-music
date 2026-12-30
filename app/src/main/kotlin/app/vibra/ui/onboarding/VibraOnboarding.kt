@@ -141,7 +141,6 @@ import moe.rukamori.archivetune.utils.rememberPreference
 /** Plain mutable anchor holder (zero Compose recompositions when layout bounds update). */
 private class OnboardingBoundsHolder {
     var welcomeLogoBounds: Rect? = null
-    var letsGoBounds: Rect? = null
 }
 
 /**
@@ -151,7 +150,7 @@ private class OnboardingBoundsHolder {
  * 2. Import      -> YouTube Music, Spotify, Restore from backup + adaptive Skip / Continue CTA
  * 3. Permissions -> Optional Notifications + Music on this phone switches (with Settings & ON_RESUME sync)
  * 4. ChooseHome  -> Side-by-side "vibra" vs "Classic" wireframes (synced with DataStore HomeStyleKey)
- * 5. HowItWorks  -> Dynamic Card 1 (VIBRA vs Classic) + Card 2 (3-module Dock) + "▶ Let's go" morph
+ * 5. HowItWorks  -> Dynamic Card 1 (VIBRA vs Classic) + Card 2 (3-module Dock) + "→ Let's go" calm Home reveal
  */
 @Composable
 fun VibraOnboarding(
@@ -161,9 +160,7 @@ fun VibraOnboarding(
     onFinished: () -> Unit,
     modifier: Modifier = Modifier,
     onRestoreBackup: () -> Unit = {},
-    onLaunchHome: (startBounds: Rect?, target: OnboardingMorphTarget, homeStyle: HomeStyle) -> Unit = { _, _, _ ->
-        onFinished()
-    },
+    onLaunchHome: () -> Unit = onFinished,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -503,12 +500,11 @@ fun VibraOnboarding(
                         }
                         OnboardingStep.HowItWorks -> {
                             savedHomeStyle = state.selectedHomeStyle.name
-                            onLaunchHome(boundsHolder.letsGoBounds, state.launchMorphTarget, state.selectedHomeStyle)
+                            onLaunchHome()
                         }
                         else -> viewModel.next()
                     }
                 },
-                onLetsGoBounds = { rect -> boundsHolder.letsGoBounds = rect },
                 modifier =
                     Modifier.graphicsLayer {
                         if (state.step == OnboardingStep.Welcome && introPhase != OnboardingIntroPhase.Completed) {
@@ -1802,7 +1798,6 @@ private fun OnboardingBottomBar(
     interactive: Boolean,
     onSkipImport: () -> Unit,
     onPrimary: () -> Unit,
-    onLetsGoBounds: (Rect) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = VibraTheme.colors
@@ -1872,24 +1867,11 @@ private fun OnboardingBottomBar(
                 } else {
                     stringResource(R.string.vibra_onboarding_continue)
                 }
-            val icon = if (isLaunch) VibraIcons.Play else VibraIcons.ArrowRight
             VibraPrimaryWhiteButton(
                 text = label,
                 onClick = { if (interactive) onPrimary() },
-                icon = icon,
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (isLaunch) {
-                                Modifier.onGloballyPositioned { coords ->
-                                    val rect = coords.boundsInRoot()
-                                    if (!rect.isEmpty) onLetsGoBounds(rect)
-                                }
-                            } else {
-                                Modifier
-                            },
-                        ),
+                icon = VibraIcons.ArrowRight,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }

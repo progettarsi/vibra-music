@@ -18,6 +18,7 @@ data class QuickPickWidgetItem(
     val songId: String,
     val title: String,
     val artist: String,
+    val artistIds: List<String> = emptyList(),
     val artworkUrl: String? = null,
     val fallbackArtworkUrl: String? = null,
     val albumId: String? = null,

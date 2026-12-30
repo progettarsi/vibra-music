@@ -28,8 +28,32 @@ import androidx.media3.common.util.UnstableApi
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class MediaSessionNavigationPlayer(
     player: Player,
+    private val onPlayCommand: (() -> Unit)? = null,
+    private val onPauseCommand: (() -> Unit)? = null,
+    private val onStopCommand: (() -> Unit)? = null,
+    private val onSetPlayWhenReadyCommand: ((Boolean) -> Unit)? = null,
 ) : ForwardingPlayer(player) {
     private val listeners = mutableListOf<NavigationCommandsListener>()
+
+    override fun play() {
+        val handler = onPlayCommand
+        if (handler != null) handler() else super.play()
+    }
+
+    override fun pause() {
+        val handler = onPauseCommand
+        if (handler != null) handler() else super.pause()
+    }
+
+    override fun stop() {
+        val handler = onStopCommand
+        if (handler != null) handler() else super.stop()
+    }
+
+    override fun setPlayWhenReady(playWhenReady: Boolean) {
+        val handler = onSetPlayWhenReadyCommand
+        if (handler != null) handler(playWhenReady) else super.setPlayWhenReady(playWhenReady)
+    }
 
     override fun addListener(listener: Player.Listener) {
         if (listeners.any { it.listener === listener }) return

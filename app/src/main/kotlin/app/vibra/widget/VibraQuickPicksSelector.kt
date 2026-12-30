@@ -5,6 +5,7 @@
 
 package app.vibra.widget
 
+import app.vibra.metadata.MetadataNormalization
 import java.util.Locale
 
 /**
@@ -15,6 +16,7 @@ internal data class QuickPickCandidate(
     val songId: String,
     val title: String,
     val artist: String,
+    val artistIds: Set<String> = emptySet(),
     val primaryArtistKey: String? = null,
     val artworkUrl: String? = null,
     val fallbackArtworkUrl: String? = null,
@@ -36,6 +38,53 @@ internal object VibraQuickPicksSelector {
 
     private val NON_ALNUM_REGEX = Regex("[^\\p{L}\\p{Nd}]+")
     private val PAREN_SUFFIX_REGEX = Regex("\\s*[\\(\\[](?:feat\\.?|ft\\.?|official|remaster|live|audio|video|lyrics).*?[\\)\\]]", RegexOption.IGNORE_CASE)
+    private val ARTIST_SPLIT_REGEX = Regex("\\s*(?:,|;|\\b(?:feat|ft)(?:\\.|\\b))\\s*", RegexOption.IGNORE_CASE)
+
+    fun normalizeBlockedArtistNames(blockedArtistNames: Collection<String>): Set<String> {
+        if (blockedArtistNames.isEmpty()) return emptySet()
+        return blockedArtistNames
+            .asSequence()
+            .map(MetadataNormalization::normalizeArtist)
+            .filter(String::isNotEmpty)
+            .toSet()
+    }
+
+    fun isArtistNameBlocked(
+        artistLine: String,
+        normalizedBlockedNames: Set<String>,
+    ): Boolean {
+        if (normalizedBlockedNames.isEmpty() || artistLine.isBlank()) return false
+        val full = MetadataNormalization.normalizeArtist(artistLine)
+        if (full.isNotEmpty() && full in normalizedBlockedNames) return true
+        return ARTIST_SPLIT_REGEX.split(artistLine).any { part ->
+            val norm = MetadataNormalization.normalizeArtist(part)
+            norm.isNotEmpty() && norm in normalizedBlockedNames
+        }
+    }
+
+    fun isCandidateBlocked(
+        candidate: QuickPickCandidate,
+        blockedArtistIds: Set<String>,
+        normalizedBlockedNames: Set<String>,
+    ): Boolean {
+        if (candidate.hasBlockedArtist) return true
+        if (blockedArtistIds.isNotEmpty()) {
+            if (candidate.artistIds.any { it in blockedArtistIds }) return true
+            val primary = candidate.primaryArtistKey?.trim()
+            if (!primary.isNullOrEmpty() && primary in blockedArtistIds) return true
+        }
+        return isArtistNameBlocked(candidate.artist, normalizedBlockedNames)
+    }
+
+    fun isWidgetItemBlocked(
+        item: QuickPickWidgetItem,
+        blockedArtistIds: Set<String>,
+        blockedArtistNames: Collection<String> = emptySet(),
+    ): Boolean {
+        if (blockedArtistIds.isNotEmpty() && item.artistIds.any { it in blockedArtistIds }) return true
+        val normalizedBlockedNames = normalizeBlockedArtistNames(blockedArtistNames)
+        return isArtistNameBlocked(item.artist, normalizedBlockedNames)
+    }
 
     /**
      * Filters invalid/podcast/blocked candidates, deduplicates by [songId] and normalized
@@ -50,9 +99,12 @@ internal object VibraQuickPicksSelector {
         maxCount: Int = DEFAULT_POOL_LIMIT,
         maxPerArtist: Int = DEFAULT_MAX_PER_ARTIST,
         previousCacheBySongId: Map<String, Pair<String?, String?>> = emptyMap(),
+        blockedArtistIds: Set<String> = emptySet(),
+        blockedArtistNames: Set<String> = emptySet(),
     ): List<QuickPickWidgetItem> {
         if (candidates.isEmpty() || maxCount <= 0) return emptyList()
 
+        val normalizedBlockedNames = normalizeBlockedArtistNames(blockedArtistNames)
         val seenIds = HashSet<String>(candidates.size)
         val seenTrackKeys = HashSet<String>(candidates.size)
         val artistCounts = HashMap<String, Int>()
@@ -63,7 +115,7 @@ internal object VibraQuickPicksSelector {
             val id = candidate.songId.trim()
             val title = candidate.title.trim()
             if (id.isEmpty() || title.isEmpty()) continue
-            if (candidate.isPodcast || candidate.hasBlockedArtist) continue
+            if (candidate.isPodcast || isCandidateBlocked(candidate, blockedArtistIds, normalizedBlockedNames)) continue
             if (!seenIds.add(id)) continue
 
             val artist = candidate.artist.trim()
@@ -90,6 +142,13 @@ internal object VibraQuickPicksSelector {
                     songId = id,
                     title = title,
                     artist = artist,
+                    artistIds =
+                        candidate.artistIds
+                            .asSequence()
+                            .map(String::trim)
+                            .filter(String::isNotEmpty)
+                            .distinct()
+                            .toList(),
                     artworkUrl = resolvedArtwork,
                     fallbackArtworkUrl = resolvedFallback,
                     albumId = candidate.albumId?.trim()?.takeIf { it.isNotEmpty() },

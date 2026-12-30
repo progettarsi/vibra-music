@@ -7,6 +7,10 @@
 
 package moe.rukamori.archivetune.extensions
 
+import moe.rukamori.archivetune.db.entities.Album
+import moe.rukamori.archivetune.db.entities.Artist
+import moe.rukamori.archivetune.db.entities.LocalItem
+import moe.rukamori.archivetune.db.entities.Song
 import moe.rukamori.archivetune.innertube.models.AlbumItem
 import moe.rukamori.archivetune.innertube.models.ArtistItem
 import moe.rukamori.archivetune.innertube.models.EpisodeItem
@@ -15,6 +19,18 @@ import moe.rukamori.archivetune.innertube.models.PodcastItem
 import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.innertube.models.YTItem
 import moe.rukamori.archivetune.innertube.pages.BrowseResult
+import moe.rukamori.archivetune.innertube.pages.HomePage
+
+fun LocalItem.hasBlockedArtist(blockedArtistIds: Set<String> = emptySet()): Boolean =
+    when (this) {
+        is Song -> artists.any { it.blockedAt != null || it.id in blockedArtistIds }
+        is Album -> artists.any { it.blockedAt != null || it.id in blockedArtistIds }
+        is Artist -> artist.blockedAt != null || artist.id in blockedArtistIds
+        else -> false
+    }
+
+fun <T : LocalItem> List<T>.filterBlockedLocalArtists(blockedArtistIds: Set<String> = emptySet()): List<T> =
+    filterNot { it.hasBlockedArtist(blockedArtistIds) }
 
 fun <T : YTItem> List<T>.filterBlockedArtists(blockedArtistIds: Set<String>): List<T> {
     if (blockedArtistIds.isEmpty()) return this
@@ -29,6 +45,29 @@ fun <T : YTItem> List<T>.filterBlockedArtists(blockedArtistIds: Set<String>): Li
             is EpisodeItem -> item.podcast?.id !in blockedArtistIds
         }
     }
+}
+
+fun HomePage.Section.filterBlockedArtists(blockedArtistIds: Set<String>): HomePage.Section {
+    if (blockedArtistIds.isEmpty()) return this
+    val filteredItems = items.filterBlockedArtists(blockedArtistIds)
+    if (featuredCards.isEmpty()) {
+        return copy(items = filteredItems)
+    }
+    val visibleIds = filteredItems.mapTo(mutableSetOf(), YTItem::id)
+    return copy(
+        items = filteredItems,
+        featuredCards = featuredCards.map { card -> card.copy(itemIds = card.itemIds.filter(visibleIds::contains)) },
+    )
+}
+
+fun HomePage.filterBlockedArtists(blockedArtistIds: Set<String>): HomePage {
+    if (blockedArtistIds.isEmpty()) return this
+    return copy(
+        sections =
+            sections
+                .map { section -> section.filterBlockedArtists(blockedArtistIds) }
+                .filter { section -> section.items.isNotEmpty() || section.featuredCards.isNotEmpty() },
+    )
 }
 
 fun BrowseResult.filterBlockedArtists(blockedArtistIds: Set<String>): BrowseResult {

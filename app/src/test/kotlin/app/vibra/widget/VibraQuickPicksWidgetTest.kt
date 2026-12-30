@@ -5,6 +5,12 @@
 
 package app.vibra.widget
 
+import java.time.LocalDateTime
+import moe.rukamori.archivetune.db.entities.ArtistEntity
+import moe.rukamori.archivetune.db.entities.Song
+import moe.rukamori.archivetune.db.entities.SongEntity
+import moe.rukamori.archivetune.innertube.models.Artist
+import moe.rukamori.archivetune.innertube.models.SongItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -393,5 +399,164 @@ class VibraQuickPicksWidgetTest {
                 unionIds.toSet(),
             )
         }
+    }
+
+    // ── Blocked Artists Filtering (Issue #32) ────────────────────────────────
+
+    @Test
+    fun `pool filters stale cached candidates by blockedArtistIds across primary and featured artists`() {
+        val candidates =
+            listOf(
+                // Simulates cached externalHomeCandidates / previousSnapshot item captured BEFORE artist was blocked
+                QuickPickCandidate(
+                    songId = "s_primary_blocked",
+                    title = "Primary Blocked",
+                    artist = "Blocked Artist",
+                    artistIds = setOf("UC_blocked"),
+                    primaryArtistKey = "UC_blocked",
+                    hasBlockedArtist = false,
+                ),
+                QuickPickCandidate(
+                    songId = "s_featured_blocked",
+                    title = "Featured Blocked",
+                    artist = "Good Artist, Blocked Artist",
+                    artistIds = setOf("UC_good", "UC_blocked"),
+                    primaryArtistKey = "UC_good",
+                    hasBlockedArtist = false,
+                ),
+                QuickPickCandidate(
+                    songId = "s_allowed",
+                    title = "Clean Track",
+                    artist = "Good Artist",
+                    artistIds = setOf("UC_good"),
+                    primaryArtistKey = "UC_good",
+                    hasBlockedArtist = false,
+                ),
+            )
+
+        val pool =
+            VibraQuickPicksSelector.buildQuickPickPool(
+                candidates = candidates,
+                blockedArtistIds = setOf("UC_blocked"),
+            )
+
+        assertEquals(listOf("s_allowed"), pool.map { it.songId })
+        assertEquals(listOf("UC_good"), pool.first().artistIds)
+    }
+
+    @Test
+    fun `pool filters legacy candidates without artistIds by normalized blockedArtistNames without false positives`() {
+        val candidates =
+            listOf(
+                QuickPickCandidate(songId = "s_exact", title = "Track 1", artist = "Beyoncé"),
+                QuickPickCandidate(songId = "s_collab", title = "Track 2", artist = "Daft Punk, Bad Bunny"),
+                QuickPickCandidate(songId = "s_feat", title = "Track 3", artist = "Daft Punk feat. Bad Bunny"),
+                QuickPickCandidate(songId = "s_duo", title = "Sound of Silence", artist = "Simon & Garfunkel"),
+                QuickPickCandidate(songId = "s_ok", title = "Around the World", artist = "Daft Punk"),
+            )
+
+        val pool =
+            VibraQuickPicksSelector.buildQuickPickPool(
+                candidates = candidates,
+                blockedArtistNames = setOf("Beyonce", "Bad Bunny", "Simon"),
+            )
+
+        assertEquals(listOf("s_duo", "s_ok"), pool.map { it.songId })
+    }
+
+    @Test
+    fun `blocking every artist in candidates yields empty pool so widget clears stale tiles`() {
+        val candidates =
+            listOf(
+                QuickPickCandidate(
+                    songId = "s1",
+                    title = "Track 1",
+                    artist = "Blocked Artist",
+                    artistIds = setOf("UC_blocked"),
+                ),
+            )
+
+        val pool =
+            VibraQuickPicksSelector.buildQuickPickPool(
+                candidates = candidates,
+                blockedArtistIds = setOf("UC_blocked"),
+            )
+
+        assertTrue(pool.isEmpty())
+    }
+
+    @Test
+    fun `snapshot round-trips artistIds and remains backwards-compatible with legacy JSON missing artistIds`() {
+        val withIds =
+            QuickPicksWidgetSnapshot(
+                items =
+                    listOf(
+                        QuickPickWidgetItem(
+                            songId = "trk_1",
+                            title = "Starboy",
+                            artist = "The Weeknd, Daft Punk",
+                            artistIds = listOf("UC_weeknd", "UC_daft"),
+                        ),
+                    ),
+            )
+        val decodedWithIds = VibraQuickPicksStore.decodeSnapshot(VibraQuickPicksStore.encodeSnapshot(withIds))
+        assertEquals(listOf("UC_weeknd", "UC_daft"), decodedWithIds.items.first().artistIds)
+
+        val legacyJson =
+            """{"items":[{"songId":"legacy_1","title":"Legacy Track","artist":"Blocked Artist"}]}"""
+        val decodedLegacy = VibraQuickPicksStore.decodeSnapshot(legacyJson)
+        assertEquals(1, decodedLegacy.items.size)
+        assertTrue(decodedLegacy.items.first().artistIds.isEmpty())
+        assertTrue(
+            VibraQuickPicksSelector.isWidgetItemBlocked(
+                item = decodedLegacy.items.first(),
+                blockedArtistIds = emptySet(),
+                blockedArtistNames = setOf("Blocked Artist"),
+            ),
+        )
+        assertTrue(
+            VibraQuickPicksSelector.isWidgetItemBlocked(
+                item = decodedWithIds.items.first(),
+                blockedArtistIds = setOf("UC_daft"),
+            ),
+        )
+        assertFalse(
+            VibraQuickPicksSelector.isWidgetItemBlocked(
+                item = decodedWithIds.items.first(),
+                blockedArtistIds = setOf("UC_other"),
+                blockedArtistNames = setOf("Someone Else"),
+            ),
+        )
+    }
+
+    @Test
+    fun `repository candidate mappers populate artistIds and blocked flags for SongItem and local Song`() {
+        val songItem =
+            SongItem(
+                id = "yt_1",
+                title = "Collab",
+                artists = listOf(Artist("Allowed", "UC_ok"), Artist("Blocked", "UC_blk")),
+                thumbnail = "https://img.test/yt_1.jpg",
+            )
+        val fromRemote =
+            VibraQuickPicksRepository.candidatesFromSongItems(
+                items = listOf(songItem),
+                blockedArtistIds = setOf("UC_blk"),
+            )
+        assertEquals(setOf("UC_ok", "UC_blk"), fromRemote.single().artistIds)
+        assertTrue(fromRemote.single().hasBlockedArtist)
+
+        val localSong =
+            Song(
+                song = SongEntity(id = "loc_1", title = "Local Collab", duration = 200),
+                artists =
+                    listOf(
+                        ArtistEntity(id = "UC_ok", name = "Allowed"),
+                        ArtistEntity(id = "UC_blk", name = "Blocked", blockedAt = LocalDateTime.of(2026, 1, 1, 0, 0)),
+                    ),
+            )
+        val fromLocal = VibraQuickPicksRepository.candidatesFromSongs(listOf(localSong))
+        assertEquals(setOf("UC_ok", "UC_blk"), fromLocal.single().artistIds)
+        assertTrue(fromLocal.single().hasBlockedArtist)
     }
 }

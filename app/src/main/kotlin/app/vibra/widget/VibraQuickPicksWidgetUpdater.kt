@@ -65,6 +65,7 @@ object VibraQuickPicksWidgetUpdater {
 
     private val homeUpdateJob = AtomicReference<Job?>(null)
     private val playbackUpdateJob = AtomicReference<Job?>(null)
+    private val blockedArtistsUpdateJob = AtomicReference<Job?>(null)
 
     fun hasInstalledWidgets(context: Context): Boolean {
         val manager = AppWidgetManager.getInstance(context) ?: return false
@@ -111,6 +112,45 @@ object VibraQuickPicksWidgetUpdater {
                 )
             }
         homeUpdateJob.getAndSet(nextJob)?.cancel()
+    }
+
+    /**
+     * Called when an artist is blocked or unblocked so the Quick Picks speed-dial widget and its
+     * persisted offline snapshot immediately drop newly blocked artists without waiting for the
+     * 15-minute cooldown.
+     */
+    fun onBlockedArtistsChanged(context: Context) {
+        val appContext = context.applicationContext
+        val nextJob =
+            scope.launch(Dispatchers.IO) {
+                cachedSnapshot = null
+                if (hasInstalledWidgets(appContext)) {
+                    refreshWidgets(
+                        context = appContext,
+                        forceReloadPool = true,
+                        rotate = false,
+                    )
+                } else {
+                    renderMutex.withLock {
+                        cachedSnapshot = null
+                        val stored = VibraQuickPicksStore.getSnapshot(appContext)
+                        if (stored.items.isNotEmpty()) {
+                            val now = System.currentTimeMillis()
+                            val refreshed =
+                                VibraQuickPicksRepository.loadQuickPickPool(
+                                    context = appContext,
+                                    externalHomeCandidates = lastHomeCandidates,
+                                    previousSnapshot = stored,
+                                    nowMs = now,
+                                )
+                            val updated = stored.copy(items = refreshed, updatedAtMs = now)
+                            cachedSnapshot = updated
+                            VibraQuickPicksStore.saveSnapshot(appContext, updated)
+                        }
+                    }
+                }
+            }
+        blockedArtistsUpdateJob.getAndSet(nextJob)?.cancel()
     }
 
     /**
@@ -193,13 +233,11 @@ object VibraQuickPicksWidgetUpdater {
                         previousSnapshot = snapshot,
                         nowMs = now,
                     )
-                if (freshItems.isNotEmpty() || snapshot.items.isEmpty()) {
-                    snapshot =
-                        snapshot.copy(
-                            items = freshItems,
-                            updatedAtMs = now,
-                        )
-                }
+                snapshot =
+                    snapshot.copy(
+                        items = freshItems,
+                        updatedAtMs = now,
+                    )
             }
 
             if (rotate && snapshot.items.isNotEmpty()) {

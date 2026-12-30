@@ -51,6 +51,7 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.annotation.RequiresApi
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.ComposeView
 import androidx.core.graphics.Insets as CoreInsets
 import androidx.core.view.ViewCompat
@@ -791,8 +792,8 @@ class MainActivity : ComponentActivity() {
                         val vibraOnboarding: VibraOnboardingViewModel = hiltViewModel()
                         val backupRestoreViewModel: moe.rukamori.archivetune.viewmodels.BackupRestoreViewModel = hiltViewModel()
 
-                        // Silent background For You preload as soon as onboarding advances past Step 1
-                        // or connects/imports a source so Step 5 "▶ Let's go" can play immediately.
+                        // Silent background For You preview preload as soon as onboarding advances
+                        // past Step 1 or connects/imports a source so Home's For You block is ready.
                         LaunchedEffect(vibraOnboarding, homeViewModel, forYouViewModel) {
                             vibraOnboarding.state
                                 .map { it.forYouPreloadEpoch }
@@ -861,17 +862,12 @@ class MainActivity : ComponentActivity() {
                                         onSignInSpotify = { showOnboardingSpotify = true },
                                         onRestoreBackup = { restoreBackupLauncher.launch(arrayOf("*/*")) },
                                         onFinished = onboardingViewModel::complete,
-                                        onLaunchHome = { startBounds, target, _ ->
+                                        onLaunchHome = {
                                             val currentState = homeViewModel.screenState.value
-                                            val latestHomeUi =
-                                                (currentState as? moe.rukamori.archivetune.home.HomeScreenState.Success)?.uiState
                                             val homeReadyNow =
                                                 currentState !is moe.rukamori.archivetune.home.HomeScreenState.Loading
                                             coldStartBrandLoaderHandled = true
                                             onboardingViewModel.complete()
-                                            // Best-effort silent playback launch from preloaded For You session:
-                                            // never blocks entry into Home if anonymous, empty, or offline.
-                                            forYouViewModel.play(latestHomeUi, playbackFacade) {}
                                             val loaderActivated =
                                                 brandLoaderController.startOnboardingExit(
                                                     homeReadyNow = homeReadyNow,
@@ -881,10 +877,7 @@ class MainActivity : ComponentActivity() {
                                                 onboardingLaunchTransition.cancel()
                                             } else {
                                                 onboardingLaunchTransition.launch(
-                                                    startBounds = startBounds,
-                                                    target = target,
                                                     reducedMotion = onboardingReducedMotion,
-                                                    label = getString(R.string.vibra_onboarding_lets_go),
                                                 )
                                             }
                                         },
@@ -1078,6 +1071,14 @@ class MainActivity : ComponentActivity() {
                             modifier =
                                 Modifier
                                     .fillMaxSize()
+                                    .graphicsLayer {
+                                        val p = onboardingLaunchTransition.revealProgress.floatValue
+                                        if (p < 0.999f) {
+                                            val s = app.vibra.ui.onboarding.OnboardingRevealMath.homeScale(p)
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                    }
                                     .vibraSharedBlurSource(
                                         layer = modalBackdropBlur,
                                         enabled = { modalHostState.isActiveOrAnimating || brandLoaderController.needsBackdropBlur },
@@ -1121,7 +1122,6 @@ class MainActivity : ComponentActivity() {
                             app.vibra.ui.components.VibraBrandLoaderOverlay(controller = brandLoaderController)
                             app.vibra.ui.onboarding.OnboardingLaunchTransitionOverlay(
                                 controller = onboardingLaunchTransition,
-                                anchors = homeAnchors,
                             )
                         }
 

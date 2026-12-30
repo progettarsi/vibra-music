@@ -305,7 +305,7 @@
 
         <receiver
             android:name="app.vibra.widget.VibraWidget4x4Provider"
-            android:exported="false"
+            android:exported="true"
             android:label="@string/vibra_widget_4x4_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -313,6 +313,9 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/vibra_widget_4x4_info" />
+            <meta-data
+                android:name="com.sec.android.appwidget.widgetinfo"
+                android:resource="@xml/vibra_widget_4x4_supported_cell_sizes" />
         </receiver>
 
         <service

@@ -28,7 +28,7 @@ import moe.rukamori.archivetune.constants.HomeStyle
  *  3. Permissions → Optional Notifications + Music on this phone switches
  *  4. ChooseHome  → Side-by-side "vibra" vs "Classic" wireframes (persists HomeStyle)
  *  5. HowItWorks  → Dynamic Card 1 (adapts to Step 4 HomeStyle) + Card 2 (3-module Dock)
- *                   + "▶ Let's go" morph launch into Hero Play or Dock Miniplayer
+ *                   + "→ Let's go" calm reveal into Home
  * ─────────────────────────────────────────────────────────────────────────────────────
  */
 
@@ -48,15 +48,6 @@ enum class OnboardingImportCtaMode {
 
     /** At least one source connected, importing, or restored: full primary Continue pill. */
     CONTINUE_PILL,
-}
-
-/** Destination anchor for the Step 5 "▶ Let's go" morph flight into Home. */
-enum class OnboardingMorphTarget {
-    /** Hero "For You" circular glass Play button (`HomeStyle.VIBRA`). */
-    HERO_PLAY,
-
-    /** Floating Dock Miniplayer / Play pill (`HomeStyle.CLASSIC`). */
-    DOCK_PLAY,
 }
 
 /** An artist imported from a connected account (kept for [OnboardingAccount] compatibility). */
@@ -106,14 +97,6 @@ data class OnboardingUiState(
                 OnboardingImportCtaMode.CONTINUE_PILL
             } else {
                 OnboardingImportCtaMode.SKIP_TEXT
-            }
-
-    /** Step 5 morph landing target derived directly from the Step 4 [selectedHomeStyle]. */
-    val launchMorphTarget: OnboardingMorphTarget
-        get() =
-            when (selectedHomeStyle) {
-                HomeStyle.VIBRA -> OnboardingMorphTarget.HERO_PLAY
-                HomeStyle.CLASSIC -> OnboardingMorphTarget.DOCK_PLAY
             }
 }
 

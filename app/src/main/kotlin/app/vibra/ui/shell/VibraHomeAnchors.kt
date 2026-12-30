@@ -11,7 +11,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.geometry.Rect
-import app.vibra.ui.onboarding.OnboardingMorphTarget
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,8 +19,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Lightweight root-coordinate anchor registry shared between Home (`VibraHomeScreen`,
- * `VibraClassicHome`, `VibraHomeTabletLegacy`), `VibraDock`, `VibraBrandLoader`, and
- * `OnboardingLaunchTransitionOverlay`.
+ * `VibraClassicHome`, `VibraHomeTabletLegacy`), `VibraDock`, and `VibraBrandLoader`.
  *
  * Updates write directly to [MutableStateFlow]s (no Compose Snapshot state reads during scroll),
  * ensuring `onGloballyPositioned` updates trigger **zero recompositions** on 120 Hz scrolling.
@@ -87,31 +85,6 @@ class VibraHomeAnchors {
     fun clearHomeAnchors() {
         _homeLogoBounds.value = null
         _heroPlayBounds.value = null
-    }
-
-    fun boundsFor(target: OnboardingMorphTarget): Rect? =
-        when (target) {
-            OnboardingMorphTarget.HERO_PLAY -> _heroPlayBounds.value
-            OnboardingMorphTarget.DOCK_PLAY -> _dockMiniPlayerBounds.value
-        }
-
-    /**
-     * Suspends until a non-empty [Rect] is published for [target], or returns `null` after
-     * [timeoutMs] so transitions can fall back cleanly without ever blocking navigation.
-     */
-    suspend fun awaitMorphTarget(
-        target: OnboardingMorphTarget,
-        timeoutMs: Long,
-    ): Rect? {
-        val flow =
-            when (target) {
-                OnboardingMorphTarget.HERO_PLAY -> _heroPlayBounds
-                OnboardingMorphTarget.DOCK_PLAY -> _dockMiniPlayerBounds
-            }
-        flow.value?.takeUnless { it.isEmpty }?.let { return it }
-        return withTimeoutOrNull(timeoutMs) {
-            flow.first { it != null && !it.isEmpty }
-        }
     }
 
     /**

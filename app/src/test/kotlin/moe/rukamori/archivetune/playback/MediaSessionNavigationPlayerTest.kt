@@ -72,12 +72,58 @@ class MediaSessionNavigationPlayerTest {
         assertEquals(null, fake.lastSeekPositionMs)
     }
 
+    @Test
+    fun `play pause stop and setPlayWhenReady delegate to custom handlers when provided`() {
+        val fake = FakePlayerState(availableCommands = setOf(Player.COMMAND_PLAY_PAUSE))
+        val events = mutableListOf<String>()
+        val navPlayer =
+            MediaSessionNavigationPlayer(
+                player = fake.asPlayer(),
+                onPlayCommand = { events += "play" },
+                onPauseCommand = { events += "pause" },
+                onStopCommand = { events += "stop" },
+                onSetPlayWhenReadyCommand = { ready -> events += "pwr:$ready" },
+            )
+
+        navPlayer.play()
+        navPlayer.pause()
+        navPlayer.stop()
+        navPlayer.playWhenReady = true
+        navPlayer.playWhenReady = false
+
+        assertEquals(listOf("play", "pause", "stop", "pwr:true", "pwr:false"), events)
+        assertEquals(0, fake.playCalls)
+        assertEquals(0, fake.pauseCalls)
+        assertEquals(0, fake.stopCalls)
+        assertTrue(fake.playWhenReadyCalls.isEmpty())
+    }
+
+    @Test
+    fun `play pause stop and setPlayWhenReady forward directly when custom handlers are absent`() {
+        val fake = FakePlayerState(availableCommands = setOf(Player.COMMAND_PLAY_PAUSE))
+        val navPlayer = MediaSessionNavigationPlayer(fake.asPlayer())
+
+        navPlayer.play()
+        navPlayer.pause()
+        navPlayer.stop()
+        navPlayer.playWhenReady = true
+
+        assertEquals(1, fake.playCalls)
+        assertEquals(1, fake.pauseCalls)
+        assertEquals(1, fake.stopCalls)
+        assertEquals(listOf(true), fake.playWhenReadyCalls)
+    }
+
     private class FakePlayerState(
         private val availableCommands: Set<Int>,
         private val durationMs: Long = C.TIME_UNSET,
     ) {
         var seekToNextCalls: Int = 0
         var lastSeekPositionMs: Long? = null
+        var playCalls: Int = 0
+        var pauseCalls: Int = 0
+        var stopCalls: Int = 0
+        val playWhenReadyCalls = mutableListOf<Boolean>()
 
         fun asPlayer(): Player =
             Proxy.newProxyInstance(
@@ -94,6 +140,24 @@ class MediaSessionNavigationPlayerTest {
                     "seekTo" -> {
                         if (args != null && args.size == 1 && args[0] is Long) {
                             lastSeekPositionMs = args[0] as Long
+                        }
+                        Unit
+                    }
+                    "play" -> {
+                        playCalls++
+                        Unit
+                    }
+                    "pause" -> {
+                        pauseCalls++
+                        Unit
+                    }
+                    "stop" -> {
+                        stopCalls++
+                        Unit
+                    }
+                    "setPlayWhenReady" -> {
+                        if (args != null && args.size == 1 && args[0] is Boolean) {
+                            playWhenReadyCalls += args[0] as Boolean
                         }
                         Unit
                     }

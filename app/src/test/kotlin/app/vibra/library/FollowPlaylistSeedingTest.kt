@@ -808,6 +808,111 @@ class FollowPlaylistSeedingTest {
         }
 
     @Test
+    fun adoptReadOnlyPlaylistAsLocalInTx_detachesSharedYouTubePlaylistAndClearsRemoteBindings() =
+        runTest {
+            val store = FakePlaylistFollowStore()
+            val nowTime = LocalDateTime.of(2026, 12, 30, 15, 0)
+            val shared =
+                PlaylistEntity(
+                    id = "LP_SHARED",
+                    name = "mix 1",
+                    browseId = "VLPL_SHARED_123",
+                    thumbnailUrl = "https://example.com/cover.jpg",
+                    isEditable = false,
+                    bookmarkedAt = LocalDateTime.of(2026, 12, 29, 10, 0),
+                    remoteSongCount = 176,
+                    playEndpointParams = "play_p",
+                    shuffleEndpointParams = "shuf_p",
+                    radioEndpointParams = "rad_p",
+                    isAutoSync = true,
+                    isHidden = true,
+                )
+            store.putPlaylist(shared)
+            seedPlaylistTracks(
+                dao = store.dao,
+                playlistId = "LP_SHARED",
+                songs =
+                    listOf(
+                        sampleSongItem("vid1", "Song 1", setVideoId = "set-1"),
+                        sampleSongItem("vid2", "Song 2", setVideoId = "set-2"),
+                    ),
+            )
+            val pendingContinuations = mutableMapOf("rev-stream" to "cont-2")
+            store.pendingMutations["PL_SHARED_123"] =
+                LibraryMutation(
+                    account = "",
+                    target = "contents",
+                    targetId = "PL_SHARED_123",
+                    localId = "LP_SHARED",
+                    desired = true,
+                    revision = "rev-stream",
+                    createdAt = 1_000L,
+                    completedAt = null,
+                )
+            val unbookmarked = mutableListOf<Pair<String, String>>()
+
+            val adopted =
+                adoptReadOnlyPlaylistAsLocalInTx(
+                    dao = store.dao,
+                    playlist = shared,
+                    nowTime = nowTime,
+                    completedAt = 9_000L,
+                    pendingContinuations = pendingContinuations,
+                    enqueuePlaylistUnbookmark = { remoteId, localId -> unbookmarked += remoteId to localId },
+                )
+
+            assertNull(adopted.browseId)
+            assertTrue(adopted.isEditable)
+            assertNotNull(adopted.bookmarkedAt)
+            assertFalse(adopted.isAutoSync)
+            assertFalse(adopted.isHidden)
+            assertNull(adopted.remoteSongCount)
+            assertNull(adopted.playEndpointParams)
+            assertNull(adopted.shuffleEndpointParams)
+            assertNull(adopted.radioEndpointParams)
+            assertEquals("https://example.com/cover.jpg", adopted.thumbnailUrl)
+            assertEquals(listOf("PL_SHARED_123" to "LP_SHARED"), unbookmarked)
+            assertTrue(pendingContinuations.isEmpty())
+            assertEquals(9_000L, store.pendingMutations["PL_SHARED_123"]?.completedAt)
+            assertTrue(store.entriesFor("LP_SHARED").all { it.setVideoId == null })
+            assertEquals(listOf("vid1", "vid2"), store.songIdsFor("LP_SHARED"))
+        }
+
+    @Test
+    fun adoptReadOnlyPlaylistAsLocalInTx_autoSavesUnbookmarkedPlaylistWithoutRemoteUnbookmark() =
+        runTest {
+            val store = FakePlaylistFollowStore()
+            val nowTime = LocalDateTime.of(2026, 12, 30, 15, 5)
+            val unbookmarkedShared =
+                PlaylistEntity(
+                    id = "LP_AUTOSYNC_ONLY",
+                    name = "Shared Link",
+                    browseId = "PL_UNBOOKMARKED",
+                    isEditable = false,
+                    bookmarkedAt = null,
+                    isAutoSync = true,
+                )
+            store.putPlaylist(unbookmarkedShared)
+            val unbookmarkedCalls = mutableListOf<Pair<String, String>>()
+
+            val adopted =
+                adoptReadOnlyPlaylistAsLocalInTx(
+                    dao = store.dao,
+                    playlist = unbookmarkedShared,
+                    nowTime = nowTime,
+                    completedAt = 9_500L,
+                    pendingContinuations = mutableMapOf(),
+                    enqueuePlaylistUnbookmark = { remoteId, localId -> unbookmarkedCalls += remoteId to localId },
+                )
+
+            assertNull(adopted.browseId)
+            assertTrue(adopted.isEditable)
+            assertEquals(nowTime, adopted.bookmarkedAt)
+            assertFalse(adopted.isAutoSync)
+            assertTrue(unbookmarkedCalls.isEmpty())
+        }
+
+    @Test
     fun guard_libraryActionsAndOnlinePlaylistFlowPreventEmptyFollowRegression() {
         val libraryActions = locate("app/vibra/library/LibraryActions.kt").readText()
         assertFalse(
@@ -975,6 +1080,13 @@ class FollowPlaylistSeedingTest {
                         when {
                             args.size == 1 && args[0] is PlaylistEntity -> {
                                 putPlaylist(args[0] as PlaylistEntity)
+                                Unit
+                            }
+
+                            args.size == 1 && args[0] is PlaylistSongMap -> {
+                                val updated = args[0] as PlaylistSongMap
+                                val idx = entries.indexOfFirst { it.id == updated.id }
+                                if (idx >= 0) entries[idx] = updated
                                 Unit
                             }
 

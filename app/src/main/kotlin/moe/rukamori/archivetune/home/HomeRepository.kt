@@ -21,6 +21,8 @@ import moe.rukamori.archivetune.constants.QuickPicksDisplayMode
 import moe.rukamori.archivetune.constants.QuickPicksDisplayModeKey
 import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.db.entities.Song
+import moe.rukamori.archivetune.extensions.filterBlockedArtists
+import moe.rukamori.archivetune.extensions.hasBlockedArtist
 import moe.rukamori.archivetune.extensions.toEnum
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.innertube.models.Album
@@ -64,13 +66,13 @@ class HomeRepository
                 database
                     .mostPlayedSongs(fromTimeStamp = 0L, limit = limit * 3)
                     .first()
-                    .filter { song -> song.isYouTubeRecommendationSeed() }
+                    .filter { song -> song.isYouTubeRecommendationSeed() && !song.hasBlockedArtist() }
             val localCandidates =
                 mostPlayed.ifEmpty {
                     database
                         .recentSongs(limit = limit * 6)
                         .first()
-                        .filter { song -> song.isYouTubeRecommendationSeed() }
+                        .filter { song -> song.isYouTubeRecommendationSeed() && !song.hasBlockedArtist() }
                 }
             val localSeeds =
                 localCandidates
@@ -87,6 +89,7 @@ class HomeRepository
         }
 
         suspend fun loadRelatedSongs(seed: QuickPickSeed): Result<List<SongItem>> {
+            val blockedArtistIds = database.getBlockedArtistIds().toSet()
             val nextResult = YouTube.next(WatchEndpoint(videoId = seed.id))
             nextResult.exceptionOrNull()?.let { throwable ->
                 if (throwable is CancellationException) throw throwable
@@ -100,6 +103,7 @@ class HomeRepository
             val radioSongs =
                 (relatedSongs + nextPage?.items.orEmpty())
                     .validRecommendationsFor(seed.id)
+                    .filterBlockedArtists(blockedArtistIds)
             if (radioSongs.isNotEmpty()) return Result.success(radioSongs)
 
             val searchedSongs =
@@ -113,9 +117,10 @@ class HomeRepository
                     .orEmpty()
                     .filterIsInstance<SongItem>()
                     .validRecommendationsFor(seed.id)
+                    .filterBlockedArtists(blockedArtistIds)
             if (searchedSongs.isNotEmpty()) return Result.success(searchedSongs)
 
-            val cachedSongs = loadCachedRelatedSongs(seed.id)
+            val cachedSongs = loadCachedRelatedSongs(seed.id).filterBlockedArtists(blockedArtistIds)
             if (cachedSongs.isNotEmpty()) return Result.success(cachedSongs)
 
             return nextResult.fold(
@@ -139,6 +144,7 @@ class HomeRepository
         }
 
         private suspend fun loadRemoteQuickPickSeeds(limit: Int): List<QuickPickSeed> {
+            val blockedArtistIds = database.getBlockedArtistIds().toSet()
             val songs =
                 YouTube
                     .musicHistory()
@@ -147,6 +153,7 @@ class HomeRepository
                     .orEmpty()
                     .flatMap { section -> section.songs }
                     .filter { song -> song.id.length == YOUTUBE_VIDEO_ID_LENGTH }
+                    .filterBlockedArtists(blockedArtistIds)
             val artistFrequency =
                 songs
                     .flatMap { song -> song.artists.map { artist -> artist.recommendationKey } }
@@ -164,7 +171,7 @@ class HomeRepository
             database
                 .getRelatedSongs(seedSongId)
                 .first()
-                .filter { song -> song.isYouTubeRecommendationSeed() }
+                .filter { song -> song.isYouTubeRecommendationSeed() && !song.hasBlockedArtist() }
                 .map { song -> song.toSongItem() }
                 .validRecommendationsFor(seedSongId)
 

@@ -77,6 +77,7 @@ import kotlin.math.roundToInt
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import moe.rukamori.archivetune.extensions.hasBlockedArtist
 import app.vibra.algo.home.AlgoHomePlan
 import app.vibra.algo.home.AlgoHomeSection
 import app.vibra.domain.playback.LocalPlaybackFacade
@@ -1478,16 +1479,17 @@ private fun buildDynamicHomeFeed(
             }
     }
 
-    val localPicks = ui.quickPicks
+    val localPicks = ui.quickPicks.filterNot { it.hasBlockedArtist() }
     val remoteSongs = ui.remoteQuickPicks?.items.orEmpty().filterIsInstance<SongItem>()
+    val allowedKeepListening = ui.keepListening.filterNot { it.hasBlockedArtist() }
 
     // ── A. Quick Grid (3x3 Speed Dial) — explicitly mixes Songs, Albums, Playlists & Artists ──
     val speedDialSongs =
         (localPicks.map { it.toHomeMediaCard(actions) } +
             remoteSongs.map { it.toHomeMediaCard(actions) } +
-            ui.keepListening.filterIsInstance<Song>().map { it.toHomeMediaCard(actions) })
+            allowedKeepListening.filterIsInstance<Song>().map { it.toHomeMediaCard(actions) })
     val speedDialAlbums =
-        (ui.keepListening.filterIsInstance<Album>().map { it.toHomeMediaCard(actions) } +
+        (allowedKeepListening.filterIsInstance<Album>().map { it.toHomeMediaCard(actions) } +
             blendedShelves
                 .filterNot { it.isPersonalMixShelf || it.key in promotedShelfKeys }
                 .flatMap { it.items }
@@ -1496,7 +1498,7 @@ private fun buildDynamicHomeFeed(
                     yt.toHomeMediaCard(actions)
                 })
     val speedDialPlaylists =
-        (ui.keepListening.filterIsInstance<Playlist>().map { it.toHomeMediaCard(actions, likedTitle) } +
+        (allowedKeepListening.filterIsInstance<Playlist>().map { it.toHomeMediaCard(actions, likedTitle) } +
             ui.accountPlaylists.map { it.toHomeMediaCard(actions, likedTitle) } +
             blendedShelves
                 .filterNot { it.isPersonalMixShelf || it.key in promotedShelfKeys }
@@ -1508,7 +1510,7 @@ private fun buildDynamicHomeFeed(
                     }
                 })
     val speedDialArtists =
-        (ui.keepListening.filterIsInstance<Artist>().map { it.toHomeMediaCard(actions) } +
+        (allowedKeepListening.filterIsInstance<Artist>().map { it.toHomeMediaCard(actions) } +
             blendedShelves
                 .filterNot { it.key in promotedShelfKeys }
                 .flatMap { it.items }

@@ -64,6 +64,8 @@ internal data class ClassicSectionModel<T>(
 internal object ClassicHomeLogic {
     const val QUICK_PICKS_MAX_ITEMS: Int = 6
     const val QUICK_PICKS_MIN_ITEMS: Int = 2
+    const val CAROUSEL_SINGLE_LINE_TITLE_SLOTS: Int = 1
+    const val CAROUSEL_TWO_LINE_TITLE_SLOTS: Int = 2
 
     private val MULTI_SPACE_REGEX = Regex("\\s+")
     private val NON_ALNUM_REGEX = Regex("[^\\p{L}\\p{Nd}]+")
@@ -164,6 +166,63 @@ internal object ClassicHomeLogic {
     }
 
     /**
+     * Resolves the effective [MediaCardKind] for a Classic Home carousel card so card metadata
+     * and row-height calculation always agree on whether an item renders as a circular artist.
+     */
+    fun resolveCarouselEffectiveKind(
+        kind: MediaCardKind,
+        circular: Boolean,
+        playable: Boolean,
+    ): MediaCardKind =
+        when {
+            circular -> MediaCardKind.Artist
+            kind == MediaCardKind.Podcast -> MediaCardKind.Podcast
+            playable && kind != MediaCardKind.Song -> MediaCardKind.Song
+            else -> kind
+        }
+
+    /** True when the carousel card renders as a single-line circular artist tile. */
+    fun isCircularArtistCard(
+        kind: MediaCardKind,
+        circular: Boolean,
+        playable: Boolean,
+    ): Boolean = resolveCarouselEffectiveKind(kind = kind, circular = circular, playable = playable) == MediaCardKind.Artist
+
+    /**
+     * Returns the uniform title-line slot budget for a Classic Home horizontal carousel:
+     * - Artist-only carousels always render single-line names (`1`).
+     * - Any carousel containing songs, albums, playlists, or podcasts reserves `2` title lines so
+     *   horizontally scrolling a long title into or out of the `LazyRow` viewport never alters
+     *   the row height or shifts sections below it.
+     */
+    fun carouselTitleSlotLines(allCircularArtists: Boolean): Int =
+        if (allCircularArtists) CAROUSEL_SINGLE_LINE_TITLE_SLOTS else CAROUSEL_TWO_LINE_TITLE_SLOTS
+
+    /**
+     * Computes the deterministic dp height for a Classic Home carousel `LazyRow` from its cover
+     * size, spacing tokens, font-scaled line heights, and rounding safety slack.
+     */
+    fun computeCarouselRowHeightDp(
+        coverSizeDp: Float,
+        coverToTitleGapDp: Float,
+        titleLineHeightDp: Float,
+        titleSlotLines: Int,
+        titleToSubtitleGapDp: Float,
+        subtitleLineHeightDp: Float,
+        microIconSizeDp: Float,
+        verticalSlackDp: Float,
+    ): Float {
+        val safeTitleLines = titleSlotLines.coerceAtLeast(CAROUSEL_SINGLE_LINE_TITLE_SLOTS)
+        val subtitleRowHeightDp = maxOf(subtitleLineHeightDp, microIconSizeDp)
+        return coverSizeDp +
+            coverToTitleGapDp +
+            (titleLineHeightDp * safeTitleLines) +
+            titleToSubtitleGapDp +
+            subtitleRowHeightDp +
+            verticalSlackDp
+    }
+
+    /**
      * Resolves title, localized subtitle, and subtle micro-icon for a Classic Home carousel card.
      * Guarantees circular artists ALWAYS have a non-blank name and localized "Artist" subtitle, and
      * distinguishes immediate playback (Song -> [VibraIcons.MusicNote]) from detail navigation
@@ -178,13 +237,7 @@ internal object ClassicHomeLogic {
         artworkUrl: String?,
         labels: ClassicKindLabels,
     ): ClassicCarouselCardMeta {
-        val effectiveKind =
-            when {
-                circular -> MediaCardKind.Artist
-                kind == MediaCardKind.Podcast -> MediaCardKind.Podcast
-                playable && kind != MediaCardKind.Song -> MediaCardKind.Song
-                else -> kind
-            }
+        val effectiveKind = resolveCarouselEffectiveKind(kind = kind, circular = circular, playable = playable)
         val isCircularArtist = effectiveKind == MediaCardKind.Artist
         val isDirectPlayback = effectiveKind == MediaCardKind.Song || (playable && effectiveKind == MediaCardKind.Podcast)
         val microIconRes =

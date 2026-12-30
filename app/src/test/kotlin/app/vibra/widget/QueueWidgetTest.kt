@@ -2,12 +2,53 @@
 
 package app.vibra.widget
 
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QueueWidgetTest {
+    private fun mainRoot(): File =
+        listOf(File("src/main"), File("app/src/main")).firstOrNull { it.isDirectory }
+            ?: error("Could not locate src/main from workingDir=${File(".").absolutePath}")
+
+    @Test
+    fun oneUiBlurMetadataIsConfiguredFor4x4Widget() {
+        val main = mainRoot()
+
+        val infoXml = File(main, "res/xml/vibra_widget_4x4_info.xml").readText()
+        assertTrue(infoXml.contains("""app:widgetStyle="colorful""""))
+        assertTrue(infoXml.contains("""app:widgetSize="large|extraLarge|extraLargeLong""""))
+        assertTrue(infoXml.contains("""app:featuredWidget="extraLarge""""))
+        assertTrue(infoXml.contains("""app:previewLayoutLarge="@layout/vibra_widget_4x4_preview""""))
+        assertTrue(infoXml.contains("""app:previewLayoutExtraLarge="@layout/vibra_widget_4x4_preview""""))
+        assertTrue(infoXml.contains("""app:previewLayoutExtraLargeLong="@layout/vibra_widget_4x4_preview""""))
+
+        val cellSizesInfo = File(main, "res/xml/vibra_widget_4x4_supported_cell_sizes.xml").readText()
+        assertTrue(cellSizesInfo.contains("""supportCellSizes="@array/vibra_widget_4x4_support_cell_sizes""""))
+
+        val sizesXml = File(main, "res/values/vibra_widget_sizes.xml").readText()
+        val arrayBlock = sizesXml.substringAfter("""name="vibra_widget_4x4_support_cell_sizes"""").substringBefore("</string-array>")
+        assertTrue(arrayBlock.contains("<item>4x4</item>"))
+
+        val manifest = File(main, "AndroidManifest.xml").readText()
+        val receiverBlock = manifest.substringAfter("""android:name="app.vibra.widget.VibraWidget4x4Provider"""").substringBefore("</receiver>")
+        assertTrue(receiverBlock.contains("""android:exported="true""""))
+        assertTrue(receiverBlock.contains("""android:name="com.sec.android.appwidget.widgetinfo""""))
+        assertTrue(receiverBlock.contains("""android:resource="@xml/vibra_widget_4x4_supported_cell_sizes""""))
+
+        val keepXml = File(main, "res/raw/vibra_widget_keep.xml").readText()
+        assertTrue(keepXml.contains("@array/vibra_widget_4x4_support_cell_sizes"))
+        assertTrue(keepXml.contains("@xml/vibra_widget_4x4_supported_cell_sizes"))
+        assertTrue(keepXml.contains("@layout/vibra_widget_4x4_preview"))
+
+        for (layout in listOf("vibra_widget_4x4.xml", "vibra_widget_4x4_compact.xml", "vibra_widget_4x4_wide.xml")) {
+            val xml = File(main, "res/layout/$layout").readText()
+            assertTrue("Missing @android:id/background in $layout", xml.contains("""android:id="@android:id/background""""))
+        }
+    }
+
     @Test
     fun followsPlaybackOrderAndStopsBeforeWrap() {
         val next = listOf(3, 0, 1, 2)

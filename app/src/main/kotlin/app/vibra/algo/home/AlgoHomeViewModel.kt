@@ -60,6 +60,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -71,6 +72,7 @@ import moe.rukamori.archivetune.constants.HomeStyle
 import moe.rukamori.archivetune.constants.InnerTubeCookieKey
 import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.db.entities.LocalItem
+import moe.rukamori.archivetune.extensions.hasBlockedArtist
 import moe.rukamori.archivetune.home.HomeUiState
 import moe.rukamori.archivetune.innertube.models.YTItem
 import moe.rukamori.archivetune.innertube.pages.HomePage
@@ -190,6 +192,21 @@ class AlgoHomeViewModel
                     _plan.value = AlgoHomePlan.EMPTY
                     resetComposedSession(recordExposure = false)
                 }
+            }
+
+            // React immediately when artists are blocked or unblocked so Slot 0 Quick Access
+            // (Speed Dial) and committed feed blocks drop newly blocked artists cleanly.
+            viewModelScope.launch {
+                database
+                    .blockedArtistIds()
+                    .map { it.toSet() }
+                    .distinctUntilChanged()
+                    .flowOn(Dispatchers.IO)
+                    .drop(1)
+                    .collect {
+                        _plan.value = AlgoHomePlan.EMPTY
+                        resetComposedSession(recordExposure = false)
+                    }
             }
 
             viewModelScope.launch {
@@ -789,7 +806,18 @@ class AlgoHomeViewModel
                             )
                         val newReleasesTitle = context.getString(R.string.new_releases)
                         val allYtShelves = ytSimilarShelves + ytFeedShelves
-                        val spShelvesCount = spotifyFeed?.let { HomeFeedBlender.spotifyFeedToShelves(it).size } ?: 0
+                        val blockedArtistNames =
+                            if (spotifyFeed != null || currentNewReleases.isNotEmpty()) {
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        database.algo.blockedArtistNames().mapTo(HashSet()) { it.name }
+                                    }.getOrDefault(emptySet())
+                                }
+                            } else {
+                                emptySet()
+                            }
+                        val spShelvesCount =
+                            spotifyFeed?.let { HomeFeedBlender.spotifyFeedToShelves(it, blockedArtistNames).size } ?: 0
                         val resolvedShelves =
                             when {
                                 hasYt && effectivePlan.feedId == feedId && effectivePlan.blendedShelves.isNotEmpty() -> {
@@ -799,7 +827,7 @@ class AlgoHomeViewModel
                                 }
                                 hasYt && allYtShelves.isNotEmpty() -> {
                                     val spShelves =
-                                        spotifyFeed?.let { HomeFeedBlender.spotifyFeedToShelves(it) }.orEmpty()
+                                        spotifyFeed?.let { HomeFeedBlender.spotifyFeedToShelves(it, blockedArtistNames) }.orEmpty()
                                     if (spShelves.isNotEmpty() || currentNewReleases.isNotEmpty()) {
                                         HomeFeedBlender.blendHomeShelves(
                                             youtubeShelves = allYtShelves,
@@ -811,6 +839,7 @@ class AlgoHomeViewModel
                                             spotifyNewReleases = currentNewReleases,
                                             newReleasesTitle = newReleasesTitle,
                                             freshness = freshnessCtx,
+                                            blockedArtistNames = blockedArtistNames,
                                         )
                                     } else {
                                         effectivePlan.order(allYtShelves) { it.key }
@@ -819,7 +848,7 @@ class AlgoHomeViewModel
                                 hasSpotify || currentNewReleases.isNotEmpty() ->
                                     HomeFeedBlender.blendHomeShelves(
                                         youtubeShelves = emptyList(),
-                                        spotifyShelves = spotifyFeed?.let { HomeFeedBlender.spotifyFeedToShelves(it) }.orEmpty(),
+                                        spotifyShelves = spotifyFeed?.let { HomeFeedBlender.spotifyFeedToShelves(it, blockedArtistNames) }.orEmpty(),
                                         profile = null,
                                         bucket = bucketOf(now),
                                         now = now,
@@ -827,6 +856,7 @@ class AlgoHomeViewModel
                                         spotifyNewReleases = currentNewReleases,
                                         newReleasesTitle = newReleasesTitle,
                                         freshness = freshnessCtx,
+                                        blockedArtistNames = blockedArtistNames,
                                     )
                                 else -> emptyList()
                             }
@@ -930,7 +960,13 @@ class AlgoHomeViewModel
                             .first()
                             .asReversed()
                             .filterNot { it.playlist.isHidden }
-                    val topAlbums = database.albumsByPlayTimeAsc().first().asReversed().take(8)
+                    val topAlbums =
+                        database
+                            .albumsByPlayTimeAsc()
+                            .first()
+                            .asReversed()
+                            .filterNot { it.hasBlockedArtist() }
+                            .take(8)
                     val extras = ArrayList<LocalItem>(16)
                     topAlbums.forEach { extras += it }
                     playlists
@@ -966,7 +1002,7 @@ class AlgoHomeViewModel
                         val tracks =
                             database.playlistSongs(candidate.id).first()
                                 .map { it.song }
-                                .filterNot { it.song.isPodcast }
+                                .filter { !it.song.isPodcast && !it.hasBlockedArtist() }
                                 .take(3)
                         if (tracks.size >= 3) {
                             val bundle =
@@ -982,8 +1018,8 @@ class AlgoHomeViewModel
                         }
                     }
                     val liked =
-                        database.likedSongsPreview(limit = 6).first()
-                            .filterNot { it.song.isPodcast }
+                        database.likedSongsPreview(limit = 16).first()
+                            .filter { !it.song.isPodcast && !it.hasBlockedArtist() }
                             .take(3)
                     if (liked.size >= 3) {
                         val bundle =
@@ -1068,7 +1104,9 @@ class AlgoHomeViewModel
             h = 31 * h + (homeUi?.selectedChip?.title?.hashCode() ?: 0)
             h = 31 * h + (homeUi?.similarRecommendations?.size ?: 0)
             h = 31 * h + (homeUi?.keepListening?.size ?: 0)
+            homeUi?.keepListening?.forEach { h = 31 * h + it.id.hashCode() }
             h = 31 * h + (homeUi?.speedDialItems?.size ?: 0)
+            homeUi?.speedDialItems?.forEach { h = 31 * h + it.id.hashCode() }
             h = 31 * h + (homeUi?.communitySection?.featuredCards?.size ?: 0)
             h = 31 * h + plan.blendedShelves.size
             h = 31 * h + plan.sections.size

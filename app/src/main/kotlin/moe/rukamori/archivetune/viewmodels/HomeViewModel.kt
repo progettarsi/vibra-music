@@ -53,6 +53,7 @@ import moe.rukamori.archivetune.constants.YtmSyncKey
 import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.db.entities.*
 import moe.rukamori.archivetune.extensions.filterBlockedArtists
+import moe.rukamori.archivetune.extensions.hasBlockedArtist
 import moe.rukamori.archivetune.extensions.toEnum
 import moe.rukamori.archivetune.home.HomeAction
 import moe.rukamori.archivetune.home.HomeEvent
@@ -579,7 +580,9 @@ class HomeViewModel
                     return false
                 }
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            if (songs.isEmpty() || !isCurrentHome(requestKey)) return false
+            val blockedArtistIds = database.getBlockedArtistIds().toSet()
+            val filteredSongs = songs.filterBlockedArtists(blockedArtistIds)
+            if (filteredSongs.isEmpty() || !isCurrentHome(requestKey)) return false
 
             remoteQuickPicks.value =
                 HomePage.Section(
@@ -587,13 +590,13 @@ class HomeViewModel
                     label = null,
                     thumbnail = null,
                     endpoint = null,
-                    items = songs,
+                    items = filteredSongs,
                     numItemsPerColumn = 4,
                 )
             // Vibra: mirror fresh remote Quick Picks into the adaptive home screen widget.
             app.vibra.widget.VibraQuickPicksWidgetUpdater.onHomeQuickPicksUpdated(
                 context = context,
-                remoteSongs = songs,
+                remoteSongs = filteredSongs,
             )
             updateAllYtItems()
             return true
@@ -766,14 +769,87 @@ class HomeViewModel
                             SpeedDialPinType.PLAYLIST.value -> playlistsById[pin.id]
                             else -> null
                         }
-                    }.filter { item ->
-                        when (item) {
-                            is Song -> item.artists.none { it.blockedAt != null }
-                            is Album -> item.artists.none { it.blockedAt != null }
-                            is Artist -> item.artist.blockedAt == null
-                            else -> true
+                    }.filterNot { item -> item.hasBlockedArtist() }
+        }
+
+        private suspend fun reloadLocalHomeBuckets() {
+            val fromTimeStamp = System.currentTimeMillis() - 86400000L * 7 * 2
+            forgottenFavorites.value =
+                database
+                    .forgottenFavorites()
+                    .first()
+                    .filter { song -> !song.song.isPodcast && !song.hasBlockedArtist() }
+                    .shuffled()
+                    .take(20)
+            val keepListeningSongs =
+                database
+                    .mostPlayedSongs(fromTimeStamp, limit = 15, offset = 5)
+                    .first()
+                    .filter { song -> !song.song.isPodcast && !song.hasBlockedArtist() }
+                    .shuffled()
+                    .take(10)
+            val keepListeningAlbums =
+                database
+                    .mostPlayedAlbums(fromTimeStamp, limit = 8, offset = 2)
+                    .first()
+                    .filter { it.album.thumbnailUrl != null && !it.hasBlockedArtist() }
+                    .shuffled()
+                    .take(5)
+            val keepListeningArtists =
+                database
+                    .mostPlayedMusicArtists(fromTimeStamp)
+                    .first()
+                    .filter {
+                        !it.hasBlockedArtist() &&
+                            it.artist.isYouTubeArtist &&
+                            it.artist.thumbnailUrl != null
+                    }.shuffled()
+                    .take(5)
+            keepListening.value = (keepListeningSongs + keepListeningAlbums + keepListeningArtists).shuffled()
+        }
+
+        private suspend fun onBlockedArtistsChanged(blockedArtistIds: Set<String>) {
+            loadSpeedDialItems()
+            refreshQuickPicks()
+            reloadLocalHomeBuckets()
+
+            if (blockedArtistIds.isNotEmpty()) {
+                remoteQuickPicks.value =
+                    remoteQuickPicks.value
+                        ?.filterBlockedArtists(blockedArtistIds)
+                        ?.takeIf { it.items.isNotEmpty() }
+                homePage.value = homePage.value?.filterBlockedArtists(blockedArtistIds)
+                communitySection.value =
+                    communitySection.value
+                        ?.filterBlockedArtists(blockedArtistIds)
+                        ?.takeIf { it.items.isNotEmpty() || it.featuredCards.isNotEmpty() }
+                similarRecommendations.value =
+                    similarRecommendations.value?.mapNotNull { rec ->
+                        if (rec.title.hasBlockedArtist(blockedArtistIds)) return@mapNotNull null
+                        val filteredItems = rec.items.filterBlockedArtists(blockedArtistIds)
+                        val filteredOwn = rec.ownItems.filterBlockedArtists(blockedArtistIds)
+                        if (filteredItems.isEmpty() && filteredOwn.isEmpty()) {
+                            null
+                        } else {
+                            rec.copy(
+                                items = filteredItems.ifEmpty { filteredOwn },
+                                ownItems = filteredOwn,
+                            )
                         }
                     }
+                previousHomePage.value = previousHomePage.value?.filterBlockedArtists(blockedArtistIds)
+                previousRemoteQuickPicks.value =
+                    previousRemoteQuickPicks.value
+                        ?.filterBlockedArtists(blockedArtistIds)
+                        ?.takeIf { it.items.isNotEmpty() }
+                previousCommunitySection.value =
+                    previousCommunitySection.value
+                        ?.filterBlockedArtists(blockedArtistIds)
+                        ?.takeIf { it.items.isNotEmpty() || it.featuredCards.isNotEmpty() }
+            }
+
+            updateAllLocalItems()
+            updateAllYtItems()
         }
 
         private suspend fun load(
@@ -1757,6 +1833,17 @@ class HomeViewModel
                     .distinctUntilChanged()
                     .collect {
                         loadSpeedDialItems()
+                    }
+            }
+
+            viewModelScope.launch(Dispatchers.IO) {
+                database
+                    .blockedArtistIds()
+                    .map { it.toSet() }
+                    .distinctUntilChanged()
+                    .drop(1)
+                    .collectLatest { blockedArtistIds ->
+                        onBlockedArtistsChanged(blockedArtistIds)
                     }
             }
 
