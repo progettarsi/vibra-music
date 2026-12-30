@@ -114,6 +114,16 @@ data class DjTransitionPlan(
     val dropAlignedCue: Boolean = false,
     /** Telemetry: true when outgoing exit jumped early to a structural post-chorus/outro boundary. */
     val structuralExitUsed: Boolean = false,
+    /** Overall transition reliability score in `[0f, 1f]` combining analysis, rhythm, harmony & structure. */
+    val confidenceScore: Float = 1.0f,
+    /** Reliability tier governing allowed archetypes, duration cap, and fallback behavior. */
+    val reliabilityTier: ReliabilityTier = ReliabilityTier.HIGH_SYNC,
+    /** Virtual simulation composite score in `[0f, 1f]` of the winning transition candidate. */
+    val simulationScore: Float = 0f,
+    /** Number of distinct candidate transitions virtually simulated before selecting this plan. */
+    val candidatesEvaluated: Int = 1,
+    /** True when the winning plan leverages a vocal-curve instrumental pocket or call-and-response gap. */
+    val vocalPocketUsed: Boolean = false,
 )
 
 /**
@@ -144,6 +154,12 @@ object DjTransitionPlanner {
     private const val STUDIO_FADE_STRONG_SLOPE_DB = -0.75f // dB/s: unmistakable linear studio fade
     private const val STUDIO_FADE_SOFT_SLOPE_DB = -0.45f // dB/s: studio fade when low percussion (ballad/acoustic)
     private const val VOCAL_SAFETY_GAP_MS = 400L
+    private const val MAX_SIMULATION_CANDIDATES = 40
+
+    private data class CandidatePlanResult(
+        val plan: DjTransitionPlan,
+        val vocalReport: VocalOverlapReport,
+    )
 
     fun plan(
         outgoingDurationMs: Long,
@@ -202,6 +218,19 @@ object DjTransitionPlanner {
         val safeInCueMs =
             max(incoming?.firstAudibleMs ?: 0L, activeIntroCueMs ?: 0L)
                 .coerceIn(0L, silentSkipCapMs)
+
+        // Full vocal-curve profiles for both tracks (segments, ad-libs, instrumental pockets).
+        val outVocalWindowStartMs = outgoing?.curveStartMs ?: (outgoingDurationMs - 60_000L).coerceAtLeast(0L)
+        val outVocalProfile = VocalCurveAnalyzer.analyze(outgoing, outVocalWindowStartMs, naturalOutEndMs)
+        val inVocalWindowEndMs =
+            incoming?.let {
+                if (it.vocalCurve.isNotEmpty()) {
+                    it.curveStartMs + it.vocalCurve.size * it.curveStepMs
+                } else {
+                    incomingDurationMs ?: 45_000L
+                }
+            } ?: (incomingDurationMs ?: 45_000L)
+        val inVocalProfile = VocalCurveAnalyzer.analyze(incoming, safeInCueMs, max(safeInCueMs + 1_000L, inVocalWindowEndMs))
 
         // Harmonic compatibility via Camelot Wheel + 12-bin Chroma.
         val harmonicScore =
@@ -302,8 +331,34 @@ object DjTransitionPlanner {
             }
         }
 
-        // Select the optimal musical archetype (style-aware).
-        val archetype =
+        // Evaluate overall transition reliability & intelligent fallback tier (P0-3).
+        val confidence =
+            TransitionConfidenceEvaluator.evaluate(
+                outgoing = outgoing,
+                incoming = incoming,
+                tempoRegime = tempoRegime,
+                tempoDelta = tempoDelta,
+                harmonicScore = harmonicScore,
+                outMeanPerc = outMeanPerc,
+                inMeanPerc = inMeanPerc,
+                isNaturalFade = isNaturalFade,
+                hasRichContext = hasRichContext,
+                outInstOutroMs = naturalOutInstOutroMs,
+                inInstIntroMs = inInstIntroMs,
+            )
+
+        if (!confidence.allowBeatMatch) {
+            tempoRegime = TempoRegime.FREE_TEMPO
+            initialIncomingSpeed = 1.0f
+            outgoingTargetSpeed = 1.0f
+        }
+
+        val hasVocalsNearTransition =
+            (outLastVocalEndMs != null && outInstOutroMs < 16_000L) ||
+                (inFirstVocalMs != null && inInstIntroMs < 14_000L)
+
+        // Select the primary context-aware archetype, gated by reliability tier.
+        val rawPrimaryArchetype =
             selectArchetype(
                 style = style,
                 isNaturalFade = isNaturalFade,
@@ -315,22 +370,492 @@ object DjTransitionPlanner {
                 inFullDropMs = inFullDropMs,
                 combinedPerc = combinedPerc,
                 hasRichContext = hasRichContext,
-                hasVocalsNearTransition = (outLastVocalEndMs != null && outInstOutroMs < 16_000L) ||
-                    (inFirstVocalMs != null && inInstIntroMs < 14_000L),
+                hasVocalsNearTransition = hasVocalsNearTransition,
+            )
+        val primaryArchetype =
+            constrainArchetypeByConfidence(
+                archetype = rawPrimaryArchetype,
+                confidence = confidence,
+                isNaturalFade = isNaturalFade,
+                combinedPerc = combinedPerc,
+                style = style,
+                hasRichContext = hasRichContext,
             )
 
-        // When LONG_CLUB_BLEND or AMBIENT_HARMONIC_MORPH rides a genuine long instrumental outro,
-        // use the full natural outro room UNLESS we intentionally bypassed a studio fade-out via an
-        // early structural exit (which must stay ahead of the fade-out tail).
-        val plannedOutEndMs =
+        val baseTargetMs = requestedDurationMs.coerceIn(MIN_DJ_DURATION_MS, MAX_DJ_DURATION_MS)
+        val lockEarlyFadeBypass = rawStudioFade && !isNaturalFade && structuralExitUsed
+
+        fun buildCandidate(
+            archetype: TransitionArchetype,
+            targetOutEndMs: Long,
+            targetDurationMs: Long,
+            customInCueMs: Long?,
+            customDropAligned: Boolean?,
+            targetVocalEndMs: Long?,
+        ): CandidatePlanResult? =
+            buildCandidatePlan(
+                archetype = archetype,
+                style = style,
+                outgoingDurationMs = outgoingDurationMs,
+                incomingDurationMs = incomingDurationMs,
+                outgoing = outgoing,
+                incoming = incoming,
+                outGrid = outGrid,
+                inGrid = inGrid,
+                outVocalProfile = outVocalProfile,
+                inVocalProfile = inVocalProfile,
+                confidence = confidence,
+                plannedOutEndMs = targetOutEndMs,
+                naturalOutEndMs = naturalOutEndMs,
+                safeInCueMs = safeInCueMs,
+                maxInCueMs = maxInCueMs,
+                rawMixMs = targetDurationMs.coerceAtMost(confidence.maxRecommendedDurationMs),
+                baseTempoRegime = tempoRegime,
+                baseIncomingSpeed = initialIncomingSpeed,
+                baseOutgoingTargetSpeed = outgoingTargetSpeed,
+                matchedIncomingBpm = matchedIncomingBpm,
+                tempoDelta = tempoDelta,
+                beatPeriodMs = beatPeriodMs,
+                harmonicScore = harmonicScore,
+                outMeanPerc = outMeanPerc,
+                combinedPerc = combinedPerc,
+                isNaturalFade = isNaturalFade,
+                hasRichContext = hasRichContext,
+                naturalOutInstOutroMs = naturalOutInstOutroMs,
+                outLastVocalEndMs = targetVocalEndMs,
+                inFirstVocalMs = inFirstVocalMs,
+                inFullDropMs = inFullDropMs,
+                customInCueMs = customInCueMs,
+                customDropAligned = customDropAligned,
+            )
+
+        val primaryOutEndMs =
             if (!rawStudioFade &&
-                (archetype == TransitionArchetype.LONG_CLUB_BLEND || archetype == TransitionArchetype.AMBIENT_HARMONIC_MORPH)
+                (primaryArchetype == TransitionArchetype.LONG_CLUB_BLEND ||
+                    primaryArchetype == TransitionArchetype.AMBIENT_HARMONIC_MORPH)
             ) {
                 naturalOutEndMs
             } else {
                 effectiveOutEndMs
             }
-        val finalStructuralExitUsed = plannedOutEndMs < naturalOutEndMs - 2_000L
+        val primaryDurationMs =
+            computeArchetypeDurationMs(
+                archetype = primaryArchetype,
+                style = style,
+                requestedDurationMs = baseTargetMs,
+                outInstOutroMs = if (primaryOutEndMs == naturalOutEndMs) naturalOutInstOutroMs else outInstOutroMs,
+                inInstIntroMs = inInstIntroMs,
+                outgoingDurationMs = outgoingDurationMs,
+                incomingDurationMs = incomingDurationMs,
+                hasRichContext = hasRichContext,
+                harmonicScore = harmonicScore,
+            ).coerceAtMost(confidence.maxRecommendedDurationMs)
+
+        val primaryCandidate =
+            buildCandidate(
+                archetype = primaryArchetype,
+                targetOutEndMs = primaryOutEndMs,
+                targetDurationMs = primaryDurationMs,
+                customInCueMs = null,
+                customDropAligned = null,
+                targetVocalEndMs = outLastVocalEndMs,
+            ) ?: return null
+
+        // When no rich spectral/vocal curves exist (cold fallback or bare beat-grid), return the
+        // confidence-gated primary candidate directly.
+        if (!hasRichContext) {
+            val primaryBreakdown =
+                TransitionCandidateSimulator.scoreCandidate(
+                    plan = primaryCandidate.plan,
+                    vocalReport = primaryCandidate.vocalReport,
+                    outgoing = outgoing,
+                    incoming = incoming,
+                    outProfile = outVocalProfile,
+                    inProfile = inVocalProfile,
+                    confidence = confidence,
+                    safeInCueMs = safeInCueMs,
+                    naturalOutEndMs = naturalOutEndMs,
+                    outMeanPerc = outMeanPerc,
+                    inMeanPerc = inMeanPerc,
+                    tempoDelta = tempoDelta,
+                    isNaturalFade = isNaturalFade,
+                    preferredArchetype = primaryArchetype,
+                )
+            return primaryCandidate.plan.copy(
+                confidenceScore = confidence.overallScore,
+                reliabilityTier = confidence.tier,
+                simulationScore = primaryBreakdown.totalScore,
+                candidatesEvaluated = 1,
+                vocalPocketUsed = primaryCandidate.vocalReport.usesVocalPocket,
+            )
+        }
+
+        // P0-1: Generate 20–40 musically grounded transition candidates spanning eligible archetypes,
+        // phrase/structural/vocal-pocket exits, intro/drop cues, and quantized durations, then simulate
+        // and pick the highest-scoring transition.
+        val candidates = ArrayList<CandidatePlanResult>(MAX_SIMULATION_CANDIDATES)
+        val seenKeys = HashSet<Long>(MAX_SIMULATION_CANDIDATES * 2)
+
+        fun addCandidate(result: CandidatePlanResult?) {
+            if (result == null || candidates.size >= MAX_SIMULATION_CANDIDATES) return
+            val p = result.plan
+            val key =
+                (p.archetype.ordinal.toLong() shl 48) xor
+                    (((p.outStartMs / 250L) and 0xFFFFL) shl 32) xor
+                    (((p.inStartMs / 250L) and 0xFFFFL) shl 16) xor
+                    ((p.mixDurationMs / 250L) and 0xFFFFL)
+            if (seenKeys.add(key)) {
+                candidates.add(result)
+            }
+        }
+
+        addCandidate(primaryCandidate)
+
+        val eligibleArchetypes =
+            selectEligibleArchetypes(
+                primaryArchetype = primaryArchetype,
+                style = style,
+                confidence = confidence,
+                isNaturalFade = isNaturalFade,
+                tempoRegime = tempoRegime,
+                tempoDelta = tempoDelta,
+                harmonicScore = harmonicScore,
+                outInstOutroMs = naturalOutInstOutroMs,
+                inInstIntroMs = inInstIntroMs,
+                inFullDropMs = inFullDropMs,
+                combinedPerc = combinedPerc,
+                hasVocalsNearTransition = hasVocalsNearTransition,
+            )
+
+        // Exit endpoint anchors: natural end, structural post-chorus exit, vocal-curve pockets, phrase shift.
+        val exitAnchors = LinkedHashSet<Pair<Long, Long?>>()
+        if (!lockEarlyFadeBypass) {
+            exitAnchors.add(naturalOutEndMs to outLastVocalEndMs)
+        }
+        exitAnchors.add(effectiveOutEndMs to outLastVocalEndMs)
+        if (structuralEndMs != null && style != AutoDjStyle.SMOOTH) {
+            exitAnchors.add(structuralEndMs to outLastVocalEndMs)
+        }
+
+        // Vocal-curve pocket exit anchors (DYNAMIC / IMPACT only: SMOOTH always preserves full natural outro).
+        val minPocketExitMs = (outgoingDurationMs * 0.62).roundToLong()
+        val maxPocketExitMs = if (lockEarlyFadeBypass) effectiveOutEndMs else naturalOutEndMs
+        if (style != AutoDjStyle.SMOOTH) {
+            for (pocket in outVocalProfile.pockets) {
+                if (pocket.durationMs < 2_500L) continue
+                val candidateEnd = pocket.endMs.coerceAtMost(maxPocketExitMs)
+                if (candidateEnd < minPocketExitMs || candidateEnd < MIN_DJ_DURATION_MS + END_GUARD_MS) continue
+                val prevVocalEnd = outVocalProfile.segments.lastOrNull { it.endMs <= pocket.startMs + 250L }?.endMs
+                exitAnchors.add(candidateEnd to prevVocalEnd)
+                if (exitAnchors.size >= 5) break
+            }
+        }
+
+        // Phrase-shifted exit anchor for long outros when style permits.
+        if (!lockEarlyFadeBypass && style != AutoDjStyle.SMOOTH && naturalOutInstOutroMs >= 12_000L) {
+            val shiftMs = beatPeriodMs?.let { (it * 8.0).roundToLong() } ?: 4_000L
+            val shiftedEnd = (naturalOutEndMs - shiftMs).coerceAtLeast(minPocketExitMs)
+            if (shiftedEnd >= (outLastVocalEndMs ?: 0L) + 4_000L && shiftedEnd < naturalOutEndMs - 1_500L) {
+                exitAnchors.add(shiftedEnd to outLastVocalEndMs)
+            }
+        }
+
+        // Incoming cue anchors: safe start, drop-aligned cue, vocal-pocket / ad-lib-skip cue, bar-shifted cue.
+        val inCueAnchors = ArrayList<Pair<Long?, Boolean?>>()
+        inCueAnchors.add(null to null) // Default archetype-driven cue (may drop-align automatically)
+        inCueAnchors.add(safeInCueMs to false) // Explicit full-intro preservation candidate
+
+        if (style != AutoDjStyle.SMOOTH) {
+            // If B starts with a short vocal ad-lib followed by an instrumental pocket, test cueing
+            // right into the clean pocket (respecting DYNAMIC lead-vocal protection).
+            val firstSeg = inVocalProfile.segments.firstOrNull()
+            if (firstSeg != null && firstSeg.isAdLib) {
+                val pocketAfterAdLib = inVocalProfile.pockets.firstOrNull { it.startMs >= firstSeg.endMs - 250L && it.durationMs >= 2_500L }
+                val leadStart = inVocalProfile.leadVocalStartMs
+                if (pocketAfterAdLib != null &&
+                    pocketAfterAdLib.startMs <= maxInCueMs &&
+                    (style == AutoDjStyle.IMPACT || leadStart == null || pocketAfterAdLib.startMs <= leadStart - 500L)
+                ) {
+                    inCueAnchors.add(pocketAfterAdLib.startMs to false)
+                }
+            }
+            // Bar/phrase-shifted intro cue when incoming has generous instrumental intro.
+            val barShiftMs = beatPeriodMs?.let { (it * 16.0).roundToLong() } ?: 6_000L
+            val shiftedIn = safeInCueMs + barShiftMs
+            val inLimit =
+                if (inFirstVocalMs != null && style == AutoDjStyle.DYNAMIC) {
+                    min(maxInCueMs, (inFirstVocalMs - 1_500L).coerceAtLeast(safeInCueMs))
+                } else {
+                    maxInCueMs
+                }
+            if (inInstIntroMs >= barShiftMs + 4_000L && shiftedIn <= inLimit) {
+                inCueAnchors.add(shiftedIn to false)
+            }
+        }
+
+        val durationMultipliers = floatArrayOf(1.00f, 0.78f, 1.22f)
+
+        outer@ for (arch in eligibleArchetypes) {
+            val archOutRoom = if (arch == TransitionArchetype.LONG_CLUB_BLEND || arch == TransitionArchetype.AMBIENT_HARMONIC_MORPH) {
+                naturalOutInstOutroMs
+            } else {
+                outInstOutroMs
+            }
+            val nomDur =
+                computeArchetypeDurationMs(
+                    archetype = arch,
+                    style = style,
+                    requestedDurationMs = baseTargetMs,
+                    outInstOutroMs = archOutRoom,
+                    inInstIntroMs = inInstIntroMs,
+                    outgoingDurationMs = outgoingDurationMs,
+                    incomingDurationMs = incomingDurationMs,
+                    hasRichContext = hasRichContext,
+                    harmonicScore = harmonicScore,
+                ).coerceAtMost(confidence.maxRecommendedDurationMs)
+
+            for ((exitMs, exitVocalEnd) in exitAnchors) {
+                val boundedExitMs = if (lockEarlyFadeBypass) min(exitMs, effectiveOutEndMs) else exitMs
+                for ((cueMs, dropFlag) in inCueAnchors) {
+                    for (mult in durationMultipliers) {
+                        if (candidates.size >= MAX_SIMULATION_CANDIDATES) break@outer
+                        val targetDur =
+                            (nomDur * mult).roundToLong()
+                                .coerceIn(MIN_DJ_DURATION_MS, min(MAX_DJ_DURATION_MS, confidence.maxRecommendedDurationMs))
+                        addCandidate(
+                            buildCandidate(
+                                archetype = arch,
+                                targetOutEndMs = boundedExitMs,
+                                targetDurationMs = targetDur,
+                                customInCueMs = cueMs,
+                                customDropAligned = dropFlag,
+                                targetVocalEndMs = exitVocalEnd,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Virtually simulate every candidate and pick the highest-scoring musical transition.
+        var bestCandidate = primaryCandidate
+        var bestBreakdown =
+            TransitionCandidateSimulator.scoreCandidate(
+                plan = primaryCandidate.plan,
+                vocalReport = primaryCandidate.vocalReport,
+                outgoing = outgoing,
+                incoming = incoming,
+                outProfile = outVocalProfile,
+                inProfile = inVocalProfile,
+                confidence = confidence,
+                safeInCueMs = safeInCueMs,
+                naturalOutEndMs = naturalOutEndMs,
+                outMeanPerc = outMeanPerc,
+                inMeanPerc = inMeanPerc,
+                tempoDelta = tempoDelta,
+                isNaturalFade = isNaturalFade,
+                preferredArchetype = primaryArchetype,
+            )
+
+        for (idx in 1 until candidates.size) {
+            val cand = candidates[idx]
+            val breakdown =
+                TransitionCandidateSimulator.scoreCandidate(
+                    plan = cand.plan,
+                    vocalReport = cand.vocalReport,
+                    outgoing = outgoing,
+                    incoming = incoming,
+                    outProfile = outVocalProfile,
+                    inProfile = inVocalProfile,
+                    confidence = confidence,
+                    safeInCueMs = safeInCueMs,
+                    naturalOutEndMs = naturalOutEndMs,
+                    outMeanPerc = outMeanPerc,
+                    inMeanPerc = inMeanPerc,
+                    tempoDelta = tempoDelta,
+                    isNaturalFade = isNaturalFade,
+                    preferredArchetype = primaryArchetype,
+                )
+            val better =
+                breakdown.totalScore > bestBreakdown.totalScore + 0.002f ||
+                    (abs(breakdown.totalScore - bestBreakdown.totalScore) <= 0.002f &&
+                        breakdown.vocalScore > bestBreakdown.vocalScore + 0.01f)
+            if (better) {
+                bestCandidate = cand
+                bestBreakdown = breakdown
+            }
+        }
+
+        return bestCandidate.plan.copy(
+            confidenceScore = confidence.overallScore,
+            reliabilityTier = confidence.tier,
+            simulationScore = bestBreakdown.totalScore,
+            candidatesEvaluated = candidates.size,
+            vocalPocketUsed = bestCandidate.vocalReport.usesVocalPocket,
+        )
+    }
+
+    private fun constrainArchetypeByConfidence(
+        archetype: TransitionArchetype,
+        confidence: TransitionConfidence,
+        isNaturalFade: Boolean,
+        combinedPerc: Float,
+        style: AutoDjStyle,
+        hasRichContext: Boolean,
+    ): TransitionArchetype =
+        when (confidence.tier) {
+            ReliabilityTier.NATURAL_CLEAN_FADE ->
+                if (isNaturalFade) TransitionArchetype.NATURAL_FADEOUT_BRIDGE else TransitionArchetype.AMBIENT_HARMONIC_MORPH
+
+            ReliabilityTier.ECHO_OR_INSTRUMENTAL ->
+                when {
+                    isNaturalFade -> TransitionArchetype.NATURAL_FADEOUT_BRIDGE
+                    archetype == TransitionArchetype.FILTER_DROP_SLAM -> TransitionArchetype.FILTER_DROP_SLAM
+                    !hasRichContext -> archetype
+                    combinedPerc >= 0.40f && style != AutoDjStyle.SMOOTH -> TransitionArchetype.FILTER_DROP_SLAM
+                    else -> TransitionArchetype.VOCAL_HANDOFF_POCKET
+                }
+
+            ReliabilityTier.SHORT_CONTROLLED ->
+                when (archetype) {
+                    TransitionArchetype.LONG_CLUB_BLEND ->
+                        if (style == AutoDjStyle.SMOOTH) TransitionArchetype.VOCAL_HANDOFF_POCKET else TransitionArchetype.PHRASE_DROP_SWAP
+                    else -> archetype
+                }
+
+            ReliabilityTier.HARMONIC_EQ,
+            ReliabilityTier.HIGH_SYNC,
+            -> archetype
+        }
+
+    private fun selectEligibleArchetypes(
+        primaryArchetype: TransitionArchetype,
+        style: AutoDjStyle,
+        confidence: TransitionConfidence,
+        isNaturalFade: Boolean,
+        tempoRegime: TempoRegime,
+        tempoDelta: Double,
+        harmonicScore: Float,
+        outInstOutroMs: Long,
+        inInstIntroMs: Long,
+        inFullDropMs: Long?,
+        combinedPerc: Float,
+        hasVocalsNearTransition: Boolean,
+    ): List<TransitionArchetype> {
+        if (confidence.tier == ReliabilityTier.NATURAL_CLEAN_FADE) {
+            return listOf(primaryArchetype)
+        }
+        if (isNaturalFade) {
+            return listOf(TransitionArchetype.NATURAL_FADEOUT_BRIDGE)
+        }
+
+        val list = LinkedHashSet<TransitionArchetype>()
+        list.add(primaryArchetype)
+
+        val clubOutMin =
+            when (style) {
+                AutoDjStyle.SMOOTH -> 11_000L
+                AutoDjStyle.DYNAMIC -> 9_000L
+                AutoDjStyle.IMPACT -> 16_000L
+            }
+        val clubInMin =
+            when (style) {
+                AutoDjStyle.SMOOTH -> 9_000L
+                AutoDjStyle.DYNAMIC -> 7_500L
+                AutoDjStyle.IMPACT -> 14_000L
+            }
+
+        if (confidence.tier in setOf(ReliabilityTier.HIGH_SYNC, ReliabilityTier.HARMONIC_EQ) &&
+            tempoRegime != TempoRegime.FREE_TEMPO &&
+            outInstOutroMs >= clubOutMin &&
+            inInstIntroMs >= clubInMin &&
+            combinedPerc >= 0.30f &&
+            harmonicScore >= 0.40f
+        ) {
+            list.add(TransitionArchetype.LONG_CLUB_BLEND)
+        }
+
+        if (style != AutoDjStyle.SMOOTH &&
+            confidence.allowClubFx &&
+            tempoRegime != TempoRegime.FREE_TEMPO &&
+            combinedPerc >= 0.32f &&
+            harmonicScore >= 0.34f
+        ) {
+            val hasDropAnchor = inFullDropMs != null && outInstOutroMs >= 3_500L
+            val hasMediumSpace = outInstOutroMs >= 5_500L || inInstIntroMs >= 5_500L
+            val impactLoopReady =
+                style == AutoDjStyle.IMPACT && outInstOutroMs >= 2_500L && (inInstIntroMs >= 3_000L || inFullDropMs != null)
+            if (hasDropAnchor || hasMediumSpace || impactLoopReady) {
+                list.add(TransitionArchetype.PHRASE_DROP_SWAP)
+            }
+        }
+
+        if (combinedPerc < 0.34f && harmonicScore >= 0.50f && outInstOutroMs >= 10_000L && inInstIntroMs >= 8_000L) {
+            list.add(TransitionArchetype.AMBIENT_HARMONIC_MORPH)
+        }
+
+        if (confidence.allowClubFx &&
+            (
+                (tempoRegime == TempoRegime.FREE_TEMPO &&
+                    (harmonicScore < 0.42f ||
+                        (style == AutoDjStyle.IMPACT && combinedPerc >= 0.30f) ||
+                        (style == AutoDjStyle.DYNAMIC && tempoDelta >= 0.14 && combinedPerc >= 0.36f))) ||
+                    (harmonicScore < 0.32f && combinedPerc >= 0.40f && !hasVocalsNearTransition)
+                )
+        ) {
+            list.add(TransitionArchetype.FILTER_DROP_SLAM)
+        }
+
+        // Always allow clean vocal handoff as a comparison baseline unless severe FREE_TEMPO clash forces a slam.
+        val forcedSlamOnly =
+            primaryArchetype == TransitionArchetype.FILTER_DROP_SLAM &&
+                tempoRegime == TempoRegime.FREE_TEMPO &&
+                (harmonicScore < 0.35f || style == AutoDjStyle.IMPACT)
+        if (!forcedSlamOnly) {
+            list.add(TransitionArchetype.VOCAL_HANDOFF_POCKET)
+        }
+
+        return list.toList()
+    }
+
+    private fun buildCandidatePlan(
+        archetype: TransitionArchetype,
+        style: AutoDjStyle,
+        outgoingDurationMs: Long,
+        incomingDurationMs: Long?,
+        outgoing: TrackWindowAnalysis?,
+        incoming: TrackWindowAnalysis?,
+        outGrid: BeatGrid?,
+        inGrid: BeatGrid?,
+        outVocalProfile: VocalProfile,
+        inVocalProfile: VocalProfile,
+        confidence: TransitionConfidence,
+        plannedOutEndMs: Long,
+        naturalOutEndMs: Long,
+        safeInCueMs: Long,
+        maxInCueMs: Long,
+        rawMixMs: Long,
+        baseTempoRegime: TempoRegime,
+        baseIncomingSpeed: Float,
+        baseOutgoingTargetSpeed: Float,
+        matchedIncomingBpm: Double?,
+        tempoDelta: Double,
+        beatPeriodMs: Double?,
+        harmonicScore: Float,
+        outMeanPerc: Float,
+        combinedPerc: Float,
+        isNaturalFade: Boolean,
+        hasRichContext: Boolean,
+        naturalOutInstOutroMs: Long,
+        outLastVocalEndMs: Long?,
+        inFirstVocalMs: Long?,
+        inFullDropMs: Long?,
+        customInCueMs: Long?,
+        customDropAligned: Boolean?,
+    ): CandidatePlanResult? {
+        val isEarlyExitTarget = plannedOutEndMs < naturalOutEndMs - 2_000L
+        val effectiveEndBoundMs =
+            if (isEarlyExitTarget) plannedOutEndMs else (outgoingDurationMs - END_GUARD_MS)
 
         // Beat-synced dub echo delay: dotted-8th (0.75x beat) for PHRASE_DROP_SWAP/IMPACT, 0.5x or 1.0x otherwise.
         val echoDelayMs =
@@ -342,65 +867,69 @@ object DjTransitionPlanner {
                 else -> beatPeriodMs.toFloat().coerceIn(180f, 650f)
             }
 
-        val baseTargetMs = requestedDurationMs.coerceIn(MIN_DJ_DURATION_MS, MAX_DJ_DURATION_MS)
-        val rawMixMs =
-            computeArchetypeDurationMs(
-                archetype = archetype,
-                style = style,
-                requestedDurationMs = baseTargetMs,
-                outInstOutroMs = if (plannedOutEndMs == naturalOutEndMs) naturalOutInstOutroMs else outInstOutroMs,
-                inInstIntroMs = inInstIntroMs,
-                outgoingDurationMs = outgoingDurationMs,
-                incomingDurationMs = incomingDurationMs,
-                hasRichContext = hasRichContext,
-                harmonicScore = harmonicScore,
-            )
-
-        val beatMatched = tempoRegime != TempoRegime.FREE_TEMPO && archetype != TransitionArchetype.FILTER_DROP_SLAM
+        var tempoRegime = baseTempoRegime
+        var initialIncomingSpeed = baseIncomingSpeed
+        var outgoingTargetSpeed = baseOutgoingTargetSpeed
+        val beatMatched =
+            confidence.allowBeatMatch &&
+                tempoRegime != TempoRegime.FREE_TEMPO &&
+                archetype != TransitionArchetype.FILTER_DROP_SLAM
         if (!beatMatched) {
             tempoRegime = TempoRegime.FREE_TEMPO
             initialIncomingSpeed = 1.0f
             outgoingTargetSpeed = 1.0f
         }
 
-        var mixMs = rawMixMs
+        val maxByTrackLengths =
+            min(
+                (outgoingDurationMs * 0.45).roundToLong(),
+                incomingDurationMs?.let { (it * 0.45).roundToLong() } ?: MAX_DJ_DURATION_MS,
+            ).coerceIn(MIN_DJ_DURATION_MS, MAX_DJ_DURATION_MS)
+        var mixMs = rawMixMs.coerceIn(MIN_DJ_DURATION_MS, min(MAX_DJ_DURATION_MS, confidence.maxRecommendedDurationMs))
+        if (hasRichContext) {
+            mixMs = mixMs.coerceAtMost(maxByTrackLengths)
+        }
+
         var outStartMs: Long
         var inStartMs: Long
         var dropAlignedCue = false
 
-        // Compute drop-aligned incoming cue target (if style permits and incoming has a clear inFullDropMs).
-        val dropCueProposal =
-            if (hasRichContext && incoming != null) {
-                computeDropAlignedInCueMs(
-                    incoming = incoming,
-                    safeInCueMs = safeInCueMs,
-                    maxInCueMs = maxInCueMs,
-                    inFirstVocalMs = inFirstVocalMs,
-                    mixMs = mixMs,
-                    archetype = archetype,
-                    style = style,
-                    beatPeriodMs = beatPeriodMs,
-                )
-            } else {
-                null
-            }
         val desiredInCueMs =
-            if (dropCueProposal != null) {
-                dropAlignedCue = true
-                dropCueProposal
+            if (customInCueMs != null) {
+                dropAlignedCue = customDropAligned ?: false
+                customInCueMs.coerceIn(safeInCueMs, max(safeInCueMs, maxInCueMs))
             } else {
-                safeInCueMs
+                val dropCueProposal =
+                    if (hasRichContext && incoming != null) {
+                        computeDropAlignedInCueMs(
+                            incoming = incoming,
+                            safeInCueMs = safeInCueMs,
+                            maxInCueMs = maxInCueMs,
+                            inFirstVocalMs = inFirstVocalMs,
+                            mixMs = mixMs,
+                            archetype = archetype,
+                            style = style,
+                            beatPeriodMs = beatPeriodMs,
+                        )
+                    } else {
+                        null
+                    }
+                if (dropCueProposal != null) {
+                    dropAlignedCue = true
+                    dropCueProposal
+                } else {
+                    safeInCueMs
+                }
             }
 
         if (beatMatched && outGrid != null && inGrid != null && beatPeriodMs != null) {
-            // Quantize mix length to musical bars (multiples of 4 beats, up to 96 beats for 50 s club blends).
             val minBeats =
                 when (archetype) {
                     TransitionArchetype.LONG_CLUB_BLEND -> if (style == AutoDjStyle.SMOOTH) 32 else 24
                     TransitionArchetype.PHRASE_DROP_SWAP -> 16
                     else -> 8
                 }
-            val maxBeats =
+            val maxBeatsCap =
                 when (archetype) {
                     TransitionArchetype.LONG_CLUB_BLEND,
                     TransitionArchetype.AMBIENT_HARMONIC_MORPH,
@@ -410,12 +939,13 @@ object DjTransitionPlanner {
                     TransitionArchetype.VOCAL_HANDOFF_POCKET -> 32
                     TransitionArchetype.FILTER_DROP_SLAM -> 16
                 }
+            val maxBeatsByConfidence = ((confidence.maxRecommendedDurationMs / beatPeriodMs).toInt() / 4 * 4).coerceAtLeast(8)
+            val maxBeats = min(maxBeatsCap, maxBeatsByConfidence).coerceAtLeast(8)
+            val effectiveMinBeats = min(minBeats, maxBeats)
             val rawBeats = (mixMs / beatPeriodMs).roundToInt()
-            val barBeats = ((rawBeats + 2) / 4 * 4).coerceIn(minBeats, maxBeats)
-            mixMs = (barBeats * beatPeriodMs).roundToLong().coerceIn(MIN_DJ_DURATION_MS, MAX_DJ_DURATION_MS)
+            val barBeats = ((rawBeats + 2) / 4 * 4).coerceIn(effectiveMinBeats, maxBeats)
+            mixMs = (barBeats * beatPeriodMs).roundToLong().coerceIn(MIN_DJ_DURATION_MS, min(MAX_DJ_DURATION_MS, confidence.maxRecommendedDurationMs))
 
-            // Snap incoming cue to a phrase/downbeat (Beat 1) after desiredInCueMs, never snapping
-            // past early vocals when computeDropAlignedInCueMs clamped to preserve the first verse.
             val inSnapMaxMs =
                 if (inFirstVocalMs != null &&
                     (style == AutoDjStyle.DYNAMIC || inFirstVocalMs < (inFullDropMs ?: Long.MAX_VALUE) - 3_000L)
@@ -425,7 +955,7 @@ object DjTransitionPlanner {
                     maxInCueMs
                 }
             val inStartSec =
-                if (hasRichContext && dropAlignedCue) {
+                if (hasRichContext && (dropAlignedCue || customInCueMs != null)) {
                     snapToPhraseOrBar(
                         grid = inGrid,
                         targetSec = desiredInCueMs / 1000.0,
@@ -437,9 +967,8 @@ object DjTransitionPlanner {
                 } else {
                     snapIncomingCue(inGrid, desiredInCueMs / 1000.0, maxInCueMs / 1000.0)
                 }
-            inStartMs = (inStartSec * 1000.0).roundToLong().coerceIn(0L, inSnapMaxMs)
+            inStartMs = (inStartSec * 1000.0).roundToLong().coerceIn(0L, max(0L, inSnapMaxMs))
 
-            // Compute vocal-safe outgoing start point so B's vocal never overlaps A's vocal.
             val desiredOutStartMs =
                 computeVocalSafeOutStartMs(
                     effectiveOutEndMs = plannedOutEndMs,
@@ -466,15 +995,14 @@ object DjTransitionPlanner {
                 (snappedOutStartSec * 1000.0).roundToLong()
                     .coerceIn(0L, (outgoingDurationMs - MIN_DJ_DURATION_MS - END_GUARD_MS).coerceAtLeast(0L))
 
-            // Clamp mixMs against natural end (outro loop extension is evaluated immediately below).
-            val availableRoomMs = outgoingDurationMs - END_GUARD_MS - outStartMs
+            val availableRoomMs = effectiveEndBoundMs - outStartMs
             if (mixMs > availableRoomMs) {
                 mixMs = availableRoomMs
             }
         } else {
             inStartMs = desiredInCueMs
             mixMs = mixMs.coerceAtMost(plannedOutEndMs.coerceAtLeast(MIN_DJ_DURATION_MS))
-                .coerceAtMost(outgoingDurationMs - END_GUARD_MS)
+                .coerceAtMost(effectiveEndBoundMs)
             outStartMs =
                 computeVocalSafeOutStartMs(
                     effectiveOutEndMs = plannedOutEndMs,
@@ -483,8 +1011,8 @@ object DjTransitionPlanner {
                     inStartMs = inStartMs,
                     inFirstVocalMs = inFirstVocalMs,
                     archetype = archetype,
-                ).coerceIn(0L, (outgoingDurationMs - MIN_DJ_DURATION_MS - END_GUARD_MS).coerceAtLeast(0L))
-            mixMs = mixMs.coerceAtMost(outgoingDurationMs - END_GUARD_MS - outStartMs)
+                ).coerceIn(0L, (effectiveEndBoundMs - MIN_DJ_DURATION_MS).coerceAtLeast(0L))
+            mixMs = mixMs.coerceAtMost(effectiveEndBoundMs - outStartMs)
         }
 
         if (mixMs < MIN_DJ_DURATION_MS) return null
@@ -510,19 +1038,48 @@ object DjTransitionPlanner {
                         shiftedOut
                     }
                 outStartMs = snappedShifted
-                mixMs = mixMs.coerceAtMost(outgoingDurationMs - END_GUARD_MS - outStartMs)
+                mixMs = mixMs.coerceAtMost(effectiveEndBoundMs - outStartMs)
                 if (mixMs < MIN_DJ_DURATION_MS) return null
             }
         }
 
-        // Automatic Beat-Synced Outro Loop (DYNAMIC / IMPACT):
-        // When A has a short instrumental outro (< 8.5 s) or ends abruptly while a club/drop-swap mix
-        // wants more build room, lock the last clean instrumental bar (4 beats or 2 beats) and ride it
-        // through the HPF sweep + echo-out so A never cuts off prematurely!
+        // For PHRASE_DROP_SWAP (which dry-cuts Track A at commitProgress), avoid placing the drop cut
+        // inside A's active final vocal phrase when room exists to finish A's vocal right before Beat 1.
+        if (archetype == TransitionArchetype.PHRASE_DROP_SWAP && outLastVocalEndMs != null) {
+            val estDropRel =
+                inFullDropMs
+                    ?.let { (it - inStartMs).toFloat() / mixMs.toFloat() }
+                    ?.takeIf { it in 0.38f..0.76f }
+                    ?.coerceIn(0.48f, 0.72f)
+                    ?: 0.62f
+            val estCutAbsMs = outStartMs + (mixMs * estDropRel).roundToLong()
+            if (estCutAbsMs < outLastVocalEndMs + 250L) {
+                val shiftNeededMs = (outLastVocalEndMs + 250L) - estCutAbsMs
+                val maxOutStart = (plannedOutEndMs - minMixAfterVocalShift).coerceAtLeast(0L)
+                val shiftedOut = (outStartMs + shiftNeededMs).coerceAtMost(maxOutStart)
+                if (shiftedOut > outStartMs) {
+                    val snappedShifted =
+                        if (beatMatched && outGrid != null) {
+                            val candidate = (snapToBarOrBeat(outGrid, shiftedOut / 1000.0) * 1000.0).roundToLong()
+                            if (candidate >= shiftedOut - 250L && candidate <= maxOutStart) candidate else shiftedOut
+                        } else {
+                            shiftedOut
+                        }
+                    outStartMs = snappedShifted
+                    mixMs = mixMs.coerceAtMost(effectiveEndBoundMs - outStartMs)
+                    if (mixMs < MIN_DJ_DURATION_MS) return null
+                }
+            }
+        }
+
+        // Automatic Beat-Synced Outro Loop (DYNAMIC / IMPACT, gated by confidence.allowClubFx).
+        // Skip outro loop on early structural/pocket exits so the mix never overshoots plannedOutEndMs.
         var useOutroLoop = false
         var outroLoopStartProgress = 1.0f
         var outroLoopLengthMs = 0f
         if (style != AutoDjStyle.SMOOTH &&
+            !isEarlyExitTarget &&
+            confidence.allowClubFx &&
             beatMatched &&
             beatPeriodMs != null &&
             !isNaturalFade &&
@@ -536,25 +1093,28 @@ object DjTransitionPlanner {
             val candidateLoopMs = if (fourBeatsMs <= 3_200.0) fourBeatsMs else (beatPeriodMs * 2.0)
             if (candidateLoopMs in 600.0..3_200.0) {
                 val naturalRoomFromOutStart = (outgoingDurationMs - END_GUARD_MS - outStartMs).coerceAtLeast(0L)
-                val shortOutro = naturalOutInstOutroMs in (candidateLoopMs.roundToLong() + 400L)..8_500L
+                val shortOutro = naturalOutInstOutroMs in (candidateLoopMs.roundToLong() + 400L)..5_500L
                 val tightRoom = naturalRoomFromOutStart < rawMixMs - 1_200L && naturalOutInstOutroMs >= candidateLoopMs.roundToLong() + 400L
                 if (shortOutro || tightRoom) {
-                    // Ensure at least 1 clean instrumental bar plays inside the mix BEFORE locking the loop,
-                    // and never capture singing vocals!
                     val cleanInstReadyAbsMs =
                         max(
                             outStartMs + candidateLoopMs.roundToLong() + 300L,
                             (outLastVocalEndMs ?: outStartMs) + VOCAL_SAFETY_GAP_MS + candidateLoopMs.roundToLong(),
                         )
-                    // Loop must lock BEFORE the natural audio runs dry so capture is 100% full-energy audio.
                     if (cleanInstReadyAbsMs < naturalOutEndMs - 350L) {
                         val loopRideMs = (candidateLoopMs * 2.0).roundToLong().coerceAtMost(MAX_OUTRO_LOOP_EXTEND_MS)
                         val desiredExtendedMix = max(rawMixMs, (cleanInstReadyAbsMs - outStartMs) + loopRideMs)
-                        val extendedMix =
+                        val maxExtendedCap =
                             min(
-                                desiredExtendedMix.coerceIn(8_000L, 20_000L),
+                                min(20_000L, confidence.maxRecommendedDurationMs).coerceAtLeast(8_000L),
                                 naturalRoomFromOutStart + MAX_OUTRO_LOOP_EXTEND_MS,
                             )
+                        val rawExtended = desiredExtendedMix.coerceIn(min(8_000L, maxExtendedCap), maxExtendedCap)
+                        val barQuantizedExtended =
+                            (((rawExtended / beatPeriodMs).roundToInt() / 4) * 4 * beatPeriodMs).roundToLong()
+                                .takeIf { it in mixMs..maxExtendedCap }
+                                ?: rawExtended
+                        val extendedMix = barQuantizedExtended
                         val relLoopStart = (cleanInstReadyAbsMs - outStartMs).toFloat() / extendedMix.toFloat()
                         if (relLoopStart in 0.28f..0.78f && extendedMix >= mixMs) {
                             useOutroLoop = true
@@ -567,45 +1127,51 @@ object DjTransitionPlanner {
             }
         }
 
-        // Compute final vocal overlap & vocal swap progress.
-        val finalOutVocalEndRel = outLastVocalEndMs?.let { (it - outStartMs).coerceIn(0L, mixMs) }
-        val finalInVocalStartRel = inFirstVocalMs?.let { (it - inStartMs).coerceIn(0L, mixMs) }
-        val vocalOverlapMs =
-            if (finalOutVocalEndRel != null && finalInVocalStartRel != null && finalOutVocalEndRel > finalInVocalStartRel) {
-                finalOutVocalEndRel - finalInVocalStartRel
-            } else {
-                0L
-            }
-
-        val vocalSwapProgress =
-            when {
-                finalOutVocalEndRel != null && finalInVocalStartRel != null ->
-                    (((finalOutVocalEndRel + finalInVocalStartRel) * 0.5f) / mixMs.toFloat()).coerceIn(0.25f, 0.78f)
-                finalOutVocalEndRel != null ->
-                    ((finalOutVocalEndRel + 250f) / mixMs.toFloat()).coerceIn(0.30f, 0.80f)
-                finalInVocalStartRel != null ->
-                    ((finalInVocalStartRel - 250f) / mixMs.toFloat()).coerceIn(0.20f, 0.70f)
-                else -> 0.50f
-            }
-
-        // Align commitProgress to incoming track's real full drop (`inFullDropMs`) when it lands inside the mix!
+        // Initial commitProgress estimate before full vocal-curve evaluation.
         val dropRelProgress =
             inFullDropMs
                 ?.let { (it - inStartMs).toFloat() / mixMs.toFloat() }
                 ?.takeIf { it in 0.38f..0.76f }
-
-        var commitProgress =
+        val finalDropAlignedCue =
+            dropAlignedCue ||
+                (style != AutoDjStyle.SMOOTH && inFullDropMs != null && inStartMs >= safeInCueMs + 1_500L && dropRelProgress != null)
+        val prelimCommitProgress =
             when (archetype) {
                 TransitionArchetype.LONG_CLUB_BLEND -> dropRelProgress?.coerceIn(0.45f, 0.68f) ?: 0.58f
                 TransitionArchetype.PHRASE_DROP_SWAP -> dropRelProgress?.coerceIn(0.48f, 0.72f) ?: 0.62f
                 TransitionArchetype.AMBIENT_HARMONIC_MORPH -> 0.55f
                 TransitionArchetype.NATURAL_FADEOUT_BRIDGE -> 0.55f
-                TransitionArchetype.VOCAL_HANDOFF_POCKET -> vocalSwapProgress.coerceIn(0.45f, 0.68f)
+                TransitionArchetype.VOCAL_HANDOFF_POCKET -> 0.52f
                 TransitionArchetype.FILTER_DROP_SLAM -> dropRelProgress?.coerceIn(0.44f, 0.60f) ?: 0.50f
             }
 
-        // If outro loop is active, ensure commit happens AFTER loop lock (so the loop rides the build-up)
-        // AND BEFORE outgoingPlayer reaches natural EOF (so activeDeck never enters STATE_ENDED mid-mix).
+        // P0-2: Full time-aligned vocal-curve overlap, optimal swap point & call-and-response analysis.
+        val vocalReport =
+            VocalCurveAnalyzer.evaluateOverlap(
+                outgoing = outgoing,
+                incoming = incoming,
+                outProfile = outVocalProfile,
+                inProfile = inVocalProfile,
+                outStartMs = outStartMs,
+                inStartMs = inStartMs,
+                mixDurationMs = mixMs,
+                outSpeed = outgoingTargetSpeed,
+                inSpeed = initialIncomingSpeed,
+                commitProgress = prelimCommitProgress,
+                archetype = archetype,
+                useOutroLoop = useOutroLoop,
+                outroLoopStartProgress = outroLoopStartProgress,
+                outroLoopLengthMs = outroLoopLengthMs,
+            )
+
+        val vocalSwapProgress = vocalReport.optimalSwapProgress
+        var commitProgress =
+            if (archetype == TransitionArchetype.VOCAL_HANDOFF_POCKET) {
+                vocalSwapProgress.coerceIn(0.45f, 0.68f)
+            } else {
+                prelimCommitProgress
+            }
+
         if (useOutroLoop) {
             val safeNaturalCommitMs = (outgoingDurationMs - END_GUARD_MS - outStartMs - 400L).coerceAtLeast(1_000L)
             val maxSafeCommit = (safeNaturalCommitMs.toFloat() / mixMs.toFloat()).coerceIn(0.35f, 0.84f)
@@ -613,65 +1179,70 @@ object DjTransitionPlanner {
             commitProgress = commitProgress.coerceIn(minCommitAfterLoop, maxSafeCommit)
         }
 
-        val outgoingHasEarlyVocals =
-            (outgoing?.meanVocalProb(outStartMs, outStartMs + (mixMs * vocalSwapProgress).toLong()) ?: 0f) >= 0.35f ||
-                (finalOutVocalEndRel != null && finalOutVocalEndRel > 500L)
-        val incomingHasLateVocals =
-            (incoming?.meanVocalProb(inStartMs + (mixMs * vocalSwapProgress).toLong(), inStartMs + mixMs) ?: 0f) >= 0.35f ||
-                (finalInVocalStartRel != null && finalInVocalStartRel < mixMs - 500L)
-
         val useEchoOut =
-            archetype == TransitionArchetype.FILTER_DROP_SLAM ||
-                archetype == TransitionArchetype.PHRASE_DROP_SWAP ||
-                (archetype == TransitionArchetype.LONG_CLUB_BLEND && !isNaturalFade) ||
-                (archetype == TransitionArchetype.VOCAL_HANDOFF_POCKET && !isNaturalFade)
+            confidence.allowClubFx &&
+                (
+                    archetype == TransitionArchetype.FILTER_DROP_SLAM ||
+                        archetype == TransitionArchetype.PHRASE_DROP_SWAP ||
+                        (archetype == TransitionArchetype.LONG_CLUB_BLEND && !isNaturalFade) ||
+                        (archetype == TransitionArchetype.VOCAL_HANDOFF_POCKET && !isNaturalFade)
+                    )
 
-        // Vinyl Brake / Tape Stop on FREE_TEMPO / dissonant FILTER_DROP_SLAM (DYNAMIC & IMPACT).
-        val largeBpmJump = tempoDelta >= 0.14 || (outGrid != null && inGrid != null && tempoRegime == TempoRegime.FREE_TEMPO)
+        val largeBpmJump =
+            outGrid != null &&
+                inGrid != null &&
+                (tempoDelta >= 0.14 || tempoRegime == TempoRegime.FREE_TEMPO)
         val useVinylBrake =
-            archetype == TransitionArchetype.FILTER_DROP_SLAM &&
+            hasRichContext &&
+                confidence.allowClubFx &&
+                archetype == TransitionArchetype.FILTER_DROP_SLAM &&
                 !isNaturalFade &&
-                !outgoingHasEarlyVocals &&
+                !vocalReport.outgoingHasEarlyVocals &&
                 (style == AutoDjStyle.IMPACT || (style == AutoDjStyle.DYNAMIC && largeBpmJump && combinedPerc >= 0.36f))
         val brakeTargetMs = if (style == AutoDjStyle.IMPACT) 620f else 520f
         val brakeSpan = (brakeTargetMs / mixMs.toFloat()).coerceIn(0.10f, 0.22f)
         val vinylBrakeEndProgress = if (useVinylBrake) (commitProgress + 0.02f).coerceAtMost(0.95f) else 1.0f
         val vinylBrakeStartProgress = if (useVinylBrake) (vinylBrakeEndProgress - brakeSpan).coerceAtLeast(0.15f) else 1.0f
+        val finalStructuralExitUsed =
+            style != AutoDjStyle.SMOOTH && (outStartMs + mixMs) < naturalOutEndMs - 2_000L
 
-        return DjTransitionPlan(
-            outStartMs = outStartMs,
-            inStartMs = inStartMs,
-            mixDurationMs = mixMs,
-            beatMatched = beatMatched,
-            initialIncomingSpeed = initialIncomingSpeed,
-            useBassSwap = archetype != TransitionArchetype.NATURAL_FADEOUT_BRIDGE,
-            outgoingBpm = outGrid?.bpm,
-            incomingBpm = matchedIncomingBpm,
-            outgoingBeatPeriodMs = beatPeriodMs,
-            archetype = archetype,
-            tempoRegime = tempoRegime,
-            outgoingTargetSpeed = outgoingTargetSpeed,
-            commitProgress = commitProgress,
-            vocalSwapProgress = vocalSwapProgress,
-            vocalOverlapMs = vocalOverlapMs,
-            harmonicScore = harmonicScore,
-            echoDelayMs = echoDelayMs,
-            useEchoOut = useEchoOut,
-            isFadeAware = isNaturalFade,
-            outgoingHasEarlyVocals = outgoingHasEarlyVocals,
-            incomingHasLateVocals = incomingHasLateVocals,
-            outgoingLufs = outgoing?.lufs,
-            incomingLufs = incoming?.lufs,
-            style = style,
-            useOutroLoop = useOutroLoop,
-            outroLoopStartProgress = outroLoopStartProgress,
-            outroLoopLengthMs = outroLoopLengthMs,
-            useVinylBrake = useVinylBrake,
-            vinylBrakeStartProgress = vinylBrakeStartProgress,
-            vinylBrakeEndProgress = vinylBrakeEndProgress,
-            dropAlignedCue = dropAlignedCue,
-            structuralExitUsed = finalStructuralExitUsed,
-        )
+        val plan =
+            DjTransitionPlan(
+                outStartMs = outStartMs,
+                inStartMs = inStartMs,
+                mixDurationMs = mixMs,
+                beatMatched = beatMatched,
+                initialIncomingSpeed = initialIncomingSpeed,
+                useBassSwap = archetype != TransitionArchetype.NATURAL_FADEOUT_BRIDGE &&
+                    confidence.tier != ReliabilityTier.NATURAL_CLEAN_FADE,
+                outgoingBpm = outGrid?.bpm,
+                incomingBpm = matchedIncomingBpm,
+                outgoingBeatPeriodMs = beatPeriodMs,
+                archetype = archetype,
+                tempoRegime = tempoRegime,
+                outgoingTargetSpeed = outgoingTargetSpeed,
+                commitProgress = commitProgress,
+                vocalSwapProgress = vocalSwapProgress,
+                vocalOverlapMs = vocalReport.overlapMs,
+                harmonicScore = harmonicScore,
+                echoDelayMs = echoDelayMs,
+                useEchoOut = useEchoOut,
+                isFadeAware = isNaturalFade,
+                outgoingHasEarlyVocals = vocalReport.outgoingHasEarlyVocals,
+                incomingHasLateVocals = vocalReport.incomingHasLateVocals,
+                outgoingLufs = outgoing?.lufs,
+                incomingLufs = incoming?.lufs,
+                style = style,
+                useOutroLoop = useOutroLoop,
+                outroLoopStartProgress = outroLoopStartProgress,
+                outroLoopLengthMs = outroLoopLengthMs,
+                useVinylBrake = useVinylBrake,
+                vinylBrakeStartProgress = vinylBrakeStartProgress,
+                vinylBrakeEndProgress = vinylBrakeEndProgress,
+                dropAlignedCue = finalDropAlignedCue,
+                structuralExitUsed = finalStructuralExitUsed,
+            )
+        return CandidatePlanResult(plan = plan, vocalReport = vocalReport)
     }
 
     /**
@@ -1164,7 +1735,7 @@ object DjTransitionPlanner {
         // Track A is ALREADY fading out naturally in the studio master -> DO NOT double-attenuate A!
         // Hold A at 1.0f through p=0.65, then gently finish off A's floor over 0.65..1.00.
         // Bring B in smoothly with gentle bass rise (0.35 -> 1.0) and ZERO club filters or echo.
-        val outDryFader = if (p <= 0.65f) 1.0f else cos(((p - 0.65f) / 0.35f) * (PI / 2.0)).toFloat()
+        val outDryFader = if (p <= 0.65f) 1.0f else cos(((p - 0.65f) / 0.35f).coerceIn(0f, 1f) * (PI / 2.0)).toFloat().coerceAtLeast(0f)
         val inDryFader = sin(p * (PI / 2.0)).toFloat()
         val inLow = lerp(0.35f, 1.0f, smoothstep(0.15f, 0.65f, p))
         val outLow = lerp(1.0f, 0.45f, smoothstep(0.45f, 0.90f, p))
