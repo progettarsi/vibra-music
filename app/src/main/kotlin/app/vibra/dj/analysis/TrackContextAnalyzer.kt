@@ -86,6 +86,7 @@ class TrackContextStreamAnalyzer(
     private val vocalLowBin = max(1, (300.0 * FFT_SIZE / decimatedRate).toInt())
     private val vocalHighBin = min(bins - 1, (3_800.0 * FFT_SIZE / decimatedRate).toInt())
     private val hpssBins = min(bins, 128) // covers 0..~5.5 kHz at 11.025 kHz
+    private val bassTopBin = max(kickTopBin, (180.0 * FFT_SIZE / decimatedRate).toInt()).coerceAtMost(hpssBins - 1)
 
     // Compact primitive flux arrays (FloatArray during streaming -> ~160 KB for 60 s).
     private val maxFrames =
@@ -132,11 +133,12 @@ class TrackContextStreamAnalyzer(
     private var rmsAccSamples = 0
     private val rmsSamplesPer100ms = max(1, (decimatedRate / 10.0).roundToInt())
 
-    // 500 ms curve accumulators (max ~150 bins = 2.4 KB).
+    // 500 ms curve accumulators (max ~150 bins = 3.0 KB).
     private val maxCurveBins = ((expectedWindowMs / CURVE_STEP_MS) + 16L).toInt().coerceIn(16, 160)
     private val curveEnergySum = FloatArray(maxCurveBins)
     private val curveVocalSum = FloatArray(maxCurveBins)
     private val curvePercSum = FloatArray(maxCurveBins)
+    private val curveBassSum = FloatArray(maxCurveBins)
     private val curveCounts = IntArray(maxCurveBins)
     private var highestCurveBin = -1
 
@@ -362,6 +364,7 @@ class TrackContextStreamAnalyzer(
         var percEnergyTotal = 0.0
         var vocalHarmEnergy = 0.0
         var vocalTotalEnergy = 0.0
+        var bassEnergyTotal = 0.0
 
         // Lightweight 7-frame / 7-bin online HPSS.
         for (k in lowestBin until hpssBins) {
@@ -388,6 +391,9 @@ class TrackContextStreamAnalyzer(
             val e = centerMag[k].toDouble() * centerMag[k]
             harmEnergyTotal += e * hMask
             percEnergyTotal += e * (1f - hMask)
+            if (k <= bassTopBin) {
+                bassEnergyTotal += e
+            }
             if (k in vocalLowBin..vocalHighBin) {
                 vocalHarmEnergy += e * hMask
                 vocalTotalEnergy += e
@@ -436,16 +442,19 @@ class TrackContextStreamAnalyzer(
                     }
                 val harmScore = ((vocalHarmonicity - 0.35) / 0.45).coerceIn(0.0, 1.0)
                 val toneScore = ((tonality - 0.30) / 0.55).coerceIn(0.0, 1.0)
-                val focusScore = ((bandFocus - 0.18) / 0.45).coerceIn(0.0, 1.0)
-                val modScore = ((modRatio - 0.08) / 0.30).coerceIn(0.0, 1.0)
+                val focusScore = ((bandFocus - 0.22) / 0.45).coerceIn(0.0, 1.0)
+                val modScore = ((modRatio - 0.10) / 0.28).coerceIn(0.0, 1.0)
 
-                (
-                    0.26 * centerScore +
-                        0.26 * harmScore +
-                        0.18 * toneScore +
+                val rawScore =
+                    0.22 * centerScore +
+                        0.22 * harmScore +
+                        0.14 * toneScore +
                         0.16 * focusScore +
-                        0.14 * modScore
-                    ).toFloat().coerceIn(0f, 1f)
+                        0.26 * modScore
+                // Gate acoustic-only vocal detection by syllabic modulation so steady centered synth
+                // leads/pads don't false-trigger as continuous singing when synced lyrics are absent.
+                val syllabicGate = 0.58 + 0.42 * modScore
+                (rawScore * syllabicGate).toFloat().coerceIn(0f, 1f)
             }
 
         val lyricsHint = vocalPrior?.vocalPriorProbability(absTimeMs)
@@ -467,6 +476,9 @@ class TrackContextStreamAnalyzer(
         // Normalized energy proxy in 0..1 (dBFS mapped from -48..0 dB).
         val energyDb = if (rmsApprox > 1e-6) (20.0 * log10(rmsApprox)) else -60.0
         val normEnergy = ((energyDb + 48.0) / 48.0).toFloat().coerceIn(0f, 1f)
+        val bassRms = sqrt(bassEnergyTotal / (FFT_SIZE * FFT_SIZE * 0.25))
+        val bassDb = if (bassRms > 1e-6) (20.0 * log10(bassRms)) else -60.0
+        val normBass = ((bassDb + 48.0) / 48.0).toFloat().coerceIn(0f, 1f)
 
         val relMs = (absTimeMs - windowStartMs).coerceAtLeast(0L)
         val bin = (relMs / CURVE_STEP_MS).toInt()
@@ -474,6 +486,7 @@ class TrackContextStreamAnalyzer(
             curveEnergySum[bin] += normEnergy
             curveVocalSum[bin] += vocalHangover
             curvePercSum[bin] += percRatio
+            curveBassSum[bin] += normBass
             curveCounts[bin]++
             if (bin > highestCurveBin) highestCurveBin = bin
         }
@@ -502,12 +515,14 @@ class TrackContextStreamAnalyzer(
         val energyCurve = ByteArray(curveLen)
         val vocalCurve = ByteArray(curveLen)
         val percCurve = ByteArray(curveLen)
+        val bassCurve = ByteArray(curveLen)
         for (i in 0 until curveLen) {
             val c = curveCounts[i]
             if (c > 0) {
                 energyCurve[i] = ((curveEnergySum[i] / c) * 255f).roundToInt().coerceIn(0, 255).toByte()
                 vocalCurve[i] = ((curveVocalSum[i] / c) * 255f).roundToInt().coerceIn(0, 255).toByte()
                 percCurve[i] = ((curvePercSum[i] / c) * 255f).roundToInt().coerceIn(0, 255).toByte()
+                bassCurve[i] = ((curveBassSum[i] / c) * 255f).roundToInt().coerceIn(0, 255).toByte()
             }
         }
 
@@ -626,6 +641,7 @@ class TrackContextStreamAnalyzer(
             energyCurve = energyCurve,
             vocalCurve = vocalCurve,
             percCurve = percCurve,
+            bassCurve = bassCurve,
             curveStartMs = windowStartMs,
             curveStepMs = CURVE_STEP_MS,
             isCompleteWindow = isCompleteWindow,

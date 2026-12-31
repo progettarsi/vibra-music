@@ -34,6 +34,8 @@ data class TrackWindowAnalysis(
     val energyCurve: ByteArray = ByteArray(0),
     val vocalCurve: ByteArray = ByteArray(0),
     val percCurve: ByteArray = ByteArray(0),
+    /** Low-frequency (30–180 Hz) bass energy curve quantized `uint8` (`0..255 -> 0f..1f`), empty on legacy cached rows. */
+    val bassCurve: ByteArray = ByteArray(0),
     val curveStartMs: Long = 0L,
     val curveStepMs: Long = 500L,
     /**
@@ -61,6 +63,30 @@ data class TrackWindowAnalysis(
     fun energyAt(trackMs: Long): Float = sampleCurveAt(energyCurve, trackMs, defaultValue = 0.5f)
 
     fun percussiveRatioAt(trackMs: Long): Float = sampleCurveAt(percCurve, trackMs, defaultValue = 0.5f)
+
+    /** Low-frequency (30–180 Hz) bass energy in `[0f, 1f]`, falling back to `energy * perc` when [bassCurve] is absent. */
+    fun bassEnergyAt(trackMs: Long): Float {
+        if (bassCurve.isNotEmpty()) return sampleCurveAt(bassCurve, trackMs, defaultValue = 0.5f)
+        if (energyCurve.isEmpty()) return 0.5f
+        val e = energyAt(trackMs)
+        val p = percussiveRatioAt(trackMs)
+        return (e * (0.45f + 0.55f * p)).coerceIn(0f, 1f)
+    }
+
+    /** Mean bass energy across `[startMs, endMs]`. */
+    fun meanBassEnergy(startMs: Long, endMs: Long): Float {
+        if (endMs <= startMs || (bassCurve.isEmpty() && energyCurve.isEmpty())) return 0.5f
+        var sum = 0f
+        var count = 0
+        var t = startMs
+        val step = curveStepMs.coerceAtLeast(100L)
+        while (t <= endMs) {
+            sum += bassEnergyAt(t)
+            count++
+            t += step
+        }
+        return if (count == 0) 0.5f else sum / count
+    }
 
     /** Mean vocal probability across `[startMs, endMs]`. */
     fun meanVocalProb(startMs: Long, endMs: Long): Float {
@@ -94,6 +120,7 @@ data class TrackWindowAnalysis(
             energyCurve.contentEquals(other.energyCurve) &&
             vocalCurve.contentEquals(other.vocalCurve) &&
             percCurve.contentEquals(other.percCurve) &&
+            bassCurve.contentEquals(other.bassCurve) &&
             curveStartMs == other.curveStartMs &&
             curveStepMs == other.curveStepMs &&
             isCompleteWindow == other.isCompleteWindow

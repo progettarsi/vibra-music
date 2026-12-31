@@ -515,10 +515,13 @@ object TransitionConfidenceEvaluator {
         hasRichContext: Boolean,
         outInstOutroMs: Long,
         inInstIntroMs: Long,
+        outMeanBass: Float = 0.5f,
+        inMeanBass: Float = 0.5f,
     ): TransitionConfidence {
         val outGrid = outgoing?.beatGrid
         val inGrid = incoming?.beatGrid
         val combinedPerc = 0.5f * (outMeanPerc + inMeanPerc)
+        val combinedBass = 0.5f * (outMeanBass + inMeanBass)
 
         // 1. Analysis quality & window completeness.
         val analysisQuality =
@@ -533,10 +536,14 @@ object TransitionConfidenceEvaluator {
 
         // 2. Rhythm & beat-grid reliability (beatless/steady ambient harmonic tracks are graded on
         //    harmonic smoothness, whereas erratic high-jitter live/classical rubato grids are penalized).
-        val hasErraticGrid =
-            (outGrid != null && (outGrid.gridJitterMs >= 16.0 || outGrid.confidence < 0.25)) ||
-                (inGrid != null && (inGrid.gridJitterMs >= 16.0 || inGrid.confidence < 0.25))
-        val isAmbientHarmonic = hasRichContext && combinedPerc < 0.34f && harmonicScore >= 0.50f && !hasErraticGrid
+        val outErratic = outGrid != null && (outGrid.gridJitterMs >= 16.0 || outGrid.confidence < 0.25)
+        val inErratic = inGrid != null && (inGrid.gridJitterMs >= 16.0 || inGrid.confidence < 0.25)
+        val hasErraticGrid = outErratic || inErratic
+        val bothGridsErratic = outErratic && inErratic
+        // True ambient/beatless tracks have BOTH low HPSS percussion AND low bass punch; mastered
+        // trap/pop/latin tracks routinely have HPSS perc in 0.18..0.33 with strong 808 bass (> 0.34).
+        val isAmbientLike = hasRichContext && combinedPerc < 0.22f && combinedBass < 0.34f
+        val isAmbientHarmonic = isAmbientLike && harmonicScore >= 0.50f && !hasErraticGrid
         val rhythmReliability =
             if (isAmbientHarmonic) {
                 if (isNaturalFade || (outInstOutroMs >= 10_000L && inInstIntroMs >= 8_000L)) 0.88f else 0.78f
@@ -552,7 +559,7 @@ object TransitionConfidenceEvaluator {
                         TempoRegime.FREE_TEMPO -> if (tempoDelta <= 0.14) 0.35f else 0.15f
                     }
                 var r = (0.55f * combinedGridQ + 0.45f * tempoFit).coerceIn(0f, 1f)
-                val erraticLowPerc = hasRichContext && combinedPerc < 0.28f && hasErraticGrid
+                val erraticLowPerc = hasRichContext && combinedPerc < 0.20f && combinedBass < 0.34f && hasErraticGrid
                 if (erraticLowPerc) {
                     r *= 0.55f
                 }
@@ -606,9 +613,11 @@ object TransitionConfidenceEvaluator {
         val liveRubatoClash =
             hasRichContext &&
                 !isNaturalFade &&
-                combinedPerc < 0.35f &&
+                combinedPerc < 0.26f &&
+                combinedBass < 0.36f &&
                 (
-                    (hasErraticGrid && (tempoRegime == TempoRegime.FREE_TEMPO || harmonicScore < 0.68f)) ||
+                    (bothGridsErratic && (tempoRegime == TempoRegime.FREE_TEMPO || harmonicScore < 0.68f)) ||
+                        (hasErraticGrid && combinedPerc < 0.20f && (tempoRegime == TempoRegime.FREE_TEMPO || harmonicScore < 0.68f)) ||
                         (outGrid == null && inGrid == null && harmonicScore < 0.50f)
                     )
         val extremeNonPercussiveClash =
@@ -617,7 +626,8 @@ object TransitionConfidenceEvaluator {
                 tempoRegime == TempoRegime.FREE_TEMPO &&
                 tempoDelta >= 0.20 &&
                 harmonicScore < 0.30f &&
-                combinedPerc < 0.35f
+                combinedPerc < 0.22f &&
+                combinedBass < 0.34f
         if (liveRubatoClash || extremeNonPercussiveClash) {
             overall = min(overall, 0.26f)
         } else if (tempoRegime == TempoRegime.FREE_TEMPO && harmonicScore < 0.35f && !isNaturalFade) {
@@ -704,9 +714,11 @@ object TransitionCandidateSimulator {
         tempoDelta: Double,
         isNaturalFade: Boolean,
         preferredArchetype: TransitionArchetype,
+        outStructure: MusicalStructureProfile? = null,
+        inStructure: MusicalStructureProfile? = null,
     ): SimulationBreakdown {
         val vocalScore = computeVocalScore(plan, vocalReport, outProfile, outgoing)
-        val phraseScore = computePhraseScore(plan, outgoing, incoming, safeInCueMs, naturalOutEndMs, preferredArchetype)
+        val phraseScore = computePhraseScore(plan, outgoing, incoming, safeInCueMs, naturalOutEndMs, preferredArchetype, outStructure, inStructure)
         val energyScore = computeEnergyScore(plan, outgoing, incoming, isNaturalFade)
         val rhythmScore = computeRhythmScore(plan, confidence, outMeanPerc, inMeanPerc)
         val harmonicScore = computeHarmonicScore(plan, confidence)
@@ -815,10 +827,12 @@ object TransitionCandidateSimulator {
         safeInCueMs: Long,
         naturalOutEndMs: Long,
         preferredArchetype: TransitionArchetype,
+        outStructure: MusicalStructureProfile?,
+        inStructure: MusicalStructureProfile?,
     ): Float {
         var score = 0.58f
 
-        // 1. Bar & phrase alignment on beat grids.
+        // 1. Bar & multi-bar phrase alignment on beat grids (4, 8, 16, 32 bars).
         val outGrid = outgoing?.beatGrid
         val inGrid = incoming?.beatGrid
         if (plan.beatMatched && outGrid != null && plan.outgoingBeatPeriodMs != null) {
@@ -827,11 +841,11 @@ object TransitionCandidateSimulator {
             val barResidual = abs(beats - nearestBarBeats)
             if (barResidual <= 0.35) {
                 score += 0.10f
-                // Reward clean musical phrase lengths (4, 8, 12, 16, 24, 32 bars).
-                if (nearestBarBeats % 16 == 0) {
-                    score += 0.08f
-                } else if (nearestBarBeats % 8 == 0) {
-                    score += 0.05f
+                // Reward clean musical phrase lengths (8, 16, 32 bars -> 32, 64, 128 beats; or 4 bars -> 16 beats).
+                when {
+                    nearestBarBeats % 32 == 0 -> score += 0.10f
+                    nearestBarBeats % 16 == 0 -> score += 0.08f
+                    nearestBarBeats % 8 == 0 -> score += 0.05f
                 }
             }
             if (isNearDownbeat(outGrid, plan.outStartMs / 1000.0)) {
@@ -879,12 +893,12 @@ object TransitionCandidateSimulator {
             }
 
             AutoDjStyle.DYNAMIC -> {
-                if (plan.dropAlignedCue) score += 0.06f
+                if (plan.dropAlignedCue && isDropCapableArchetype) score += 0.06f
                 if (plan.structuralExitUsed) score += 0.05f
             }
 
             AutoDjStyle.IMPACT -> {
-                if (plan.dropAlignedCue) score += 0.10f
+                if (plan.dropAlignedCue && isDropCapableArchetype) score += 0.10f
                 if (plan.structuralExitUsed) score += 0.10f
                 val outEnd = plan.outStartMs + plan.mixDurationMs
                 if (naturalOutEndMs - outEnd >= 4_000L && plan.structuralExitUsed) score += 0.04f
@@ -896,7 +910,12 @@ object TransitionCandidateSimulator {
             score += 0.05f
         }
 
-        return score.coerceIn(0f, 1f)
+        val basePhrase = score.coerceIn(0f, 1f)
+        if (outStructure != null && inStructure != null && (outStructure.hasStructure || inStructure.hasStructure)) {
+            val pairing = MusicalStructureAnalyzer.scoreStructuralPairing(plan, outStructure, inStructure)
+            return (0.65f * basePhrase + 0.35f * pairing).coerceIn(0f, 1f)
+        }
+        return basePhrase
     }
 
     private fun computeEnergyScore(
@@ -1037,6 +1056,13 @@ object TransitionCandidateSimulator {
 
         if (plan.useOutroLoop && plan.beatMatched) {
             score += 0.05f
+        }
+        when (plan.bassSwapProfile?.mode) {
+            BassSwapMode.PRE_DROP_CLEAR,
+            BassSwapMode.PRESERVE_OUTGOING_BASS,
+            -> score += 0.04f
+            BassSwapMode.TIGHT_KICK_SEPARATION -> if (!plan.beatMatched) score += 0.04f
+            else -> Unit
         }
         return score.coerceIn(0f, 1f)
     }

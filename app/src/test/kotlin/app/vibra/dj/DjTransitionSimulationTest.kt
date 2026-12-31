@@ -624,4 +624,57 @@ class DjTransitionSimulationTest {
         val smoothPlan = DjTransitionPlanner.plan(180_000L, 190_000L, 8_000L, outAnalysis, inAnalysis, AutoDjStyle.SMOOTH)!!
         assertFalse("SMOOTH must never cut early structurally", smoothPlan.structuralExitUsed)
     }
+
+    @Test
+    fun `LyricsVocalPrior clamps and drops LRC and TTML intervals beyond track durationMs`() {
+        val overlongLrc = """
+            [00:10.00] First line
+            [02:38.00] Near end line
+            [03:10.00] Past audio end line
+            [03:20.00] Way past end
+        """.trimIndent()
+        val lrcPrior = app.vibra.dj.analysis.LyricsVocalPrior.parse(overlongLrc, durationMs = 160_000L)
+        assertTrue(lrcPrior.hasSyncedLyrics)
+        assertTrue("lastVocalEndMs (${lrcPrior.lastVocalEndMs}) must not exceed durationMs", (lrcPrior.lastVocalEndMs ?: 0L) <= 160_000L)
+        assertTrue("All intervals must end <= durationMs", lrcPrior.vocalIntervals.all { it.startMs < 160_000L && it.endMs <= 160_000L })
+
+        val overlongTtml = """
+            <p begin="00:10.000" end="00:15.000">Hello</p>
+            <p begin="02:39.000" end="02:45.000">Clamped</p>
+            <p begin="03:05.000" end="03:10.000">Dropped</p>
+        """.trimIndent()
+        val ttmlPrior = app.vibra.dj.analysis.LyricsVocalPrior.parse(overlongTtml, durationMs = 160_000L)
+        assertTrue(ttmlPrior.hasSyncedLyrics)
+        assertEquals(2, ttmlPrior.vocalIntervals.size)
+        assertEquals(160_000L, ttmlPrior.lastVocalEndMs)
+    }
+
+    @Test
+    fun `NATURAL_FADEOUT_BRIDGE brings incoming deck to full equal-power level by p=0_65 with zero drop-cue bias`() {
+        val outAnalysis =
+            TrackWindowAnalysis(
+                beatGrid = null,
+                naturalFadeSlopeDb = -1.2f,
+                energyCurve = constantCurve(80, 0.70f),
+                vocalCurve = constantCurve(80, 0.0f),
+                percCurve = constantCurve(80, 0.15f),
+                curveStartMs = 140_000L,
+            )
+        val inAnalysis =
+            TrackWindowAnalysis(
+                beatGrid = null,
+                inFullDropMs = 8_000L,
+                energyCurve = constantCurve(80, 0.72f),
+                vocalCurve = constantCurve(80, 0.0f),
+                percCurve = constantCurve(80, 0.20f),
+                curveStartMs = 0L,
+            )
+        val plan = DjTransitionPlanner.plan(180_000L, 190_000L, 8_000L, outAnalysis, inAnalysis, AutoDjStyle.DYNAMIC)!!
+        assertEquals(TransitionArchetype.NATURAL_FADEOUT_BRIDGE, plan.archetype)
+        val (outAtQuarter, inAtQuarter) = DjTransitionPlanner.evaluateDspFrame(plan, 0.25f, 1f, 1f)
+        assertEquals(1.0f, outAtQuarter.dryFader, 1e-4f)
+        assertTrue("Expected fuller incoming equal-power entry at p=0.25 (> 0.50), got ${inAtQuarter.dryFader}", inAtQuarter.dryFader > 0.50f)
+        val (_, inAt65) = DjTransitionPlanner.evaluateDspFrame(plan, 0.65f, 1f, 1f)
+        assertEquals(1.0f, inAt65.dryFader, 1e-3f)
+    }
 }

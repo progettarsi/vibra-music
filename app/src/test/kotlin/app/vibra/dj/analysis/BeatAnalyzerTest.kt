@@ -66,6 +66,131 @@ class BeatAnalyzerTest {
     }
 
     @Test
+    fun `beatless melodic intro followed by quantized drums recovers exact BPM and tight jitter`() {
+        val sr = DrumMachine.RATE
+        val introSec = 18.0
+        val drumSec = 27.0
+        val total = ((introSec + drumSec) * sr).toInt()
+        val out = FloatArray(total)
+        val rng = Random(42)
+        // Beatless synth pad/chords for 18 s with non-periodic chord swells (real commercial intro shape).
+        val chordChangeSec = doubleArrayOf(0.0, 2.3, 5.1, 8.7, 11.4, 14.9)
+        var chordIdx = 0
+        for (i in 0 until (introSec * sr).toInt()) {
+            val t = i.toDouble() / sr
+            while (chordIdx + 1 < chordChangeSec.size && t >= chordChangeSec[chordIdx + 1]) chordIdx++
+            val localT = t - chordChangeSec[chordIdx]
+            val env = (1.0 - exp(-localT * 12.0)) * exp(-localT * 0.4)
+            val baseF = 220.0 * (1.0 + 0.12 * (chordIdx % 3))
+            out[i] = (0.28 * env * (sin(2 * PI * baseF * t) + 0.6 * sin(2 * PI * baseF * 1.5 * t)) + (rng.nextDouble() - 0.5) * 0.01).toFloat()
+        }
+        // Quantized 136 BPM drums starting at 18.0 s.
+        val drums = DrumMachine(bpm = 136.0, offsetSec = 0.0, seconds = drumSec, seed = 136).render()
+        val offsetFrames = (introSec * sr).toInt()
+        for (i in drums.indices) {
+            if (offsetFrames + i < out.size) out[offsetFrames + i] += drums[i]
+        }
+
+        val grid = BeatAnalyzer.analyze(out, sr)
+        assertNotNull("Expected beat grid despite 18 s beatless intro", grid)
+        grid!!
+        val ratio = grid.bpm / 136.0
+        assertTrue("Expected ~136 BPM (or half-time), got ${grid.bpm}", abs(ratio - 1.0) < 0.008 || abs(ratio - 0.5) < 0.008)
+        assertTrue("Expected tight jitter < 10 ms on locked drums, got ${grid.gridJitterMs} ms", grid.gridJitterMs < 10.0)
+        assertTrue("Expected beatmatchable grid (conf=${grid.confidence}, jitter=${grid.gridJitterMs})", grid.isBeatMatchable)
+    }
+
+    @Test
+    fun `vocal-heavy quantized track with beatless outro stays beatmatchable`() {
+        val sr = DrumMachine.RATE
+        val drumSec = 30.0
+        val outroSec = 12.0
+        val total = ((drumSec + outroSec) * sr).toInt()
+        val drums = DrumMachine(bpm = 128.0, offsetSec = 0.25, seconds = drumSec, seed = 99).render()
+        val out = FloatArray(total)
+        val rng = Random(77)
+        for (i in out.indices) {
+            val t = i.toDouble() / sr
+            val d = if (i < drums.size) drums[i].toDouble() else 0.0
+            // Loud non-periodic formant vocal syllables across 350-1800 Hz + trailing vocal pad in outro.
+            val syllRate = 4.3 + 1.1 * sin(2 * PI * 0.37 * t)
+            val syllEnv = maxOf(0.0, sin(2 * PI * syllRate * t))
+            val vocal = 0.42 * syllEnv * (sin(2 * PI * 480.0 * t) + 0.7 * sin(2 * PI * 1150.0 * t)) * (if (t > drumSec) 0.55 else 1.0)
+            out[i] = (d + vocal + (rng.nextDouble() - 0.5) * 0.015).toFloat().coerceIn(-1f, 1f)
+        }
+
+        val grid = BeatAnalyzer.analyze(out, sr)
+        assertNotNull(grid)
+        grid!!
+        val ratio = grid.bpm / 128.0
+        assertTrue("Expected ~128 BPM (or half-time), got ${grid.bpm}", abs(ratio - 1.0) < 0.008 || abs(ratio - 0.5) < 0.008)
+        assertTrue("Expected beatmatchable grid on vocal-heavy track (conf=${grid.confidence}, jitter=${grid.gridJitterMs})", grid.isBeatMatchable)
+    }
+
+    @Test
+    fun `continuously drifting rubato track is not falsely marked beatmatchable`() {
+        val sr = DrumMachine.RATE
+        val sec = 35.0
+        val out = FloatArray((sec * sr).toInt())
+        val rng = Random(123)
+        // Continuous rubato tempo drift from 92 BPM -> 114 BPM -> 86 BPM (no straight studio grid).
+        var t = 0.4
+        var idx = 0
+        while (t < sec - 0.5) {
+            val localBpm = 100.0 + 14.0 * sin(2 * PI * t / 18.0) + (rng.nextDouble() - 0.5) * 5.0
+            val start = (t * sr).roundToInt()
+            val len = (0.14 * sr).toInt()
+            for (i in 0 until len) {
+                val pos = start + i
+                if (pos !in out.indices) break
+                val s = i.toDouble() / sr
+                val f = 330.0 * (1.0 + 0.06 * (idx % 4))
+                out[pos] += (0.45 * sin(2 * PI * f * s) * exp(-s * 14.0)).toFloat()
+            }
+            t += 60.0 / localBpm
+            idx++
+        }
+        val grid = BeatAnalyzer.analyze(out, sr)
+        assertTrue(
+            "Rubato drifting track must NOT be beatmatchable (got bpm=${grid?.bpm}, conf=${grid?.confidence}, jitter=${grid?.gridJitterMs})",
+            grid == null || !grid.isBeatMatchable,
+        )
+    }
+
+    @Test
+    fun `high-jitter 25ms gaussian live drummer is not falsely promoted to beatmatchable`() {
+        val sr = DrumMachine.RATE
+        val sec = 45.0
+        val out = FloatArray((sec * sr).toInt())
+        val rng = Random(2026)
+        val period = 60.0 / 120.0
+        var beat = 0
+        while (true) {
+            // Box-Muller Gaussian timing jitter with sigma = 25 ms
+            val u1 = rng.nextDouble().coerceAtLeast(1e-9)
+            val u2 = rng.nextDouble()
+            val gauss = kotlin.math.sqrt(-2.0 * kotlin.math.ln(u1)) * kotlin.math.cos(2.0 * PI * u2)
+            val t = 0.5 + beat * period + gauss * 0.025
+            if (t >= sec - 0.2) break
+            val start = (t * sr).roundToInt().coerceAtLeast(0)
+            val len = (0.12 * sr).toInt()
+            for (i in 0 until len) {
+                val pos = start + i
+                if (pos !in out.indices) break
+                val s = i.toDouble() / sr
+                val f = 55.0 + 65.0 * exp(-s * 28.0)
+                out[pos] += (0.85 * sin(2 * PI * f * s) * exp(-s * 18.0)).toFloat()
+            }
+            beat++
+        }
+        val grid = BeatAnalyzer.analyze(out, sr)
+        assertTrue(
+            "25 ms Gaussian jitter live drummer must NOT be beatmatchable (got conf=${grid?.confidence}, jitter=${grid?.gridJitterMs})",
+            grid == null || !grid.isBeatMatchable,
+        )
+    }
+
+    @Test
     fun `fft matches a known sine`() {
         val n = 64
         val re = DoubleArray(n) { sin(2 * PI * 5 * it / n) }

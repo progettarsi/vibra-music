@@ -133,6 +133,7 @@ class DjDeckDspProcessor(
     fun prepareStandbyMuted(normalizationGain: Float = 1f) {
         val clampedNorm = normalizationGain.takeIf { it.isFinite() }?.coerceIn(0.25f, 1.5f) ?: 1f
         snapNextBlockDryFaderToZero = true
+        bus.clearDeckStats(deckIndex)
         targetParams =
             Params(
                 mode = Mode.PLAIN_CROSSFADE,
@@ -209,6 +210,7 @@ class DjDeckDspProcessor(
             curHighGain = 1.0
             lr4Engaged = false
             lr4SweepPos = 0.0
+            bus.clearDeckStats(deckIndex)
             out.put(inputBuffer)
             out.flip()
             return
@@ -258,6 +260,7 @@ class DjDeckDspProcessor(
             emitNextEosTailChunk()
         } else {
             eosTailFramesRemaining = 0
+            bus.clearDeckStats(deckIndex)
         }
     }
 
@@ -306,6 +309,7 @@ class DjDeckDspProcessor(
         subBlockCounter = 0
         eosTailFramesRemaining = 0
         lastSvfMode = CytomicSvf.Mode.BYPASS
+        bus.clearDeckStats(deckIndex)
     }
 
     override fun onReset() {
@@ -330,6 +334,7 @@ class DjDeckDspProcessor(
         lr4SweepPos = 0.0
         eosTailFramesRemaining = 0
         lastSvfMode = CytomicSvf.Mode.BYPASS
+        bus.clearDeckStats(deckIndex)
     }
 
     private fun canFastBypass(p: Params): Boolean {
@@ -359,13 +364,16 @@ class DjDeckDspProcessor(
 
             if (subBlockCounter == 0) {
                 val myRms = limiter.measuredRmsLinear
-                bus.publishDeckStats(deckIndex, myRms, 0f, SUB_BLOCK_FRAMES.toLong())
+                val myPrePeak = limiter.measuredPrePeakLinear
+                bus.publishDeckStats(deckIndex, myRms, 0f, SUB_BLOCK_FRAMES.toLong(), myPrePeak)
                 limiter.updateBusMakeup(
                     compensationActive = bus.compensationActive,
                     compensationStrength = bus.compensationStrength.toDouble(),
                     myRms = myRms.toDouble(),
                     partnerRms = bus.getPartnerRms(deckIndex).toDouble(),
                     targetBusRms = bus.getTargetBusRms().toDouble(),
+                    myPrePeak = myPrePeak.toDouble(),
+                    partnerPrePeak = bus.getPartnerPeak(deckIndex).toDouble(),
                 )
             }
             subBlockCounter = (subBlockCounter + 1) and SUB_BLOCK_MASK
@@ -510,13 +518,16 @@ class DjDeckDspProcessor(
 
         val myRms = limiter.measuredRmsLinear
         val myVocalRms = vocalPocket.measuredVocalRms
-        bus.publishDeckStats(deckIndex, myRms, myVocalRms, SUB_BLOCK_FRAMES.toLong())
+        val myPrePeak = limiter.measuredPrePeakLinear
+        bus.publishDeckStats(deckIndex, myRms, myVocalRms, SUB_BLOCK_FRAMES.toLong(), myPrePeak)
         limiter.updateBusMakeup(
             compensationActive = bus.compensationActive,
             compensationStrength = bus.compensationStrength.toDouble(),
             myRms = myRms.toDouble(),
             partnerRms = bus.getPartnerRms(deckIndex).toDouble(),
             targetBusRms = bus.getTargetBusRms().toDouble(),
+            myPrePeak = myPrePeak.toDouble(),
+            partnerPrePeak = bus.getPartnerPeak(deckIndex).toDouble(),
         )
     }
 
@@ -538,6 +549,7 @@ class DjDeckDspProcessor(
         val frames = min(EOS_CHUNK_FRAMES, eosTailFramesRemaining)
         if (frames <= 0 || (!echoOut.isTailAudible && !loopActiveNow)) {
             eosTailFramesRemaining = 0
+            bus.clearDeckStats(deckIndex)
             return
         }
         eosTailFramesRemaining -= frames
@@ -598,6 +610,21 @@ class DjDeckDspProcessor(
                 }
             for (i in 0 until frames) {
                 curEchoWet += (targetEchoWet - curEchoWet) * smooth
+                if (subBlockCounter == 0) {
+                    val myRms = limiter.measuredRmsLinear
+                    val myPrePeak = limiter.measuredPrePeakLinear
+                    bus.publishDeckStats(deckIndex, myRms, 0f, SUB_BLOCK_FRAMES.toLong(), myPrePeak)
+                    limiter.updateBusMakeup(
+                        compensationActive = bus.compensationActive,
+                        compensationStrength = bus.compensationStrength.toDouble(),
+                        myRms = myRms.toDouble(),
+                        partnerRms = bus.getPartnerRms(deckIndex).toDouble(),
+                        targetBusRms = bus.getTargetBusRms().toDouble(),
+                        myPrePeak = myPrePeak.toDouble(),
+                        partnerPrePeak = bus.getPartnerPeak(deckIndex).toDouble(),
+                    )
+                }
+                subBlockCounter = (subBlockCounter + 1) and SUB_BLOCK_MASK
                 echoOut.processStereoFrame(
                     inL = 0.0,
                     inR = 0.0,
@@ -612,6 +639,9 @@ class DjDeckDspProcessor(
                     out.putShort(floatToPcm16(limiter.outR))
                 }
             }
+        }
+        if (eosTailFramesRemaining <= 0 || (!echoOut.isTailAudible && !loopActiveNow)) {
+            bus.clearDeckStats(deckIndex)
         }
         out.flip()
     }

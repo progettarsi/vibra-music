@@ -288,4 +288,155 @@ class DjDeckDspProcessorTest {
         }
         assertTrue("Overlap makeup must stay <= +2.0 dB (1.26x), got $maxGainOverlap", maxGainOverlap <= 1.27)
     }
+
+    @Test
+    fun `dual hot decks sharing SharedTransitionBus split headroom so summed bus never hard-clips`() {
+        val sr = 48_000
+        val bus = SharedTransitionBus()
+        bus.setTargetBusRms(0.25f)
+        bus.compensationActive = true
+        bus.compensationStrength = 1.0f
+
+        val dspA = DjDeckDspProcessor(deckIndex = 0, bus = bus)
+        val dspB = DjDeckDspProcessor(deckIndex = 1, bus = bus)
+        val fmt = androidx.media3.common.audio.AudioProcessor.AudioFormat(sr, 2, androidx.media3.common.C.ENCODING_PCM_16BIT)
+        dspA.configure(fmt)
+        dspB.configure(fmt)
+        dspA.flush(androidx.media3.common.audio.AudioProcessor.StreamMetadata.DEFAULT)
+        dspB.flush(androidx.media3.common.audio.AudioProcessor.StreamMetadata.DEFAULT)
+
+        val hotParams =
+            DjDeckDspProcessor.Params(
+                mode = DjDeckDspProcessor.Mode.AUTO_DJ_FULL,
+                normalizationGain = 1.0f,
+                dryFader = 1.0f,
+                lowGain = 1.0f,
+                midGain = 1.0f,
+                highGain = 1.0f,
+            )
+        dspA.setParams(hotParams)
+        dspB.setParams(hotParams)
+
+        // Two hot mastered signals (0.88 peak each) summing simultaneously across 1.0 s!
+        val frames = sr
+        val sigA = DspTestHarness.stereoSine(freqHz = 220.0, durationSec = 1.0, amplitude = 0.88f, sampleRate = sr)
+        val sigB = DspTestHarness.stereoSine(freqHz = 330.0, durationSec = 1.0, amplitude = 0.88f, sampleRate = sr)
+        val block = 512
+        val inA = java.nio.ByteBuffer.allocateDirect(block * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val inB = java.nio.ByteBuffer.allocateDirect(block * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val sumL = FloatArray(frames)
+        val sumR = FloatArray(frames)
+        var cursor = 0
+        while (cursor < frames) {
+            val len = minOf(block, frames - cursor)
+            inA.clear()
+            inB.clear()
+            for (i in 0 until len) {
+                inA.putShort((sigA.left[cursor + i] * 32767f).toInt().toShort())
+                inA.putShort((sigA.right[cursor + i] * 32767f).toInt().toShort())
+                inB.putShort((sigB.left[cursor + i] * 32767f).toInt().toShort())
+                inB.putShort((sigB.right[cursor + i] * 32767f).toInt().toShort())
+            }
+            inA.flip()
+            inB.flip()
+            dspA.queueInput(inA)
+            dspB.queueInput(inB)
+            val outA = dspA.output.order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val outB = dspB.output.order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until len) {
+                val al = if (outA.remaining() >= 4) outA.short / 32768f else 0f
+                val ar = if (outA.remaining() >= 2) outA.short / 32768f else 0f
+                val bl = if (outB.remaining() >= 4) outB.short / 32768f else 0f
+                val br = if (outB.remaining() >= 2) outB.short / 32768f else 0f
+                sumL[cursor + i] = al + bl
+                sumR[cursor + i] = ar + br
+            }
+            cursor += len
+        }
+
+        // After initial 100 ms envelope settle, summed dual-deck peak must stay strictly below 0 dBFS (< 0.99)!
+        var maxPostSettle = 0f
+        for (i in (sr / 10) until frames) {
+            maxPostSettle = maxOf(maxPostSettle, kotlin.math.abs(sumL[i]), kotlin.math.abs(sumR[i]))
+        }
+        assertTrue(
+            "Expected shared-bus feedforward headroom split to prevent hard clipping (< 0.99), got maxPeak=$maxPostSettle",
+            maxPostSettle < 0.99f,
+        )
+
+        // Resetting deck B clears its stats so solo deck A regains full ceiling cleanly.
+        dspB.reset()
+        assertTrue("Partner peak must clear to 0 after reset", bus.getPartnerPeak(0) == 0f)
+    }
+
+    @Test
+    fun `asymmetric dual-deck overlap and EOS deck completion respect strict ceiling and clear stats`() {
+        val sr = 48_000
+        val bus = SharedTransitionBus()
+        bus.compensationActive = true
+        bus.compensationStrength = 1.0f
+        bus.setTargetBusRms(0.25f)
+
+        val dspA = DjDeckDspProcessor(deckIndex = 0, bus = bus)
+        val dspB = DjDeckDspProcessor(deckIndex = 1, bus = bus)
+        val fmt = androidx.media3.common.audio.AudioProcessor.AudioFormat(sr, 2, androidx.media3.common.C.ENCODING_PCM_16BIT)
+        dspA.configure(fmt)
+        dspB.configure(fmt)
+        dspA.flush(androidx.media3.common.audio.AudioProcessor.StreamMetadata.DEFAULT)
+        dspB.flush(androidx.media3.common.audio.AudioProcessor.StreamMetadata.DEFAULT)
+
+        val params =
+            DjDeckDspProcessor.Params(
+                mode = DjDeckDspProcessor.Mode.AUTO_DJ_FULL,
+                normalizationGain = 1.0f,
+                dryFader = 1.0f,
+            )
+        dspA.setParams(params)
+        dspB.setParams(params)
+
+        // Asymmetric hot overlap: Deck A = 0.96, Deck B = 0.38 -> sum would be 1.34 without symmetric share split!
+        val frames = sr / 2
+        val sigA = DspTestHarness.stereoSine(freqHz = 210.0, durationSec = 0.5, amplitude = 0.96f, sampleRate = sr)
+        val sigB = DspTestHarness.stereoSine(freqHz = 340.0, durationSec = 0.5, amplitude = 0.38f, sampleRate = sr)
+        val block = 512
+        val inA = java.nio.ByteBuffer.allocateDirect(block * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val inB = java.nio.ByteBuffer.allocateDirect(block * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        var maxPostSettle = 0f
+        var cursor = 0
+        while (cursor < frames) {
+            val len = minOf(block, frames - cursor)
+            inA.clear()
+            inB.clear()
+            for (i in 0 until len) {
+                inA.putShort((sigA.left[cursor + i] * 32767f).toInt().toShort())
+                inA.putShort((sigA.right[cursor + i] * 32767f).toInt().toShort())
+                inB.putShort((sigB.left[cursor + i] * 32767f).toInt().toShort())
+                inB.putShort((sigB.right[cursor + i] * 32767f).toInt().toShort())
+            }
+            inA.flip()
+            inB.flip()
+            dspA.queueInput(inA)
+            dspB.queueInput(inB)
+            val outA = dspA.output.order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val outB = dspB.output.order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until len) {
+                val al = if (outA.remaining() >= 4) outA.short / 32768f else 0f
+                val ar = if (outA.remaining() >= 2) outA.short / 32768f else 0f
+                val bl = if (outB.remaining() >= 4) outB.short / 32768f else 0f
+                val br = if (outB.remaining() >= 2) outB.short / 32768f else 0f
+                if (cursor + i >= sr / 10) {
+                    maxPostSettle = maxOf(maxPostSettle, kotlin.math.abs(al + bl), kotlin.math.abs(ar + br))
+                }
+            }
+            cursor += len
+        }
+        assertTrue(
+            "Asymmetric dual-deck steady-state sum must stay < 0.99 (no clamp-up overshoot), got $maxPostSettle",
+            maxPostSettle < 0.99f,
+        )
+
+        // End-of-stream on Deck A (no echo/loop tail) must immediately clear its peak so Deck B is unconstrained.
+        dspA.queueEndOfStream()
+        assertTrue("Partner peak must clear to 0 on EOS without tail, got ${bus.getPartnerPeak(1)}", bus.getPartnerPeak(1) == 0f)
+    }
 }

@@ -124,6 +124,14 @@ data class DjTransitionPlan(
     val candidatesEvaluated: Int = 1,
     /** True when the winning plan leverages a vocal-curve instrumental pocket or call-and-response gap. */
     val vocalPocketUsed: Boolean = false,
+    /** Adaptive low-frequency bass swap profile selected for this transition (`null` = archetype default). */
+    val bassSwapProfile: BassSwapProfile? = null,
+    /** Detected outgoing musical section at the commit point, if available. */
+    val outgoingSection: MusicalSectionType? = null,
+    /** Detected incoming musical section at the commit point, if available. */
+    val incomingSection: MusicalSectionType? = null,
+    /** Detected structural phrase length in bars (4, 8, 16, or 32). */
+    val phraseLengthBars: Int = 4,
 )
 
 /**
@@ -171,8 +179,8 @@ object DjTransitionPlanner {
     ): DjTransitionPlan? {
         if (outgoingDurationMs <= MIN_DJ_DURATION_MS + END_GUARD_MS * 2) return null
 
-        val outGrid = outgoing?.beatGrid
-        val inGrid = incoming?.beatGrid
+        val outGrid = outgoing?.beatGrid?.takeIf { it.bpm.isFinite() && it.bpm in 40.0..240.0 }
+        val inGrid = incoming?.beatGrid?.takeIf { it.bpm.isFinite() && it.bpm in 40.0..240.0 }
 
         // Effective audible end of outgoing track: avoid mixing over dead silence or dying fade-out tail.
         val activeEnergyEndMs = outgoing?.let { findActiveEnergyEndMs(it, outgoingDurationMs) }
@@ -188,6 +196,20 @@ object DjTransitionPlanner {
         val outMeanPerc = meanCurve(outgoing?.percCurve, defaultVal = 0.5f)
         val inMeanPerc = meanCurve(incoming?.percCurve, defaultVal = 0.5f)
         val combinedPerc = 0.5f * (outMeanPerc + inMeanPerc)
+        val outMeanBass =
+            if (outgoing != null && (outgoing.bassCurve.isNotEmpty() || outgoing.energyCurve.isNotEmpty())) {
+                outgoing.meanBassEnergy(outgoing.curveStartMs, naturalOutEndMs)
+            } else {
+                0.5f
+            }
+        val inMeanBass =
+            if (incoming != null && (incoming.bassCurve.isNotEmpty() || incoming.energyCurve.isNotEmpty())) {
+                val inEnd = incoming.curveStartMs + max(incoming.bassCurve.size, incoming.energyCurve.size) * incoming.curveStepMs
+                incoming.meanBassEnergy(incoming.curveStartMs, max(incoming.curveStartMs + 500L, inEnd))
+            } else {
+                0.5f
+            }
+        val combinedBass = 0.5f * (outMeanBass + inMeanBass)
         val hasRichContext =
             (outgoing != null && outgoing.energyCurve.isNotEmpty()) ||
                 (incoming != null && incoming.energyCurve.isNotEmpty())
@@ -231,6 +253,10 @@ object DjTransitionPlanner {
                 }
             } ?: (incomingDurationMs ?: 45_000L)
         val inVocalProfile = VocalCurveAnalyzer.analyze(incoming, safeInCueMs, max(safeInCueMs + 1_000L, inVocalWindowEndMs))
+
+        // P1-1: Multi-bar phrase (8/16/32 bars) and musical section recognition for both tracks.
+        val outStructure = MusicalStructureAnalyzer.analyze(outgoing, outVocalWindowStartMs, naturalOutEndMs, isTail = true)
+        val inStructure = MusicalStructureAnalyzer.analyze(incoming, safeInCueMs, max(safeInCueMs + 1_000L, inVocalWindowEndMs), isTail = false)
 
         // Harmonic compatibility via Camelot Wheel + 12-bin Chroma.
         val harmonicScore =
@@ -345,6 +371,8 @@ object DjTransitionPlanner {
                 hasRichContext = hasRichContext,
                 outInstOutroMs = naturalOutInstOutroMs,
                 inInstIntroMs = inInstIntroMs,
+                outMeanBass = outMeanBass,
+                inMeanBass = inMeanBass,
             )
 
         if (!confidence.allowBeatMatch) {
@@ -369,6 +397,7 @@ object DjTransitionPlanner {
                 inInstIntroMs = inInstIntroMs,
                 inFullDropMs = inFullDropMs,
                 combinedPerc = combinedPerc,
+                combinedBass = combinedBass,
                 hasRichContext = hasRichContext,
                 hasVocalsNearTransition = hasVocalsNearTransition,
             )
@@ -378,6 +407,7 @@ object DjTransitionPlanner {
                 confidence = confidence,
                 isNaturalFade = isNaturalFade,
                 combinedPerc = combinedPerc,
+                combinedBass = combinedBass,
                 style = style,
                 hasRichContext = hasRichContext,
             )
@@ -404,6 +434,8 @@ object DjTransitionPlanner {
                 inGrid = inGrid,
                 outVocalProfile = outVocalProfile,
                 inVocalProfile = inVocalProfile,
+                outStructure = outStructure,
+                inStructure = inStructure,
                 confidence = confidence,
                 plannedOutEndMs = targetOutEndMs,
                 naturalOutEndMs = naturalOutEndMs,
@@ -480,6 +512,8 @@ object DjTransitionPlanner {
                     tempoDelta = tempoDelta,
                     isNaturalFade = isNaturalFade,
                     preferredArchetype = primaryArchetype,
+                    outStructure = outStructure,
+                    inStructure = inStructure,
                 )
             return primaryCandidate.plan.copy(
                 confidenceScore = confidence.overallScore,
@@ -524,6 +558,7 @@ object DjTransitionPlanner {
                 inInstIntroMs = inInstIntroMs,
                 inFullDropMs = inFullDropMs,
                 combinedPerc = combinedPerc,
+                combinedBass = combinedBass,
                 hasVocalsNearTransition = hasVocalsNearTransition,
             )
 
@@ -560,12 +595,35 @@ object DjTransitionPlanner {
             }
         }
 
+        // P1-1: Structural section exit anchors (e.g. aligning A's BUILD_UP culmination into B's DROP,
+        // or exiting cleanly at the end of a post-chorus BREAKDOWN/OUTRO phrase boundary).
+        if (style != AutoDjStyle.SMOOTH && outStructure.hasStructure) {
+            val outBuildUp = outStructure.lastOf(MusicalSectionType.BUILD_UP)
+            val inHasDrop = inFullDropMs != null || inStructure.firstOf(MusicalSectionType.DROP) != null
+            if (outBuildUp != null && inHasDrop && outBuildUp.endMs in minPocketExitMs..maxPocketExitMs) {
+                // Allow a short post-commit tail after the build-up climax so B's drop lands on commitProgress.
+                val targetEnd = (outBuildUp.endMs + 4_500L).coerceAtMost(maxPocketExitMs)
+                if (targetEnd >= (outLastVocalEndMs ?: 0L) + 1_500L) {
+                    exitAnchors.add(targetEnd to outLastVocalEndMs)
+                }
+            }
+        }
+
         // Incoming cue anchors: safe start, drop-aligned cue, vocal-pocket / ad-lib-skip cue, bar-shifted cue.
         val inCueAnchors = ArrayList<Pair<Long?, Boolean?>>()
         inCueAnchors.add(null to null) // Default archetype-driven cue (may drop-align automatically)
         inCueAnchors.add(safeInCueMs to false) // Explicit full-intro preservation candidate
 
         if (style != AutoDjStyle.SMOOTH) {
+            // P1-1: Cue right at the start of an incoming BUILD_UP that culminates into a DROP.
+            val inBuildUp = inStructure.firstOf(MusicalSectionType.BUILD_UP)
+            val inLeadVocalStart = inVocalProfile.leadVocalStartMs ?: inFirstVocalMs
+            if (inBuildUp != null &&
+                inBuildUp.startMs in (safeInCueMs + 1_500L)..maxInCueMs &&
+                (style == AutoDjStyle.IMPACT || inLeadVocalStart == null || inBuildUp.startMs <= inLeadVocalStart - 500L)
+            ) {
+                inCueAnchors.add(inBuildUp.startMs to false)
+            }
             // If B starts with a short vocal ad-lib followed by an instrumental pocket, test cueing
             // right into the clean pocket (respecting DYNAMIC lead-vocal protection).
             val firstSeg = inVocalProfile.segments.firstOrNull()
@@ -655,6 +713,8 @@ object DjTransitionPlanner {
                 tempoDelta = tempoDelta,
                 isNaturalFade = isNaturalFade,
                 preferredArchetype = primaryArchetype,
+                outStructure = outStructure,
+                inStructure = inStructure,
             )
 
         for (idx in 1 until candidates.size) {
@@ -675,6 +735,8 @@ object DjTransitionPlanner {
                     tempoDelta = tempoDelta,
                     isNaturalFade = isNaturalFade,
                     preferredArchetype = primaryArchetype,
+                    outStructure = outStructure,
+                    inStructure = inStructure,
                 )
             val better =
                 breakdown.totalScore > bestBreakdown.totalScore + 0.002f ||
@@ -700,6 +762,7 @@ object DjTransitionPlanner {
         confidence: TransitionConfidence,
         isNaturalFade: Boolean,
         combinedPerc: Float,
+        combinedBass: Float,
         style: AutoDjStyle,
         hasRichContext: Boolean,
     ): TransitionArchetype =
@@ -710,9 +773,11 @@ object DjTransitionPlanner {
             ReliabilityTier.ECHO_OR_INSTRUMENTAL ->
                 when {
                     isNaturalFade -> TransitionArchetype.NATURAL_FADEOUT_BRIDGE
+                    style == AutoDjStyle.SMOOTH -> TransitionArchetype.VOCAL_HANDOFF_POCKET
                     archetype == TransitionArchetype.FILTER_DROP_SLAM -> TransitionArchetype.FILTER_DROP_SLAM
                     !hasRichContext -> archetype
-                    combinedPerc >= 0.40f && style != AutoDjStyle.SMOOTH -> TransitionArchetype.FILTER_DROP_SLAM
+                    (combinedPerc >= 0.24f || (combinedPerc >= 0.18f && combinedBass >= 0.36f)) ->
+                        TransitionArchetype.FILTER_DROP_SLAM
                     else -> TransitionArchetype.VOCAL_HANDOFF_POCKET
                 }
 
@@ -740,6 +805,7 @@ object DjTransitionPlanner {
         inInstIntroMs: Long,
         inFullDropMs: Long?,
         combinedPerc: Float,
+        combinedBass: Float,
         hasVocalsNearTransition: Boolean,
     ): List<TransitionArchetype> {
         if (confidence.tier == ReliabilityTier.NATURAL_CLEAN_FADE) {
@@ -751,6 +817,9 @@ object DjTransitionPlanner {
 
         val list = LinkedHashSet<TransitionArchetype>()
         list.add(primaryArchetype)
+
+        val isRhythmic = combinedPerc >= 0.22f || (combinedPerc >= 0.16f && combinedBass >= 0.36f)
+        val isAmbientLike = combinedPerc < 0.22f && combinedBass < 0.34f
 
         val clubOutMin =
             when (style) {
@@ -769,7 +838,7 @@ object DjTransitionPlanner {
             tempoRegime != TempoRegime.FREE_TEMPO &&
             outInstOutroMs >= clubOutMin &&
             inInstIntroMs >= clubInMin &&
-            combinedPerc >= 0.30f &&
+            isRhythmic &&
             harmonicScore >= 0.40f
         ) {
             list.add(TransitionArchetype.LONG_CLUB_BLEND)
@@ -778,7 +847,7 @@ object DjTransitionPlanner {
         if (style != AutoDjStyle.SMOOTH &&
             confidence.allowClubFx &&
             tempoRegime != TempoRegime.FREE_TEMPO &&
-            combinedPerc >= 0.32f &&
+            isRhythmic &&
             harmonicScore >= 0.34f
         ) {
             val hasDropAnchor = inFullDropMs != null && outInstOutroMs >= 3_500L
@@ -790,17 +859,18 @@ object DjTransitionPlanner {
             }
         }
 
-        if (combinedPerc < 0.34f && harmonicScore >= 0.50f && outInstOutroMs >= 10_000L && inInstIntroMs >= 8_000L) {
+        if (isAmbientLike && harmonicScore >= 0.50f && outInstOutroMs >= 10_000L && inInstIntroMs >= 8_000L) {
             list.add(TransitionArchetype.AMBIENT_HARMONIC_MORPH)
         }
 
-        if (confidence.allowClubFx &&
+        if (style != AutoDjStyle.SMOOTH &&
+            confidence.allowClubFx &&
             (
                 (tempoRegime == TempoRegime.FREE_TEMPO &&
                     (harmonicScore < 0.42f ||
-                        (style == AutoDjStyle.IMPACT && combinedPerc >= 0.30f) ||
-                        (style == AutoDjStyle.DYNAMIC && tempoDelta >= 0.14 && combinedPerc >= 0.36f))) ||
-                    (harmonicScore < 0.32f && combinedPerc >= 0.40f && !hasVocalsNearTransition)
+                        (style == AutoDjStyle.IMPACT && isRhythmic) ||
+                        (style == AutoDjStyle.DYNAMIC && tempoDelta >= 0.14 && isRhythmic))) ||
+                    (harmonicScore < 0.32f && isRhythmic && !hasVocalsNearTransition)
                 )
         ) {
             list.add(TransitionArchetype.FILTER_DROP_SLAM)
@@ -829,6 +899,8 @@ object DjTransitionPlanner {
         inGrid: BeatGrid?,
         outVocalProfile: VocalProfile,
         inVocalProfile: VocalProfile,
+        outStructure: MusicalStructureProfile,
+        inStructure: MusicalStructureProfile,
         confidence: TransitionConfidence,
         plannedOutEndMs: Long,
         naturalOutEndMs: Long,
@@ -1206,6 +1278,33 @@ object DjTransitionPlanner {
         val finalStructuralExitUsed =
             style != AutoDjStyle.SMOOTH && (outStartMs + mixMs) < naturalOutEndMs - 2_000L
 
+        // P1-2: Adaptive bass swap choreography based on low-frequency curves, kicks, and drops.
+        val bassSwapProfile =
+            AdaptiveBassSwapAnalyzer.planBassSwap(
+                archetype = archetype,
+                style = style,
+                beatMatched = beatMatched,
+                isNaturalFade = isNaturalFade,
+                confidence = confidence,
+                outgoing = outgoing,
+                incoming = incoming,
+                inStructure = inStructure,
+                outStartMs = outStartMs,
+                inStartMs = inStartMs,
+                mixDurationMs = mixMs,
+                outSpeed = outgoingTargetSpeed,
+                inSpeed = initialIncomingSpeed,
+                commitProgress = commitProgress,
+                vocalSwapProgress = vocalSwapProgress,
+                inFullDropMs = inFullDropMs,
+            )
+
+        val outCommitAbsMs = outStartMs + (mixMs * commitProgress).roundToLong()
+        val inCommitAbsMs = inStartMs + (mixMs * commitProgress * initialIncomingSpeed).roundToLong()
+        val outSectionAtCommit = outStructure.sectionAt(outCommitAbsMs)?.type
+        val inSectionAtCommit = inStructure.sectionAt(inCommitAbsMs)?.type
+        val resolvedPhraseBars = max(outStructure.phraseLengthBars, inStructure.phraseLengthBars)
+
         val plan =
             DjTransitionPlan(
                 outStartMs = outStartMs,
@@ -1241,6 +1340,10 @@ object DjTransitionPlanner {
                 vinylBrakeEndProgress = vinylBrakeEndProgress,
                 dropAlignedCue = finalDropAlignedCue,
                 structuralExitUsed = finalStructuralExitUsed,
+                bassSwapProfile = bassSwapProfile,
+                outgoingSection = outSectionAtCommit,
+                incomingSection = inSectionAtCommit,
+                phraseLengthBars = resolvedPhraseBars,
             )
         return CandidatePlanResult(plan = plan, vocalReport = vocalReport)
     }
@@ -1292,18 +1395,18 @@ object DjTransitionPlanner {
         val swapCenter = plan.commitProgress.coerceIn(0.44f, 0.64f)
 
         val inEntry = smoothstep(0.00f, if (isImpact) 0.22f else 0.28f, p)
-        val outLow: Float
-        val inLow: Float
-        if (isSmooth) {
-            val bassSwap = smoothstep(0.42f, 0.54f, p)
-            outLow = 1f - bassSwap
-            inLow = bassSwap
-        } else {
-            // Club Punch: A cuts bass slightly before swapCenter, creating a crisp 1-beat sub tension pocket,
-            // then B's bass drops in decisively right on swapCenter!
-            outLow = 1f - smoothstep((swapCenter - 0.11f).coerceAtLeast(0.25f), (swapCenter - 0.03f).coerceAtLeast(0.30f), p)
-            inLow = smoothstep((swapCenter - 0.015f).coerceAtLeast(0.30f), (swapCenter + 0.025f).coerceAtMost(0.75f), p)
-        }
+        val (outLow, inLow) =
+            plan.bassSwapProfile?.evaluate(p)
+                ?: if (isSmooth) {
+                    val bassSwap = smoothstep(0.42f, 0.54f, p)
+                    (1f - bassSwap) to bassSwap
+                } else {
+                    // Club Punch: A cuts bass slightly before swapCenter, creating a crisp 1-beat sub tension pocket,
+                    // then B's bass drops in decisively right on swapCenter!
+                    val oL = 1f - smoothstep((swapCenter - 0.11f).coerceAtLeast(0.25f), (swapCenter - 0.03f).coerceAtLeast(0.30f), p)
+                    val iL = smoothstep((swapCenter - 0.015f).coerceAtLeast(0.30f), (swapCenter + 0.025f).coerceAtMost(0.75f), p)
+                    oL to iL
+                }
         val outExit = smoothstep(if (isImpact) 0.62f else 0.68f, 1.00f, p)
 
         val outMid = lerp(1.0f, 0.72f, smoothstep(0.22f, swapCenter, p)) * lerp(1.0f, 0.22f, smoothstep(swapCenter, 0.90f, p))
@@ -1420,8 +1523,12 @@ object DjTransitionPlanner {
         val buildStart = (drop - 0.36f).coerceAtLeast(0.10f)
 
         // Tension pocket: A pulls sub-bass out 1-2 beats before Beat 1, then B's sub slams instantaneously!
-        val outLow = 1f - smoothstep((drop - 0.16f).coerceAtLeast(0.12f), (drop - 0.05f).coerceAtLeast(0.18f), p)
-        val inLow = smoothstep((drop - 0.015f).coerceAtLeast(0.20f), (drop + 0.015f).coerceAtMost(0.95f), p)
+        val (outLow, inLow) =
+            plan.bassSwapProfile?.evaluate(p)
+                ?: (
+                    (1f - smoothstep((drop - 0.16f).coerceAtLeast(0.12f), (drop - 0.05f).coerceAtLeast(0.18f), p)) to
+                        smoothstep((drop - 0.015f).coerceAtLeast(0.20f), (drop + 0.015f).coerceAtMost(0.95f), p)
+                    )
 
         // Crisp drop cut on A; B stays teased/filtered until Beat 1, then explodes to 1.0 full power!
         val outDryFader = 1f - smoothstep((drop - 0.008f).coerceAtLeast(0f), (drop + 0.038f).coerceAtMost(0.96f), p)
@@ -1536,7 +1643,12 @@ object DjTransitionPlanner {
     ): Pair<DjDeckDspProcessor.Params, DjDeckDspProcessor.Params> {
         // Organic harmonic morph: smooth complementary low exchange + equal-power dry faders + gentle harmonic pocket.
         val (eqOut, eqIn) = equalPowerGains(p)
-        val lowSwap = smoothstep(0.22f, 0.78f, p)
+        val (outLow, inLow) =
+            plan.bassSwapProfile?.evaluate(p)
+                ?: run {
+                    val lowSwap = smoothstep(0.22f, 0.78f, p)
+                    (1f - 0.85f * lowSwap) to (0.15f + 0.85f * lowSwap)
+                }
         val midBell = sin(PI * p).toFloat()
 
         val swap = plan.vocalSwapProgress.coerceIn(0.25f, 0.75f)
@@ -1559,7 +1671,7 @@ object DjTransitionPlanner {
                 mode = DjDeckDspProcessor.Mode.AUTO_DJ_FULL,
                 normalizationGain = outNorm,
                 dryFader = eqOut,
-                lowGain = 1f - 0.85f * lowSwap,
+                lowGain = outLow,
                 midGain = 1f,
                 highGain = 1f,
                 midVocalPocketDb = outPocketDb,
@@ -1571,7 +1683,7 @@ object DjTransitionPlanner {
                 mode = DjDeckDspProcessor.Mode.AUTO_DJ_FULL,
                 normalizationGain = inNorm,
                 dryFader = eqIn,
-                lowGain = 0.15f + 0.85f * lowSwap,
+                lowGain = inLow,
                 midGain = 1f,
                 highGain = 1f,
                 midVocalPocketDb = inPocketDb,
@@ -1597,17 +1709,17 @@ object DjTransitionPlanner {
         val isImpact = plan.style == AutoDjStyle.IMPACT
         val swap = plan.vocalSwapProgress.coerceIn(0.32f, 0.68f)
 
-        val outLow: Float
-        val inLow: Float
-        if (isSmooth) {
-            val bassSwap = smoothstep((swap - 0.06f).coerceAtLeast(0.15f), (swap + 0.06f).coerceAtMost(0.85f), p)
-            outLow = 1f - bassSwap
-            inLow = bassSwap
-        } else {
-            // Punchy handoff: A releases bass just before swap so B's rhythm lands firmly on the handoff beat.
-            outLow = 1f - smoothstep((swap - 0.08f).coerceAtLeast(0.15f), (swap - 0.01f).coerceAtLeast(0.20f), p)
-            inLow = smoothstep((swap - 0.01f).coerceAtLeast(0.20f), (swap + 0.03f).coerceAtMost(0.88f), p)
-        }
+        val (outLow, inLow) =
+            plan.bassSwapProfile?.evaluate(p)
+                ?: if (isSmooth) {
+                    val bassSwap = smoothstep((swap - 0.06f).coerceAtLeast(0.15f), (swap + 0.06f).coerceAtMost(0.85f), p)
+                    (1f - bassSwap) to bassSwap
+                } else {
+                    // Punchy handoff: A releases bass just before swap so B's rhythm lands firmly on the handoff beat.
+                    val oL = 1f - smoothstep((swap - 0.08f).coerceAtLeast(0.15f), (swap - 0.01f).coerceAtLeast(0.20f), p)
+                    val iL = smoothstep((swap - 0.01f).coerceAtLeast(0.20f), (swap + 0.03f).coerceAtMost(0.88f), p)
+                    oL to iL
+                }
 
         // Constant-energy complementary overlap: B stays teased/filtered under A's vocal, then opens
         // decisively to 1.0 on the handoff beat while A exits with audible Echo Freeze + resonant filter!
@@ -1734,11 +1846,13 @@ object DjTransitionPlanner {
         // Fade-Aware Bridge:
         // Track A is ALREADY fading out naturally in the studio master -> DO NOT double-attenuate A!
         // Hold A at 1.0f through p=0.65, then gently finish off A's floor over 0.65..1.00.
-        // Bring B in smoothly with gentle bass rise (0.35 -> 1.0) and ZERO club filters or echo.
+        // Bring B in along an equal-power curve reaching full at p=0.65 (right when A's tail begins)
+        // so steep studio fade-outs never leave a mid-transition loudness hole.
         val outDryFader = if (p <= 0.65f) 1.0f else cos(((p - 0.65f) / 0.35f).coerceIn(0f, 1f) * (PI / 2.0)).toFloat().coerceAtLeast(0f)
-        val inDryFader = sin(p * (PI / 2.0)).toFloat()
-        val inLow = lerp(0.35f, 1.0f, smoothstep(0.15f, 0.65f, p))
-        val outLow = lerp(1.0f, 0.45f, smoothstep(0.45f, 0.90f, p))
+        val inDryFader = sin((p / 0.65f).coerceIn(0f, 1f) * (PI / 2.0)).toFloat()
+        val (outLow, inLow) =
+            plan.bassSwapProfile?.evaluate(p)
+                ?: (lerp(1.0f, 0.45f, smoothstep(0.45f, 0.90f, p)) to lerp(0.35f, 1.0f, smoothstep(0.15f, 0.65f, p)))
 
         val inPocketDb = if (plan.outgoingHasEarlyVocals && p < plan.vocalSwapProgress) -3.0f * (1f - p / plan.vocalSwapProgress) else 0f
 
@@ -1807,12 +1921,16 @@ object DjTransitionPlanner {
                 0f
             }
 
+        val (outLow, inLow) =
+            plan.bassSwapProfile?.evaluate(p)
+                ?: ((1f - smoothstep(slam - 0.14f, slam - 0.02f, p)) to 1f)
+
         val outParams =
             DjDeckDspProcessor.Params(
                 mode = DjDeckDspProcessor.Mode.AUTO_DJ_FULL,
                 normalizationGain = outNorm,
                 dryFader = outDryFader,
-                lowGain = 1f - smoothstep(slam - 0.14f, slam - 0.02f, p),
+                lowGain = outLow,
                 midGain = 1f,
                 highGain = 1f,
                 midVocalPocketDb = 0f,
@@ -1830,7 +1948,7 @@ object DjTransitionPlanner {
                 mode = DjDeckDspProcessor.Mode.AUTO_DJ_FULL,
                 normalizationGain = inNorm,
                 dryFader = inDryFader,
-                lowGain = 1f,
+                lowGain = inLow,
                 midGain = 1f,
                 highGain = 1f,
                 midVocalPocketDb = 0f,
@@ -1944,6 +2062,7 @@ object DjTransitionPlanner {
         inInstIntroMs: Long,
         inFullDropMs: Long?,
         combinedPerc: Float,
+        combinedBass: Float,
         hasRichContext: Boolean,
         hasVocalsNearTransition: Boolean,
     ): TransitionArchetype {
@@ -1965,6 +2084,9 @@ object DjTransitionPlanner {
             }
         }
 
+        val isRhythmic = combinedPerc >= 0.22f || (combinedPerc >= 0.16f && combinedBass >= 0.36f)
+        val isAmbientLike = combinedPerc < 0.22f && combinedBass < 0.34f
+
         val clubOutMin =
             when (style) {
                 AutoDjStyle.SMOOTH -> 11_000L
@@ -1980,20 +2102,20 @@ object DjTransitionPlanner {
         val longInstrumentalSpace = outInstOutroMs >= clubOutMin && inInstIntroMs >= clubInMin
         val veryLongSpace = outInstOutroMs >= 10_000L && inInstIntroMs >= 8_000L
 
-        // 3. Long beat-matched instrumental outro + intro with good percussion -> LONG_CLUB_BLEND (14–50 s)!
-        if (tempoRegime != TempoRegime.FREE_TEMPO && longInstrumentalSpace && combinedPerc >= 0.30f && harmonicScore >= 0.40f) {
+        // 3. Long beat-matched instrumental outro + intro with rhythmic drive -> LONG_CLUB_BLEND (14–50 s)!
+        if (tempoRegime != TempoRegime.FREE_TEMPO && longInstrumentalSpace && isRhythmic && harmonicScore >= 0.40f) {
             return TransitionArchetype.LONG_CLUB_BLEND
         }
 
         // 4. Low-percussion / ambient / melodic harmonic tracks with generous space -> AMBIENT_HARMONIC_MORPH (12–50 s)!
-        if (veryLongSpace && combinedPerc < 0.34f && harmonicScore >= 0.50f) {
+        if (veryLongSpace && isAmbientLike && harmonicScore >= 0.50f) {
             return TransitionArchetype.AMBIENT_HARMONIC_MORPH
         }
 
         // 5. High-impact PHRASE_DROP_SWAP for DYNAMIC & IMPACT on beat-matched rhythmic tracks.
         if (style != AutoDjStyle.SMOOTH &&
             tempoRegime != TempoRegime.FREE_TEMPO &&
-            combinedPerc >= 0.32f &&
+            isRhythmic &&
             harmonicScore >= 0.34f
         ) {
             val hasDropAnchor = inFullDropMs != null && outInstOutroMs >= 3_500L
@@ -2004,20 +2126,20 @@ object DjTransitionPlanner {
             }
         }
 
-        // 6. BPM mismatch (> 12% FREE_TEMPO) OR severe harmonic clash -> FILTER_DROP_SLAM (Echo Freeze + optional Vinyl Brake)!
-        //    In IMPACT, ANY non-ambient FREE_TEMPO jump gets a decisive slam instead of an off-beat crossfade;
-        //    in DYNAMIC, clear BPM jumps (>= 14%) with rhythm also slam cleanly!
-        if (tempoRegime == TempoRegime.FREE_TEMPO &&
+        // 6. BPM mismatch (> 12% FREE_TEMPO) OR severe harmonic clash -> FILTER_DROP_SLAM (DYNAMIC & IMPACT only;
+        //    SMOOTH stays transparent with VOCAL_HANDOFF_POCKET!).
+        if (style != AutoDjStyle.SMOOTH &&
+            tempoRegime == TempoRegime.FREE_TEMPO &&
             (
                 harmonicScore < 0.42f ||
-                    (style == AutoDjStyle.IMPACT && combinedPerc >= 0.30f) ||
-                    (style == AutoDjStyle.DYNAMIC && tempoDelta >= 0.14 && combinedPerc >= 0.36f) ||
-                    (!veryLongSpace && combinedPerc >= 0.45f && !hasVocalsNearTransition)
+                    (style == AutoDjStyle.IMPACT && isRhythmic) ||
+                    (style == AutoDjStyle.DYNAMIC && tempoDelta >= 0.14 && isRhythmic) ||
+                    (!veryLongSpace && isRhythmic && !hasVocalsNearTransition)
                 )
         ) {
             return TransitionArchetype.FILTER_DROP_SLAM
         }
-        if (harmonicScore < 0.32f && combinedPerc >= 0.40f && !hasVocalsNearTransition) {
+        if (style != AutoDjStyle.SMOOTH && harmonicScore < 0.32f && isRhythmic && !hasVocalsNearTransition) {
             return TransitionArchetype.FILTER_DROP_SLAM
         }
 
@@ -2272,7 +2394,8 @@ object DjTransitionPlanner {
         val sorted = IntArray(curve.size) { curve[it].toInt() and 0xFF }.apply { sort() }
         val p75 = sorted[(sorted.size * 3) / 4]
         if (p75 < 30) return null
-        val threshold = (p75 * 0.20f).roundToInt().coerceAtLeast(12)
+        val ratio = if (outgoing.naturalFadeSlopeDb <= -1.1f) 0.32f else 0.20f
+        val threshold = (p75 * ratio).roundToInt().coerceAtLeast(12)
         var lastActiveIdx = curve.lastIndex
         while (lastActiveIdx > 0 && (curve[lastActiveIdx].toInt() and 0xFF) < threshold) {
             lastActiveIdx--

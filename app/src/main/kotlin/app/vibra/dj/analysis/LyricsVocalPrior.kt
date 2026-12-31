@@ -97,7 +97,7 @@ object LyricsVocalPrior {
 
         val rawIntervals =
             if (lyricsText.contains("<p") && lyricsText.contains("begin=")) {
-                parseTtml(lyricsText)
+                parseTtml(lyricsText, durationMs)
             } else {
                 parseLrc(lyricsText, durationMs)
             }
@@ -145,6 +145,7 @@ object LyricsVocalPrior {
         for (i in timedLines.indices) {
             val line = timedLines[i]
             if (isInstrumentalOrBlank(line.text)) continue
+            if (durationMs != null && durationMs > 0L && line.startMs >= durationMs) continue
             val nextStartMs = timedLines.getOrNull(i + 1)?.startMs
             val estimatedEnd =
                 when {
@@ -155,25 +156,34 @@ object LyricsVocalPrior {
                     else ->
                         line.startMs + DEFAULT_LINE_HOLD_MS
                 }
-            val clampedEnd =
+            val minHoldEnd = max(line.startMs + MIN_LINE_HOLD_MS, estimatedEnd)
+            val finalEnd =
                 if (durationMs != null && durationMs > 0L) {
-                    min(estimatedEnd, durationMs)
+                    min(minHoldEnd, durationMs)
                 } else {
-                    estimatedEnd
+                    minHoldEnd
                 }
-            val finalEnd = max(line.startMs + MIN_LINE_HOLD_MS, clampedEnd)
-            intervals.add(VocalInterval(line.startMs, finalEnd))
+            if (finalEnd > line.startMs) {
+                intervals.add(VocalInterval(line.startMs, finalEnd))
+            }
         }
         return intervals
     }
 
-    private fun parseTtml(text: String): List<VocalInterval> {
+    private fun parseTtml(text: String, durationMs: Long?): List<VocalInterval> {
         val intervals = ArrayList<VocalInterval>()
         for (m in TTML_LINE_REGEX.findAll(text)) {
             val beginMs = parseClockTimestamp(m.groupValues[1]) ?: continue
-            val endMs = parseClockTimestamp(m.groupValues[2]) ?: continue
+            val rawEndMs = parseClockTimestamp(m.groupValues[2]) ?: continue
             val content = m.groupValues[3].replace(XML_TAG_REGEX, " ").trim()
             if (isInstrumentalOrBlank(content)) continue
+            if (durationMs != null && durationMs > 0L && beginMs >= durationMs) continue
+            val endMs =
+                if (durationMs != null && durationMs > 0L) {
+                    min(rawEndMs, durationMs)
+                } else {
+                    rawEndMs
+                }
             if (endMs > beginMs) {
                 intervals.add(VocalInterval(beginMs, endMs))
             }

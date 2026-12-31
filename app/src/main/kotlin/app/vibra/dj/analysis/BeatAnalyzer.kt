@@ -85,43 +85,57 @@ object BeatAnalyzer {
         envelope: OnsetEnvelope,
         vocalEntrySec: Double? = null,
     ): BeatGrid? {
-        val onset = envelope.values
-        if (onset.size < envelope.frameRate * 3) return null // under ~3 s there is no tempo to speak of
+        val baseOnset = envelope.values
+        if (baseOnset.size < envelope.frameRate * 3) return null // under ~3 s there is no tempo to speak of
 
-        val tempo = estimatePeriod(onset, envelope.frameRate) ?: return null
-        val beats = trackBeats(onset, tempo.periodFrames)
-        if (beats.size < 4) return null
+        val (onset, tempo) = selectBestOnsetAndTempo(envelope) ?: return null
+        val rawBeats = trackBeats(onset, tempo.periodFrames)
+        if (rawBeats.size < 4) return null
 
         // Each beat refined to a fraction of a frame on its onset peak, then a straight line through them all:
         // the slope is a far finer period than any autocorrelation lag.
-        val refined = DoubleArray(beats.size) { refinePeak(onset, beats[it]) }
-        val n = beats.size
-        var meanI = 0.0
-        var meanF = 0.0
-        for (i in 0 until n) {
-            meanI += i
-            meanF += refined[i]
-        }
-        meanI /= n
-        meanF /= n
-        var cov = 0.0
-        var varI = 0.0
-        for (i in 0 until n) {
-            cov += (i - meanI) * (refined[i] - meanF)
-            varI += (i - meanI) * (i - meanI)
-        }
-        val slope = cov / varI
-        val intercept = meanF - slope * meanI
-        var residual = 0.0
-        for (i in 0 until n) {
-            val d = refined[i] - (intercept + slope * i)
-            residual += d * d
-        }
-        val jitterMs = sqrt(residual / n) / envelope.frameRate * 1000.0
-        val periodSec = slope / envelope.frameRate
-        val beatsSec = DoubleArray(n) { envelope.frameTimeSec(refined[it]) }
+        val rawRefined = DoubleArray(rawBeats.size) { refinePeak(onset, rawBeats[it]) }
+        val fullFit = fitLinearGrid(rawRefined)
+        var slope = fullFit.slope
+        var intercept = fullFit.intercept
+        var jitterMs = fullFit.rmseFrames / envelope.frameRate * 1000.0
+        var beats = rawBeats
+        var refined = rawRefined
+        var effectiveClarity = tempo.clarity.coerceIn(0.0, 1.0)
 
-        val confidence = tempo.clarity.coerceIn(0.0, 1.0) * exp(-jitterMs / 40.0)
+        // When a track has a beatless intro/outro/breakdown inside the 45-60 s analysis window,
+        // wandering DP beats in the beatless stretch inflate full-window OLS jitter and skew BPM.
+        // Recover the locked quantized rhythmic core via inlier consensus when a clear majority/run locks tightly.
+        if (jitterMs > 12.0 && rawBeats.size >= BeatGrid.ADAPTIVE_MIN_BEATS) {
+            val robust = fitRobustInlierGrid(rawBeats, rawRefined, tempo.periodFrames, envelope.frameRate)
+            if (robust != null &&
+                robust.jitterMs < jitterMs * 0.70 &&
+                robust.jitterMs < BeatGrid.MATCHABLE_JITTER_MS
+            ) {
+                val candBpm = 60.0 / (robust.slope / envelope.frameRate)
+                if (candBpm in MIN_BPM..MAX_BPM) {
+                    slope = robust.slope
+                    intercept = robust.intercept
+                    jitterMs = robust.jitterMs
+                    beats = robust.inlierBeats
+                    refined = robust.inlierRefined
+                    val localClarity =
+                        localAutocorrClarity(
+                            onset = onset,
+                            startFrame = beats.first(),
+                            endFrame = beats.last(),
+                            lag = slope.roundToInt(),
+                        )
+                    val weightedLocal = localClarity * (0.65 + 0.35 * robust.inlierRatio)
+                    effectiveClarity = max(effectiveClarity, weightedLocal).coerceIn(0.0, 1.0)
+                }
+            }
+        }
+
+        val periodSec = slope / envelope.frameRate
+        val beatsSec = DoubleArray(refined.size) { envelope.frameTimeSec(refined[it]) }
+
+        val confidence = effectiveClarity * exp(-jitterMs / 40.0)
         return BeatGrid(
             bpm = 60.0 / periodSec,
             firstBeatSec = envelope.frameTimeSec(intercept),
@@ -142,11 +156,180 @@ object BeatAnalyzer {
 
     internal class Tempo(val periodFrames: Double, val clarity: Double)
 
+    private class LinearGridFit(
+        val slope: Double,
+        val intercept: Double,
+        val rmseFrames: Double,
+    )
+
+    private class RobustGridFit(
+        val slope: Double,
+        val intercept: Double,
+        val jitterMs: Double,
+        val inlierBeats: IntArray,
+        val inlierRefined: DoubleArray,
+        val inlierRatio: Double,
+    )
+
+    /**
+     * Picks between broadband onset flux and kick-reinforced onset (`0.60 * values + 0.40 * low`,
+     * re-normalized to unit RMS for DP tightness invariance). Kick reinforcement only wins when
+     * loud vocals/melody dilute broadband periodicity while 30-150 Hz drums remain strongly periodic.
+     */
+    private fun selectBestOnsetAndTempo(envelope: OnsetEnvelope): Pair<DoubleArray, Tempo>? {
+        val base = envelope.values
+        val baseTempo = estimatePeriod(base, envelope.frameRate) ?: return null
+        val low = envelope.low
+        if (low.size != base.size) return base to baseTempo
+
+        var lowSq = 0.0
+        for (v in low) lowSq += v * v
+        if (lowSq / low.size < 1e-4) return base to baseTempo
+
+        val blended = DoubleArray(base.size) { 0.60 * base[it] + 0.40 * low[it] }
+        var sumSq = 0.0
+        for (v in blended) sumSq += v * v
+        val std = sqrt(sumSq / blended.size)
+        if (std <= 1e-12) return base to baseTempo
+        for (i in blended.indices) blended[i] /= std
+
+        val blendedTempo = estimatePeriod(blended, envelope.frameRate) ?: return base to baseTempo
+        return if (blendedTempo.clarity > baseTempo.clarity * 1.12) {
+            blended to blendedTempo
+        } else {
+            base to baseTempo
+        }
+    }
+
+    private fun fitLinearGrid(refined: DoubleArray): LinearGridFit {
+        val n = refined.size
+        var meanI = 0.0
+        var meanF = 0.0
+        for (i in 0 until n) {
+            meanI += i
+            meanF += refined[i]
+        }
+        meanI /= n
+        meanF /= n
+        var cov = 0.0
+        var varI = 0.0
+        for (i in 0 until n) {
+            cov += (i - meanI) * (refined[i] - meanF)
+            varI += (i - meanI) * (i - meanI)
+        }
+        val slope = if (varI > 1e-12) cov / varI else 1.0
+        val intercept = meanF - slope * meanI
+        var residual = 0.0
+        for (i in 0 until n) {
+            val d = refined[i] - (intercept + slope * i)
+            residual += d * d
+        }
+        return LinearGridFit(slope, intercept, sqrt(residual / n))
+    }
+
+    /**
+     * Finds the longest strictly contiguous run of tracked beats whose consecutive intervals stay
+     * within ±28 ms of [periodFrames], then fits an untrimmed OLS line over ALL beats in that run.
+     *
+     * Because the returned slice is strictly contiguous (zero skipped slots, zero outlier dropping),
+     * 4/4 bar-phase parity (`index % 4`) is preserved verbatim for [guessDownbeat] and downstream
+     * bar snapping, and high-jitter live/rubato tracks cannot be cherry-picked into a fake tight grid.
+     */
+    private fun fitRobustInlierGrid(
+        beats: IntArray,
+        refined: DoubleArray,
+        periodFrames: Double,
+        frameRate: Double,
+    ): RobustGridFit? {
+        if (periodFrames <= 1.0 || beats.size < BeatGrid.ADAPTIVE_MIN_BEATS) return null
+        val n = beats.size
+        val stepTolFrames = 0.028 * frameRate
+
+        var bestStart = 0
+        var bestLen = 1
+        var curStart = 0
+        for (i in 1 until n) {
+            val gap = refined[i] - refined[i - 1]
+            if (abs(gap - periodFrames) <= stepTolFrames) {
+                val len = i - curStart + 1
+                if (len > bestLen) {
+                    bestLen = len
+                    bestStart = curStart
+                }
+            } else {
+                curStart = i
+            }
+        }
+
+        val runRatio = bestLen.toDouble() / n.toDouble()
+        if (bestLen < BeatGrid.ADAPTIVE_MIN_BEATS || runRatio < 0.35) return null
+
+        val runBeats = beats.copyOfRange(bestStart, bestStart + bestLen)
+        val runRefined = refined.copyOfRange(bestStart, bestStart + bestLen)
+        val fit = fitLinearGrid(runRefined)
+        val jitterMs = fit.rmseFrames / frameRate * 1000.0
+        return RobustGridFit(
+            slope = fit.slope,
+            intercept = fit.intercept,
+            jitterMs = jitterMs,
+            inlierBeats = runBeats,
+            inlierRefined = runRefined,
+            inlierRatio = runRatio,
+        )
+    }
+
+    /** Normalized autocorrelation at [lag] computed strictly over the active rhythmic span. */
+    private fun localAutocorrClarity(
+        onset: DoubleArray,
+        startFrame: Int,
+        endFrame: Int,
+        lag: Int,
+    ): Double {
+        if (lag <= 0) return 0.0
+        val lo = startFrame.coerceIn(0, onset.size - 1)
+        val hi = endFrame.coerceIn(lo, onset.size - 1)
+        val len = hi - lo + 1
+        if (len < lag * 4) return 0.0
+        var ac0 = 0.0
+        for (i in lo..hi) ac0 += onset[i] * onset[i]
+        ac0 /= len
+        if (ac0 <= 1e-12) return 0.0
+        var acLag = 0.0
+        val count = len - lag
+        for (i in lo..(hi - lag)) acLag += onset[i] * onset[i + lag]
+        acLag /= count
+        return (acLag / ac0).coerceIn(0.0, 1.0)
+    }
+
     /**
      * Global period in frames. The raw autocorrelation is weighted by a log-Gaussian around [PREFERRED_BPM] and
      * reinforced by its double (Ellis' "TPS2"), which settles most half/double-tempo doubts; then [resolveMeter].
+     * For long windows (>= 24 s) with low full-window clarity (e.g. a beatless intro or outro), also checks
+     * active sub-windows so the rhythmic half sets the tracker period cleanly.
      */
     internal fun estimatePeriod(onset: DoubleArray, frameRate: Double): Tempo? {
+        val full = estimatePeriodWindow(onset, frameRate) ?: return null
+        val minSubWindow = (24.0 * frameRate).toInt()
+        if (onset.size < minSubWindow || full.clarity >= 0.35) return full
+
+        val half = onset.size / 2
+        val quarter = onset.size / 4
+        val candidates =
+            arrayOf(
+                estimatePeriodWindow(onset.copyOfRange(0, half), frameRate),
+                estimatePeriodWindow(onset.copyOfRange(half, onset.size), frameRate),
+                estimatePeriodWindow(onset.copyOfRange(quarter, quarter + half), frameRate),
+            )
+        var best = full
+        for (c in candidates) {
+            if (c != null && c.clarity > best.clarity && c.clarity > full.clarity * 1.25 && c.clarity >= 0.22) {
+                best = c
+            }
+        }
+        return best
+    }
+
+    private fun estimatePeriodWindow(onset: DoubleArray, frameRate: Double): Tempo? {
         val minLag = max(1, (frameRate * 60.0 / MAX_BPM).toInt())
         val maxLag = (frameRate * 60.0 / MIN_BPM).toInt() + 1
         val needed = 2 * maxLag + 2

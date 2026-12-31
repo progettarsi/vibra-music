@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicLong
 class SharedTransitionBus {
     private val deckRmsBits = arrayOf(AtomicInteger(0), AtomicInteger(0))
     private val deckVocalRmsBits = arrayOf(AtomicInteger(0), AtomicInteger(0))
+    private val deckPeakBits = arrayOf(AtomicInteger(0), AtomicInteger(0))
     private val deckFramesRendered = arrayOf(AtomicLong(0L), AtomicLong(0L))
     private val targetBusRmsBits = AtomicInteger(0)
 
@@ -33,11 +34,20 @@ class SharedTransitionBus {
         rmsLinear: Float,
         vocalRmsLinear: Float,
         framesAdded: Long,
+        preLimiterPeakLinear: Float = 0f,
     ) {
         val idx = deckIndex and 1
         deckRmsBits[idx].lazySet(rmsLinear.toRawBits())
         deckVocalRmsBits[idx].lazySet(vocalRmsLinear.toRawBits())
+        deckPeakBits[idx].lazySet(preLimiterPeakLinear.coerceAtLeast(0f).toRawBits())
         deckFramesRendered[idx].lazySet(deckFramesRendered[idx].get() + framesAdded)
+    }
+
+    fun clearDeckStats(deckIndex: Int) {
+        val idx = deckIndex and 1
+        deckRmsBits[idx].set(0)
+        deckVocalRmsBits[idx].set(0)
+        deckPeakBits[idx].set(0)
     }
 
     fun setTargetBusRms(targetRmsLinear: Float) {
@@ -52,6 +62,8 @@ class SharedTransitionBus {
 
     fun getPartnerVocalRms(myDeckIndex: Int): Float = Float.fromBits(deckVocalRmsBits[(myDeckIndex + 1) and 1].get())
 
+    fun getPartnerPeak(myDeckIndex: Int): Float = Float.fromBits(deckPeakBits[(myDeckIndex + 1) and 1].get())
+
     fun getDeckFramesRendered(deckIndex: Int): Long = deckFramesRendered[deckIndex and 1].get()
 
     fun reset() {
@@ -61,6 +73,7 @@ class SharedTransitionBus {
         for (i in 0..1) {
             deckRmsBits[i].set(0)
             deckVocalRmsBits[i].set(0)
+            deckPeakBits[i].set(0)
             deckFramesRendered[i].set(0L)
         }
     }
