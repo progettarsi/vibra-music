@@ -529,4 +529,89 @@ class VibraWidgetArtworkAndUpdaterTest {
             job.cancelAndJoin()
             assertEquals(1, unbindCalls)
         }
+
+    @Test
+    fun `filterPersistedStateForBlockedArtists prunes blocked queue rows and preserves unblocked current track`() {
+        val current =
+            VibraWidgetSnapshot(
+                trackKey = "s1|https://art/1.jpg",
+                title = "Keep Me",
+                artist = "Good Artist",
+                artistIds = listOf("UC_good"),
+                isPlaying = false,
+                hasTrack = true,
+                artPath = "/cache/1.jpg",
+            )
+        val queue =
+            WidgetQueue(
+                upcoming =
+                    listOf(
+                        QueueEntry(1, "s2", "Blocked By Id", "Someone", 200, "https://art/2.jpg", listOf("UC_bad")),
+                        QueueEntry(2, "s3", "Still Good", "Another Good", 180, "https://art/3.jpg", listOf("UC_ok")),
+                        QueueEntry(3, "s4", "Blocked By Name", "Bad Bunny", 210, "https://art/4.jpg", emptyList()),
+                    ),
+                total = 3,
+            )
+
+        val (filteredSnapshot, filteredQueue) =
+            VibraWidgetUpdater.filterPersistedStateForBlockedArtists(
+                snapshot = current,
+                queue = queue,
+                blockedArtistIds = setOf("UC_bad"),
+                blockedArtistNames = setOf("Bad Bunny"),
+            )
+
+        assertEquals(current, filteredSnapshot)
+        assertEquals(listOf("s3"), filteredQueue.upcoming.map { it.id })
+        assertEquals(1, filteredQueue.total)
+    }
+
+    @Test
+    fun `filterPersistedStateForBlockedArtists promotes next unblocked track or falls back to Idle`() {
+        val blockedCurrent =
+            VibraWidgetSnapshot(
+                trackKey = "s1|https://art/1.jpg",
+                title = "Blocked Song",
+                artist = "Blocked Artist",
+                artistIds = listOf("UC_bad"),
+                isPlaying = false,
+                hasTrack = true,
+                artPath = "/cache/1.jpg",
+            )
+        val queueWithFallback =
+            WidgetQueue(
+                upcoming =
+                    listOf(
+                        QueueEntry(1, "s2", "Next Good", "Good Artist", 200, "https://art/2.jpg", listOf("UC_good")),
+                        QueueEntry(2, "s3", "Third Good", "Good Artist 2", 180, "https://art/3.jpg", listOf("UC_good2")),
+                    ),
+                total = 2,
+            )
+
+        val (promoted, promotedQueue) =
+            VibraWidgetUpdater.filterPersistedStateForBlockedArtists(
+                snapshot = blockedCurrent,
+                queue = queueWithFallback,
+                blockedArtistIds = setOf("UC_bad"),
+                blockedArtistNames = emptySet(),
+            )
+
+        assertTrue(promoted.hasTrack)
+        assertFalse(promoted.isPlaying)
+        assertEquals("Next Good", promoted.title)
+        assertEquals(listOf("UC_good"), promoted.artistIds)
+        assertNull(promoted.artPath)
+        assertEquals(listOf("s3"), promotedQueue.upcoming.map { it.id })
+
+        val (idle, emptyQueue) =
+            VibraWidgetUpdater.filterPersistedStateForBlockedArtists(
+                snapshot = blockedCurrent,
+                queue = WidgetQueue(upcoming = listOf(QueueEntry(1, "s2", "Also Blocked", "Blocked Artist", 120, null, listOf("UC_bad"))), total = 1),
+                blockedArtistIds = setOf("UC_bad"),
+                blockedArtistNames = emptySet(),
+            )
+
+        assertEquals(VibraWidgetSnapshot.Idle, idle)
+        assertEquals(WidgetQueue(), emptyQueue)
+    }
 }

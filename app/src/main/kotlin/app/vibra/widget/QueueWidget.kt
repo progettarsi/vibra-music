@@ -19,11 +19,13 @@ import android.widget.RemoteViewsService
 import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
 import coil3.SingletonImageLoader
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.size.Scale
 import coil3.toBitmap
+import kotlinx.serialization.Serializable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -43,6 +45,7 @@ import moe.rukamori.archivetune.extensions.metadata
 import moe.rukamori.archivetune.models.resolvedArtistLine
 import java.util.concurrent.atomic.AtomicReference
 
+@Serializable
 internal data class QueueEntry(
     val index: Int,
     val id: String,
@@ -50,6 +53,7 @@ internal data class QueueEntry(
     val artist: String,
     val seconds: Int,
     val artwork: String?,
+    val artistIds: List<String> = emptyList(),
 )
 
 internal data class WidgetQueue(
@@ -142,11 +146,13 @@ internal object QueueWidget {
             val item = player.getMediaItemAt(index)
             val meta = item.metadata
             return QueueEntry(
-                index, item.mediaId,
-                meta?.title ?: item.mediaMetadata.title?.toString().orEmpty(),
-                meta?.resolvedArtistLine() ?: item.mediaMetadata.artist?.toString().orEmpty(),
-                meta?.duration ?: -1,
-                meta?.thumbnailUrl ?: item.mediaMetadata.artworkUri?.toString(),
+                index = index,
+                id = item.mediaId,
+                title = meta?.title ?: item.mediaMetadata.title?.toString().orEmpty(),
+                artist = meta?.resolvedArtistLine() ?: item.mediaMetadata.artist?.toString().orEmpty(),
+                seconds = meta?.duration ?: -1,
+                artwork = meta?.thumbnailUrl ?: item.mediaMetadata.artworkUri?.toString(),
+                artistIds = meta?.artists?.mapNotNull { it.id?.trim()?.takeIf(String::isNotEmpty) }.orEmpty(),
             )
         }
         val duration = player.duration
@@ -170,16 +176,27 @@ internal object QueueWidget {
         )
     }
 
-    fun select(player: Player, index: Int, id: String?) {
+    fun select(player: Player, index: Int, id: String?): Boolean {
         val live = capture(player)
-        val target = live.upcoming.find { it.index == index } ?: live.restart
-        if (target == null || target.index != index || target.id != id) return
-        player.seekToDefaultPosition(index)
+        val exact =
+            live.upcoming.find { it.index == index && it.id == id }
+                ?: live.restart?.takeIf { it.index == index && it.id == id }
+        val normalizedId = id?.trim()?.takeIf(String::isNotEmpty)
+        val resolvedIndex =
+            exact?.index
+                ?: normalizedId?.let { mediaId ->
+                    live.upcoming.find { it.id == mediaId }?.index
+                        ?: live.restart?.takeIf { it.id == mediaId }?.index
+                        ?: (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == mediaId }
+                }
+                ?: return false
+        player.seekToDefaultPosition(resolvedIndex)
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
         player.play()
+        return true
     }
 
-    suspend fun loadCovers(context: Context, queue: WidgetQueue): WidgetQueue = coroutineScope {
+    suspend fun loadCovers(context: Context, queue: WidgetQueue, cacheOnly: Boolean = false): WidgetQueue = coroutineScope {
         val permits = Semaphore(3)
         val loader = SingletonImageLoader.get(context)
         val covers = queue.upcoming.mapNotNull { it.artwork }.distinct().map { url ->
@@ -187,7 +204,9 @@ internal object QueueWidget {
                 val bitmap = current.covers[url] ?: permits.withPermit {
                     try {
                         val request = ImageRequest.Builder(context).data(url).size(96).scale(Scale.FILL)
-                            .allowHardware(false).build()
+                            .allowHardware(false)
+                            .networkCachePolicy(if (cacheOnly) CachePolicy.DISABLED else CachePolicy.ENABLED)
+                            .build()
                         withTimeoutOrNull(1100) {
                             (loader.execute(request) as? SuccessResult)?.image?.toBitmap()?.let {
                                 VibraWidgetRenderer.renderCoverBitmap(it, 36, 8, 96)

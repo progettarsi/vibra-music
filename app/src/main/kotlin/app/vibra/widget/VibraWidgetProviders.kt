@@ -241,20 +241,6 @@ class VibraWidgetActionReceiver : BroadcastReceiver() {
         intent: Intent?,
     ) {
         val action = intent?.action ?: return
-        if (action == QueueWidget.ACTION) {
-            val result = goAsync()
-            val app = context.applicationContext
-            widgetReceiverScope.launch {
-                try {
-                    requestLiveSyncIfServiceRunning(app) { service ->
-                        QueueWidget.select(service.player, intent.getIntExtra(QueueWidget.INDEX, -1), intent.getStringExtra(QueueWidget.ID))
-                    }
-                } finally {
-                    result.finish()
-                }
-            }
-            return
-        }
         if (action == ACTION_QUICK_PICKS_REFRESH) {
             val pendingResult = goAsync()
             val appContext = context.applicationContext
@@ -287,6 +273,7 @@ class VibraWidgetActionReceiver : BroadcastReceiver() {
                 ACTION_PLAY_PAUSE -> SERVICE_ACTION_PLAY_PAUSE
                 ACTION_SKIP_NEXT -> SERVICE_ACTION_SKIP_NEXT
                 ACTION_SKIP_PREV -> SERVICE_ACTION_SKIP_PREV
+                QueueWidget.ACTION -> SERVICE_ACTION_SELECT_QUEUE_ITEM
                 ACTION_QUICK_PICKS_PLAY -> SERVICE_ACTION_PLAY_QUICK_PICK
                 ACTION_QUICK_PICKS_SHUFFLE -> SERVICE_ACTION_PLAY_QUICK_PICKS_SHUFFLE
                 else -> return
@@ -296,6 +283,9 @@ class VibraWidgetActionReceiver : BroadcastReceiver() {
             Intent(serviceAction).setClass(context, MusicService::class.java).apply {
                 if (action == ACTION_QUICK_PICKS_PLAY) {
                     copyWhitelistedQuickPickExtrasFrom(intent)
+                } else if (action == QueueWidget.ACTION) {
+                    putExtra(QueueWidget.INDEX, intent.getIntExtra(QueueWidget.INDEX, -1))
+                    intent.getStringExtra(QueueWidget.ID)?.let { putExtra(QueueWidget.ID, it) }
                 }
             }
         val started =
@@ -358,6 +348,7 @@ class VibraWidgetActionReceiver : BroadcastReceiver() {
 
         const val SERVICE_ACTION_PLAY_QUICK_PICK = "moe.rukamori.archivetune.WIDGET_PLAY_QUICK_PICK"
         const val SERVICE_ACTION_PLAY_QUICK_PICKS_SHUFFLE = "moe.rukamori.archivetune.WIDGET_PLAY_QUICK_PICKS_SHUFFLE"
+        const val SERVICE_ACTION_SELECT_QUEUE_ITEM = "moe.rukamori.archivetune.WIDGET_SELECT_QUEUE_ITEM"
 
         private const val SERVICE_ACTION_PLAY_PAUSE = "moe.rukamori.archivetune.WIDGET_PLAY_PAUSE"
         private const val SERVICE_ACTION_SKIP_NEXT = "moe.rukamori.archivetune.WIDGET_SKIP_NEXT"

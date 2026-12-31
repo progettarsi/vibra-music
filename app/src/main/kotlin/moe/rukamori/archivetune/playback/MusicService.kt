@@ -519,6 +519,7 @@ class MusicService :
     @Volatile private var playerArtworkVideoEnabledCached = true
     @Volatile private var preferLocalFilesCached = false
     private var transitionSaveQueueJob: Job? = null
+    private var pendingWidgetCommandJob: Job? = null
     private var infiniteQueueJob: Job? = null
     private var infiniteQueueGeneration = 0L
     private val persistentStateLock = Any()
@@ -2253,6 +2254,7 @@ class MusicService :
     // Vibra: extracted so task-clear rebind can restore persisted QueueContentV2 without recreating the service.
     private fun restorePersistedStateFromDisk() {
         persistentQueueRestoreJob?.cancel()
+        queueRestoreCompleted.value = false
         val startupRestoreGeneration = queueLoadGeneration
         persistentQueueRestoreJob =
             scope.launch(Dispatchers.IO) {
@@ -2280,7 +2282,17 @@ class MusicService :
                                 queueTitle = savedV2.content.continuation.title
                                 currentMediaMetadata.value = player.currentMetadata
                             }
-                            savedV2.checkpoint.player?.let { restorePersistentPlayerState(if (retainedCurrent) it else it.copy(currentPosition = 0L), true, startupRestoreGeneration) }
+                            savedV2.checkpoint.player?.let {
+                                restorePersistentPlayerState(
+                                    if (retainedCurrent) it else it.copy(currentPosition = 0L),
+                                    true,
+                                    startupRestoreGeneration,
+                                )
+                            } ?: withContext(Dispatchers.Main) {
+                                if (startupRestoreGeneration == queueLoadGeneration) {
+                                    updateWidget()
+                                }
+                            }
                         } finally {
                             isRestoringPersistentState = false
                             withContext(Dispatchers.Main) { (player as ProgressivePlayer).awaitBackendUpdate(); queueRestoreCompleted.value = true }
@@ -8062,6 +8074,7 @@ class MusicService :
     private fun clearPersistedQueueFiles() {
         persistentSaveGeneration.incrementAndGet()
         QueuePersistenceWriter.get(filesDir).clear()
+        app.vibra.widget.VibraWidgetUpdater.clearPersistedPlayback(applicationContext)
     }
 
     private fun MediaItem.toPersistableMetadata(): moe.rukamori.archivetune.models.MediaMetadata? {
@@ -8181,9 +8194,21 @@ class MusicService :
     }
 
     override fun onDestroy() {
+        val preserveWidgetTrack =
+            shouldRestorePersistedQueueOnBind ||
+                (::player.isInitialized && player.mediaItemCount > 0) ||
+                persistentQueueRestoreJob?.isActive == true ||
+                isRestoringPersistentState ||
+                isHydratingRestoredQueue ||
+                !queueRestoreCompleted.value
+        if (!shouldRestorePersistedQueueOnBind && ::player.isInitialized && player.mediaItemCount > 0) {
+            runCatching { checkpointPlayback() }
+        }
         isServiceDestroyed = true
         persistentQueueRestoreJob?.cancel()
         persistentQueueRestoreJob = null
+        pendingWidgetCommandJob?.cancel()
+        pendingWidgetCommandJob = null
         stopAfterSaveJob?.cancel()
         stopAfterSaveJob = null
         officialAudioSubstitutionJob?.cancel()
@@ -8196,7 +8221,10 @@ class MusicService :
         widgetBestCoverJob?.cancel() // Vibra
         widgetBestCoverJob = null // Vibra
         widgetObservedKey = null // Vibra
-        app.vibra.widget.VibraWidgetUpdater.onServiceDestroyed(applicationContext) // Vibra
+        app.vibra.widget.VibraWidgetUpdater.onServiceDestroyed(
+            context = applicationContext,
+            preserveLastTrack = preserveWidgetTrack,
+        ) // Vibra
         binder.release()
         vibraEqualizerEngine.setCastActive(false) // Vibra
         sponsorBlockPlaybackController.detach()
@@ -8380,25 +8408,50 @@ class MusicService :
         }
         when (intent?.action) {
             "moe.rukamori.archivetune.WIDGET_PLAY_PAUSE" -> {
-                // Vibra: harden background toggle from official widgets (prepare if idle, guard empty queue).
-                if (player.mediaItemCount > 0) {
-                    togglePlayPauseWithMicroFade()
+                // Vibra: harden background toggle from official widgets (await cold-start restore if needed).
+                runAfterQueueReadyForWidgetCommand {
+                    if (player.mediaItemCount > 0) {
+                        togglePlayPauseWithMicroFade()
+                        true
+                    } else {
+                        false
+                    }
                 }
             }
 
             "moe.rukamori.archivetune.WIDGET_SKIP_NEXT" -> {
-                if (player.hasNextMediaItem()) {
-                    player.seekToNext()
-                    player.prepare()
-                    player.play()
+                runAfterQueueReadyForWidgetCommand {
+                    if (player.hasNextMediaItem()) {
+                        player.seekToNext()
+                        player.prepare()
+                        player.play()
+                        true
+                    } else {
+                        false
+                    }
                 }
             }
 
             "moe.rukamori.archivetune.WIDGET_SKIP_PREV" -> {
-                if (player.hasPreviousMediaItem()) {
-                    player.seekToPrevious()
-                    player.prepare()
-                    player.play()
+                runAfterQueueReadyForWidgetCommand {
+                    if (player.hasPreviousMediaItem()) {
+                        player.seekToPrevious()
+                        player.prepare()
+                        player.play()
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+
+            app.vibra.widget.VibraWidgetActionReceiver.SERVICE_ACTION_SELECT_QUEUE_ITEM -> {
+                val targetIndex = intent.getIntExtra(app.vibra.widget.QueueWidget.INDEX, -1)
+                val targetId = intent.getStringExtra(app.vibra.widget.QueueWidget.ID)
+                runAfterQueueReadyForWidgetCommand {
+                    val selected = app.vibra.widget.QueueWidget.select(player, targetIndex, targetId)
+                    if (selected) updateWidget()
+                    selected
                 }
             }
 
@@ -8414,6 +8467,36 @@ class MusicService :
         }
         super.onStartCommand(intent, flags, startId)
         return START_NOT_STICKY
+    }
+
+    // Vibra: execute widget transport/queue taps immediately when live, or after cold-start/task-clear restore.
+    private fun runAfterQueueReadyForWidgetCommand(action: () -> Boolean) {
+        if (::player.isInitialized && player.mediaItemCount > 0) {
+            if (action()) cancelIdleStop() else scheduleStopIfIdle()
+            return
+        }
+        if (shouldRestorePersistedQueueOnBind) {
+            shouldRestorePersistedQueueOnBind = false
+            restorePersistedStateFromDisk()
+        }
+        pendingWidgetCommandJob?.cancel()
+        pendingWidgetCommandJob =
+            scope.launch {
+                val restored =
+                    kotlinx.coroutines.withTimeoutOrNull(4_000L) {
+                        queueRestoreCompleted.first { it }
+                    } != null
+                val handled =
+                    restored &&
+                        ::player.isInitialized &&
+                        player.mediaItemCount > 0 &&
+                        action()
+                if (handled) {
+                    cancelIdleStop()
+                } else {
+                    scheduleStopIfIdle()
+                }
+            }
     }
 
     // Vibra: resolves a tapped Quick Picks widget track from Room (or Intent metadata fallback) and starts playback.
@@ -8632,6 +8715,8 @@ class MusicService :
             isPlaying = player.isPlaying,
             hasTrack = mediaItem != null,
             player = player, // Vibra: capture the live queue only for installed 4x4 widgets.
+            artistIds = richMeta?.artists?.mapNotNull { it.id?.trim()?.takeIf(String::isNotEmpty) }.orEmpty(),
+            preserveLastTrack = shouldRestorePersistedQueueOnBind,
         )
         // Vibra: keep adaptive Quick Picks widget in sync with active track & recent listens.
         app.vibra.widget.VibraQuickPicksWidgetUpdater.onPlaybackTrackChanged(

@@ -210,9 +210,23 @@ class MediaLibrarySessionCallback
                 var restoredSnapshot: app.vibra.playback.ResumptionQueueSnapshot? = null
                 val persistedItems =
                     withContext(Dispatchers.IO) {
+                        val hideExplicit = context.dataStore.get(HideExplicitKey, false)
+                        val hideVideo = context.dataStore.get(HideVideoKey, false)
+                        val blockedArtistIds =
+                            runCatching { database.getBlockedArtistIds().toSet() }.getOrDefault(emptySet())
                         val diskV2 = app.vibra.playback.QueuePersistenceDisk(context.filesDir)
                         val v2Snapshot =
-                            diskV2.read()?.let(app.vibra.playback.PlaybackResumptionSnapshotMapper::fromRestored)
+                            diskV2
+                                .read()
+                                ?.let(app.vibra.playback.PlaybackResumptionSnapshotMapper::fromRestored)
+                                ?.let { snapshot ->
+                                    app.vibra.playback.PlaybackResumptionSnapshotMapper.filter(
+                                        snapshot = snapshot,
+                                        hideExplicit = hideExplicit,
+                                        hideVideo = hideVideo,
+                                        blockedArtistIds = blockedArtistIds,
+                                    )
+                                }
                         if (v2Snapshot != null) {
                             restoredSnapshot = v2Snapshot
                             PlaybackResumptionPlanner.PersistedItems(
@@ -222,10 +236,24 @@ class MediaLibrarySessionCallback
                             )
                         } else if (!diskV2.exists()) {
                             readPersistentQueue()?.let { queue ->
+                                val legacySnapshot =
+                                    app.vibra.playback.PlaybackResumptionSnapshotMapper.filter(
+                                        snapshot =
+                                            app.vibra.playback.ResumptionQueueSnapshot(
+                                                items = queue.items,
+                                                startIndex = queue.mediaItemIndex,
+                                                startPositionMs = queue.position,
+                                                repeatMode = androidx.media3.common.Player.REPEAT_MODE_OFF,
+                                                shuffleModeEnabled = false,
+                                            ),
+                                        hideExplicit = hideExplicit,
+                                        hideVideo = hideVideo,
+                                        blockedArtistIds = blockedArtistIds,
+                                    ) ?: return@let null
                                 PlaybackResumptionPlanner.PersistedItems(
-                                    items = queue.items.lazyMediaItems { metadataOf(it) },
-                                    mediaItemIndex = queue.mediaItemIndex,
-                                    positionMs = queue.position,
+                                    items = legacySnapshot.items.lazyMediaItems { metadataOf(it) },
+                                    mediaItemIndex = legacySnapshot.startIndex,
+                                    positionMs = legacySnapshot.startPositionMs,
                                 )
                             }
                         } else {

@@ -86,4 +86,51 @@ class QueueWidgetTest {
         }
         assertEquals(200, QueueWidget.spec(600, 400).coverSizeDp)
     }
+
+    @Test
+    fun widgetQueuePersistedJsonRoundTripPreservesUpcomingRestartAndArtistIds() {
+        val original =
+            WidgetQueue(
+                upcoming =
+                    listOf(
+                        QueueEntry(
+                            index = 2,
+                            id = "song-2",
+                            title = "Track Two",
+                            artist = "Artist A",
+                            seconds = 195,
+                            artwork = "https://example.com/2.jpg",
+                            artistIds = listOf("UC_a"),
+                        ),
+                        QueueEntry(
+                            index = 3,
+                            id = "song-3",
+                            title = "Track Three",
+                            artist = "Artist B",
+                            seconds = 240,
+                            artwork = null,
+                            artistIds = listOf("UC_b", "UC_c"),
+                        ),
+                    ),
+                restart =
+                    QueueEntry(
+                        index = 0,
+                        id = "song-0",
+                        title = "Track Zero",
+                        artist = "Artist Z",
+                        seconds = 180,
+                        artwork = "https://example.com/0.jpg",
+                        artistIds = listOf("UC_z"),
+                    ),
+                progress = 420,
+                total = 5,
+            )
+
+        val encoded = VibraWidgetStore.encodeQueue(original)
+        assertTrue(!encoded.isNullOrBlank())
+        val decoded = VibraWidgetStore.decodeQueue(encoded)
+        assertEquals(original, decoded)
+        assertEquals(null, VibraWidgetStore.encodeQueue(WidgetQueue()))
+        assertEquals(WidgetQueue(), VibraWidgetStore.decodeQueue("invalid-json"))
+    }
 }

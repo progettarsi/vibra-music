@@ -316,6 +316,40 @@ object PlaybackResumptionSnapshotMapper {
             shuffleModeEnabled = shuffleModeEnabled,
         )
     }
+
+    fun filter(
+        snapshot: ResumptionQueueSnapshot,
+        hideExplicit: Boolean,
+        hideVideo: Boolean,
+        blockedArtistIds: Set<String>,
+    ): ResumptionQueueSnapshot? {
+        if (snapshot.items.isEmpty()) return null
+        val safeStart = snapshot.startIndex.coerceIn(snapshot.items.indices)
+        val kept = ArrayList<MediaMetadata>(snapshot.items.size)
+        var newStartIndex = -1
+        var retainedCurrent = false
+        for (i in snapshot.items.indices) {
+            val item = snapshot.items[i]
+            val allowed =
+                (!hideExplicit || !item.explicit) &&
+                    (!hideVideo || !item.isMusicVideo) &&
+                    (blockedArtistIds.isEmpty() || item.artists.none { it.id in blockedArtistIds })
+            if (!allowed) continue
+            if (i == safeStart) {
+                newStartIndex = kept.size
+                retainedCurrent = true
+            } else if (newStartIndex < 0 && i > safeStart) {
+                newStartIndex = kept.size
+            }
+            kept.add(item)
+        }
+        if (kept.isEmpty()) return null
+        return snapshot.copy(
+            items = kept,
+            startIndex = if (newStartIndex >= 0) newStartIndex else 0,
+            startPositionMs = if (retainedCurrent) snapshot.startPositionMs else 0L,
+        )
+    }
 }
 
 /** Lifecycle phase of [AudioMicroFadeController] for deterministic transition coordination. */

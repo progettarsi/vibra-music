@@ -835,6 +835,7 @@ class BackupRestoreViewModel
                             // so a late MusicService.onDestroy() checkpoint cannot resurrect the pre-restore queue.
                             runCatching {
                                 clearPersistedQueueForRestore(context.filesDir)
+                                app.vibra.widget.VibraWidgetUpdater.clearPersistedPlaybackNow(context)
                             }
 
                             if (!databaseClosed) {

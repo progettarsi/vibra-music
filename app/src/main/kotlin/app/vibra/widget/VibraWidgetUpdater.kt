@@ -10,6 +10,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -93,6 +94,8 @@ object VibraWidgetUpdater {
         hasTrack: Boolean,
         fallbackArtworkUri: Uri? = null,
         player: androidx.media3.common.Player? = null,
+        artistIds: List<String> = emptyList(),
+        preserveLastTrack: Boolean = false,
     ) {
         val appContext = context.applicationContext
         isServiceActive = true
@@ -101,22 +104,30 @@ object VibraWidgetUpdater {
         pendingServiceJob =
             scope.launch {
                 delay(UPDATE_DEBOUNCE_MS)
+                if (!hasInstalledWidgets(appContext)) return@launch
                 val queueIds = if (hasTrack) QueueWidget.ids(appContext) else intArrayOf()
-                val queue = if (player != null && queueIds.isNotEmpty()) {
-                    withContext(Dispatchers.Main.immediate) { QueueWidget.capture(player) }
-                } else WidgetQueue()
+                val capturedQueue =
+                    if (player != null && hasTrack) {
+                        withContext(Dispatchers.Main.immediate) { QueueWidget.capture(player) }
+                    } else {
+                        null
+                    }
+                val queue = capturedQueue ?: WidgetQueue()
                 pushPlaybackSnapshot(
                     queue = queue,
+                    persistQueue = capturedQueue != null,
                     context = appContext,
                     mediaId = mediaId,
                     title = title.orEmpty(),
                     artist = artist.orEmpty(),
+                    artistIds = artistIds,
                     artworkUri = artworkUri,
                     fallbackArtworkUri = fallbackArtworkUri,
                     isPlaying = isPlaying,
                     hasTrack = hasTrack,
+                    preserveLastTrack = preserveLastTrack,
                 )
-                if (queue.upcoming.isNotEmpty()) {
+                if (queueIds.isNotEmpty() && queue.upcoming.isNotEmpty()) {
                     val loaded = QueueWidget.loadCovers(appContext, queue)
                     if (loaded.covers != QueueWidget.current.covers) {
                         renderMutex.withLock {
@@ -136,22 +147,132 @@ object VibraWidgetUpdater {
     }
 
     /**
-     * Called when `MusicService.onDestroy()` runs so widgets never remain stuck showing "Playing".
+     * Called when `MusicService.onDestroy()` runs. Keeps the last played track and queue paused
+     * for instant resumption when [preserveLastTrack] is true, and resets to Idle otherwise.
      */
-    fun onServiceDestroyed(context: Context) {
+    fun onServiceDestroyed(
+        context: Context,
+        preserveLastTrack: Boolean = true,
+    ) {
         val appContext = context.applicationContext
         isServiceActive = false
-        QueueWidget.current = WidgetQueue()
         stopProgress()
         pendingServiceJob?.cancel()
         scope.launch {
             renderMutex.withLock {
+                if (!preserveLastTrack) {
+                    QueueWidget.current = WidgetQueue()
+                    val idleSnapshot = VibraWidgetSnapshot.Idle
+                    cachedSnapshot = idleSnapshot
+                    VibraWidgetStore.clearPlaybackState(appContext)
+                    if (hasInstalledWidgets(appContext)) {
+                        val config = VibraWidgetStore.getConfig(appContext)
+                        pushToAppWidgetManager(appContext, idleSnapshot, config, artworkBitmap = null)
+                    }
+                    return@withLock
+                }
+
+                val current = cachedSnapshot ?: VibraWidgetStore.getSnapshot(appContext)
+                val pausedSnapshot = if (current.hasTrack) current.copy(isPlaying = false) else VibraWidgetSnapshot.Idle
+                cachedSnapshot = pausedSnapshot
+                val currentQueue =
+                    if (pausedSnapshot.hasTrack) {
+                        QueueWidget.current.takeIf { it.upcoming.isNotEmpty() || it.restart != null }
+                            ?: VibraWidgetStore.getQueue(appContext)
+                    } else {
+                        WidgetQueue()
+                    }
+                QueueWidget.current = currentQueue
+                VibraWidgetStore.savePlaybackState(appContext, pausedSnapshot, currentQueue)
                 if (!hasInstalledWidgets(appContext)) return@withLock
-                val idleSnapshot = VibraWidgetSnapshot.Idle
-                cachedSnapshot = idleSnapshot
-                VibraWidgetStore.saveSnapshot(appContext, idleSnapshot)
                 val config = VibraWidgetStore.getConfig(appContext)
-                pushToAppWidgetManager(appContext, idleSnapshot, config, artworkBitmap = null)
+                val artwork =
+                    if (pausedSnapshot.hasTrack) VibraWidgetArtworkLoader.decodeCachedPath(pausedSnapshot.artPath) else null
+                pushToAppWidgetManager(appContext, pausedSnapshot, config, artworkBitmap = artwork)
+            }
+        }
+    }
+
+    /** Clears persisted last-track and queue state (explicit clear queue, logout, or backup restore). */
+    fun clearPersistedPlayback(context: Context) {
+        val appContext = context.applicationContext
+        stopProgress()
+        pendingServiceJob?.cancel()
+        scope.launch {
+            clearPersistedPlaybackNow(appContext)
+        }
+    }
+
+    /** Suspend variant for callers that must flush the wipe before exiting the process (e.g. backup restore). */
+    suspend fun clearPersistedPlaybackNow(context: Context) {
+        val appContext = context.applicationContext
+        stopProgress()
+        pendingServiceJob?.cancel()
+        renderMutex.withLock {
+            QueueWidget.current = WidgetQueue()
+            cachedSnapshot = VibraWidgetSnapshot.Idle
+            VibraWidgetStore.clearPlaybackState(appContext)
+            if (!hasInstalledWidgets(appContext)) return@withLock
+            val config = VibraWidgetStore.getConfig(appContext)
+            pushToAppWidgetManager(appContext, VibraWidgetSnapshot.Idle, config, artworkBitmap = null)
+        }
+    }
+
+    /**
+     * Filters persisted dormant widget state when an artist is blocked while `MusicService` is
+     * stopped. When `MusicService` is active, its blocked-artist collector handles live pruning.
+     */
+    fun onBlockedArtistsChanged(context: Context) {
+        val appContext = context.applicationContext
+        scope.launch {
+            if (isServiceActive) return@launch
+            val entryPoint =
+                runCatching {
+                    EntryPointAccessors.fromApplication(
+                        appContext,
+                        VibraQuickPicksWidgetEntryPoint::class.java,
+                    )
+                }.getOrNull() ?: return@launch
+            val database = entryPoint.musicDatabase()
+            val blockedIds =
+                runCatching { database.getBlockedArtistIds().toSet() }.getOrDefault(emptySet())
+            val blockedNames =
+                runCatching { database.algo.blockedArtistNames().mapTo(HashSet()) { it.name } }
+                    .getOrDefault(emptySet())
+            if (blockedIds.isEmpty() && blockedNames.isEmpty()) return@launch
+
+            renderMutex.withLock {
+                if (isServiceActive) return@withLock
+                val storedSnapshot = cachedSnapshot ?: VibraWidgetStore.getSnapshot(appContext)
+                if (!storedSnapshot.hasTrack) return@withLock
+                val storedQueue =
+                    QueueWidget.current.takeIf { it.upcoming.isNotEmpty() || it.restart != null }
+                        ?: VibraWidgetStore.getQueue(appContext)
+                val (filteredSnapshot, filteredQueue) =
+                    filterPersistedStateForBlockedArtists(
+                        snapshot = storedSnapshot,
+                        queue = storedQueue,
+                        blockedArtistIds = blockedIds,
+                        blockedArtistNames = blockedNames,
+                    )
+                if (filteredSnapshot == storedSnapshot && filteredQueue == storedQueue) return@withLock
+
+                cachedSnapshot = filteredSnapshot
+                QueueWidget.current = filteredQueue
+                if (filteredSnapshot.hasTrack) {
+                    VibraWidgetStore.savePlaybackState(appContext, filteredSnapshot, filteredQueue)
+                } else {
+                    VibraWidgetStore.clearPlaybackState(appContext)
+                }
+                if (!hasInstalledWidgets(appContext)) return@withLock
+                val config = VibraWidgetStore.getConfig(appContext)
+                val artwork =
+                    if (filteredSnapshot.hasTrack) {
+                        VibraWidgetArtworkLoader.decodeCachedPath(filteredSnapshot.artPath)
+                    } else {
+                        null
+                    }
+                pushToAppWidgetManager(appContext, filteredSnapshot, config, artworkBitmap = artwork)
             }
         }
     }
@@ -169,13 +290,27 @@ object VibraWidgetUpdater {
         val appContext = context.applicationContext
         renderMutex.withLock {
             val config = VibraWidgetStore.getConfig(appContext)
+            val stored = cachedSnapshot ?: VibraWidgetStore.getSnapshot(appContext)
             val snapshot =
-                if (isServiceActive) {
-                    cachedSnapshot ?: VibraWidgetStore.getSnapshot(appContext)
-                } else {
-                    // Process was restarted/killed and MusicService is not running -> clean Noir Idle state.
-                    VibraWidgetSnapshot.Idle
+                when {
+                    !stored.hasTrack -> VibraWidgetSnapshot.Idle
+                    isServiceActive -> stored
+                    else -> stored.copy(isPlaying = false)
                 }
+            if (snapshot.hasTrack && QueueWidget.current.upcoming.isEmpty() && QueueWidget.current.restart == null) {
+                val restoredQueue = VibraWidgetStore.getQueue(appContext)
+                val shouldHydrate4x4 =
+                    (specific4x4Ids == null && QueueWidget.ids(appContext).isNotEmpty()) ||
+                        (specific4x4Ids != null && specific4x4Ids.isNotEmpty())
+                QueueWidget.current =
+                    if (shouldHydrate4x4 && restoredQueue.upcoming.isNotEmpty()) {
+                        QueueWidget.loadCovers(appContext, restoredQueue, cacheOnly = !isServiceActive)
+                    } else {
+                        restoredQueue
+                    }
+            } else if (!snapshot.hasTrack) {
+                QueueWidget.current = WidgetQueue()
+            }
             val artwork = if (snapshot.hasTrack) VibraWidgetArtworkLoader.decodeCachedPath(snapshot.artPath) else null
             pushToAppWidgetManager(
                 context = appContext,
@@ -190,6 +325,65 @@ object VibraWidgetUpdater {
         if (specific4x2Ids == null && specific2x2Ids == null && specific4x4Ids == null) {
             VibraQuickPicksWidgetUpdater.refreshWidgets(appContext)
         }
+    }
+
+    internal fun filterPersistedStateForBlockedArtists(
+        snapshot: VibraWidgetSnapshot,
+        queue: WidgetQueue,
+        blockedArtistIds: Set<String>,
+        blockedArtistNames: Set<String>,
+    ): Pair<VibraWidgetSnapshot, WidgetQueue> {
+        if (!snapshot.hasTrack || (blockedArtistIds.isEmpty() && blockedArtistNames.isEmpty())) {
+            return snapshot to queue
+        }
+        val normalizedNames = VibraQuickPicksSelector.normalizeBlockedArtistNames(blockedArtistNames)
+
+        fun isBlocked(artistIds: List<String>, artistLine: String): Boolean {
+            if (blockedArtistIds.isNotEmpty() && artistIds.any { it in blockedArtistIds }) return true
+            return VibraQuickPicksSelector.isArtistNameBlocked(artistLine, normalizedNames)
+        }
+
+        val currentBlocked = isBlocked(snapshot.artistIds, snapshot.artist)
+        val keptUpcoming = queue.upcoming.filterNot { isBlocked(it.artistIds, it.artist) }
+        val keptRestart = queue.restart?.takeUnless { isBlocked(it.artistIds, it.artist) }
+        val removedUpcomingCount = queue.upcoming.size - keptUpcoming.size
+
+        if (!currentBlocked) {
+            val updatedQueue =
+                queue.copy(
+                    upcoming = keptUpcoming,
+                    restart = keptRestart,
+                    total = (queue.total - removedUpcomingCount).coerceAtLeast(keptUpcoming.size),
+                    covers = queue.covers.filterKeys { url -> keptUpcoming.any { it.artwork == url } },
+                )
+            return snapshot to updatedQueue
+        }
+
+        val promoted = keptUpcoming.firstOrNull() ?: keptRestart
+        if (promoted == null) {
+            return VibraWidgetSnapshot.Idle to WidgetQueue()
+        }
+        val remainingUpcoming = if (keptUpcoming.isNotEmpty()) keptUpcoming.drop(1) else emptyList()
+        val promotedSnapshot =
+            VibraWidgetSnapshot(
+                trackKey = VibraWidgetSnapshot.buildTrackKey(promoted.id, promoted.artwork),
+                title = promoted.title,
+                artist = promoted.artist,
+                artistIds = promoted.artistIds,
+                isPlaying = false,
+                hasTrack = true,
+                artPath = null,
+                palette = VibraWidgetPalette.Default,
+            )
+        val promotedQueue =
+            WidgetQueue(
+                upcoming = remainingUpcoming,
+                restart = if (remainingUpcoming.isEmpty()) promoted else null,
+                progress = 0,
+                total = (queue.total - removedUpcomingCount - 1).coerceAtLeast(remainingUpcoming.size),
+                covers = queue.covers.filterKeys { url -> remainingUpcoming.any { it.artwork == url } },
+            )
+        return promotedSnapshot to promotedQueue
     }
 
     fun hasInstalledWidgets(context: Context): Boolean {
@@ -289,24 +483,38 @@ object VibraWidgetUpdater {
 
     private suspend fun pushPlaybackSnapshot(
         queue: WidgetQueue,
+        persistQueue: Boolean,
         context: Context,
         mediaId: String?,
         title: String,
         artist: String,
+        artistIds: List<String>,
         artworkUri: Uri?,
         fallbackArtworkUri: Uri?,
         isPlaying: Boolean,
         hasTrack: Boolean,
+        preserveLastTrack: Boolean,
     ) {
         renderMutex.withLock {
             if (!hasInstalledWidgets(context)) return@withLock
 
             val config = VibraWidgetStore.getConfig(context)
             if (!hasTrack) {
+                if (preserveLastTrack) {
+                    val previous = cachedSnapshot ?: VibraWidgetStore.getSnapshot(context)
+                    if (previous.hasTrack) {
+                        val paused = previous.copy(isPlaying = false)
+                        cachedSnapshot = paused
+                        VibraWidgetStore.saveSnapshot(context, paused)
+                        val artwork = VibraWidgetArtworkLoader.decodeCachedPath(paused.artPath)
+                        pushToAppWidgetManager(context, paused, config, artworkBitmap = artwork)
+                        return@withLock
+                    }
+                }
                 QueueWidget.current = WidgetQueue()
                 val idle = VibraWidgetSnapshot.Idle
                 cachedSnapshot = idle
-                VibraWidgetStore.saveSnapshot(context, idle)
+                VibraWidgetStore.clearPlaybackState(context)
                 pushToAppWidgetManager(context, idle, config, artworkBitmap = null)
                 return@withLock
             }
@@ -344,6 +552,7 @@ object VibraWidgetUpdater {
                     trackKey = resolved.trackKey,
                     title = title,
                     artist = artist,
+                    artistIds = artistIds,
                     isPlaying = isPlaying,
                     hasTrack = true,
                     artPath = resolved.artPath,
@@ -352,7 +561,7 @@ object VibraWidgetUpdater {
             val urls = queue.upcoming.mapNotNull { it.artwork }.toSet()
             QueueWidget.current = queue.copy(covers = QueueWidget.current.covers.filterKeys { it in urls })
             cachedSnapshot = snapshot
-            VibraWidgetStore.saveSnapshot(context, snapshot)
+            VibraWidgetStore.savePlaybackState(context, snapshot, if (persistQueue) queue else null)
             pushToAppWidgetManager(context, snapshot, config, resolved.artwork)
         }
     }

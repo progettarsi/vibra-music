@@ -277,6 +277,80 @@ class PlaybackHardeningTest {
     }
 
     @Test
+    fun resumptionSnapshotFilterDropsBlockedExplicitAndVideoItemsAndAdjustsIndex() {
+        val items =
+            listOf(
+                MediaMetadata(
+                    id = "s0",
+                    title = "Blocked",
+                    artists = listOf(MediaMetadata.Artist(id = "UC_bad", name = "Bad")),
+                    duration = 180,
+                ),
+                MediaMetadata(
+                    id = "s1",
+                    title = "Clean Current",
+                    artists = listOf(MediaMetadata.Artist(id = "UC_ok", name = "Good")),
+                    duration = 200,
+                ),
+                MediaMetadata(
+                    id = "s2",
+                    title = "Explicit",
+                    artists = listOf(MediaMetadata.Artist(id = "UC_ok", name = "Good")),
+                    duration = 210,
+                    explicit = true,
+                ),
+                MediaMetadata(
+                    id = "s3",
+                    title = "Video",
+                    artists = listOf(MediaMetadata.Artist(id = "UC_ok", name = "Good")),
+                    duration = 220,
+                    isMusicVideo = true,
+                ),
+            )
+        val snapshot =
+            ResumptionQueueSnapshot(
+                items = items,
+                startIndex = 1,
+                startPositionMs = 35_000L,
+                repeatMode = Player.REPEAT_MODE_ALL,
+                shuffleModeEnabled = false,
+            )
+
+        val keptCurrent =
+            PlaybackResumptionSnapshotMapper.filter(
+                snapshot = snapshot,
+                hideExplicit = true,
+                hideVideo = true,
+                blockedArtistIds = setOf("UC_bad"),
+            )
+        assertNotNull(keptCurrent)
+        assertEquals(listOf("s1"), keptCurrent!!.items.map { it.id })
+        assertEquals(0, keptCurrent.startIndex)
+        assertEquals(35_000L, keptCurrent.startPositionMs)
+
+        val filteredCurrent =
+            PlaybackResumptionSnapshotMapper.filter(
+                snapshot = snapshot.copy(startIndex = 0),
+                hideExplicit = true,
+                hideVideo = true,
+                blockedArtistIds = setOf("UC_bad"),
+            )
+        assertNotNull(filteredCurrent)
+        assertEquals(listOf("s1"), filteredCurrent!!.items.map { it.id })
+        assertEquals(0, filteredCurrent.startIndex)
+        assertEquals(0L, filteredCurrent.startPositionMs)
+
+        val allFiltered =
+            PlaybackResumptionSnapshotMapper.filter(
+                snapshot = snapshot,
+                hideExplicit = true,
+                hideVideo = true,
+                blockedArtistIds = setOf("UC_bad", "UC_ok"),
+            )
+        assertNull(allFiltered)
+    }
+
+    @Test
     fun microFadeControllerRespectsAudioDuckingAndRestoresVolumeDeterministically() =
         runBlocking {
             val testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)

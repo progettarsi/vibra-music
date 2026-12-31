@@ -73,6 +73,7 @@ data class VibraWidgetSnapshot(
     val trackKey: String? = null,
     val title: String = "",
     val artist: String = "",
+    val artistIds: List<String> = emptyList(),
     val isPlaying: Boolean = false,
     val hasTrack: Boolean = false,
     val artPath: String? = null,

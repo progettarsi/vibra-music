@@ -62,5 +62,6 @@ class ArtistBlockRepository
                     upsert(updated)
                 }
                 app.vibra.widget.VibraQuickPicksWidgetUpdater.onBlockedArtistsChanged(context)
+                app.vibra.widget.VibraWidgetUpdater.onBlockedArtistsChanged(context)
             }
     }
