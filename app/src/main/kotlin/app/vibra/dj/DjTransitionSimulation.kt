@@ -716,6 +716,7 @@ object TransitionCandidateSimulator {
         preferredArchetype: TransitionArchetype,
         outStructure: MusicalStructureProfile? = null,
         inStructure: MusicalStructureProfile? = null,
+        preferences: DjPreferenceBias = DjPreferenceBias.NEUTRAL,
     ): SimulationBreakdown {
         val vocalScore = computeVocalScore(plan, vocalReport, outProfile, outgoing)
         val phraseScore = computePhraseScore(plan, outgoing, incoming, safeInCueMs, naturalOutEndMs, preferredArchetype, outStructure, inStructure)
@@ -760,6 +761,7 @@ object TransitionCandidateSimulator {
             }
         }
 
+        val prefDelta = computePreferenceAdjustment(plan, safeInCueMs, preferences)
         val total =
             (
                 wVocal * vocalScore +
@@ -767,7 +769,8 @@ object TransitionCandidateSimulator {
                     wEnergy * energyScore +
                     wRhythm * rhythmScore +
                     wHarmonic * harmonicScore +
-                    wSpeed * speedScore
+                    wSpeed * speedScore +
+                    prefDelta
                 ).coerceIn(0f, 1f)
 
         return SimulationBreakdown(
@@ -779,6 +782,55 @@ object TransitionCandidateSimulator {
             harmonicScore = harmonicScore,
             speedScore = speedScore,
         )
+    }
+
+    /**
+     * Gentle, bounded (`[-0.08, +0.08]`) preference nudge learned locally from user habits (P3).
+     * Never overrides core vocal safety, confidence fallbacks, or explicit [AutoDjStyle] bounds.
+     */
+    private fun computePreferenceAdjustment(
+        plan: DjTransitionPlan,
+        safeInCueMs: Long,
+        preferences: DjPreferenceBias,
+    ): Float {
+        if (preferences.isNeutral) return 0f
+        var delta = 0f
+
+        val introSkippedMs = (plan.inStartMs - safeInCueMs).coerceAtLeast(0L)
+        if (preferences.introProtectionBias > 0.05f) {
+            if (introSkippedMs >= 3_000L) {
+                val frac = ((introSkippedMs - 2_000L) / 10_000f).coerceIn(0.35f, 1f)
+                delta -= 0.07f * preferences.introProtectionBias * frac
+            } else if (introSkippedMs <= 1_500L) {
+                delta += 0.03f * preferences.introProtectionBias
+            }
+        } else if (preferences.introProtectionBias < -0.05f && plan.dropAlignedCue) {
+            delta += 0.02f * (-preferences.introProtectionBias)
+        }
+
+        val maxShift = max(abs(plan.initialIncomingSpeed - 1f), abs(plan.outgoingTargetSpeed - 1f))
+        if (preferences.speedToleranceBias < -0.05f && maxShift >= 0.02f) {
+            delta -= 0.06f * (-preferences.speedToleranceBias) * (maxShift / 0.06f).coerceIn(0f, 1f)
+        } else if (preferences.speedToleranceBias > 0.10f && plan.beatMatched && maxShift >= 0.02f) {
+            delta += 0.02f * preferences.speedToleranceBias
+        }
+
+        val usedFx = plan.useEchoOut || plan.useVinylBrake || plan.useOutroLoop
+        if (usedFx) {
+            delta += 0.045f * preferences.fxAffinityBias
+        }
+
+        if (preferences.durationBias > 0.08f && plan.mixDurationMs >= 12_000L) {
+            delta += 0.035f * preferences.durationBias
+        } else if (preferences.durationBias < -0.08f) {
+            if (plan.mixDurationMs <= 9_000L) {
+                delta += 0.035f * (-preferences.durationBias)
+            } else if (plan.mixDurationMs >= 16_000L) {
+                delta -= 0.035f * (-preferences.durationBias)
+            }
+        }
+
+        return (delta * preferences.maturity).coerceIn(-0.08f, 0.08f)
     }
 
     private fun computeVocalScore(

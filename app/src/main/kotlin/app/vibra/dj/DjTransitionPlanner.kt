@@ -132,6 +132,10 @@ data class DjTransitionPlan(
     val incomingSection: MusicalSectionType? = null,
     /** Detected structural phrase length in bars (4, 8, 16, or 32). */
     val phraseLengthBars: Int = 4,
+    /** Coarse acoustic context bucket used for local listening-preference adaptation (P3). */
+    val acousticBucket: DjAcousticBucket = DjAcousticBucket.POP_URBAN,
+    /** Audible incoming intro skipped beyond `safeInCueMs` (0 when full intro is preserved). */
+    val introSkippedMs: Long = 0L,
 )
 
 /**
@@ -176,6 +180,8 @@ object DjTransitionPlanner {
         outgoing: TrackWindowAnalysis?,
         incoming: TrackWindowAnalysis?,
         style: AutoDjStyle = AutoDjStyle.DEFAULT,
+        preferences: DjPreferenceBias = DjPreferenceBias.NEUTRAL,
+        preferenceLookup: ((DjAcousticBucket) -> DjPreferenceBias)? = null,
     ): DjTransitionPlan? {
         if (outgoingDurationMs <= MIN_DJ_DURATION_MS + END_GUARD_MS * 2) return null
 
@@ -412,7 +418,16 @@ object DjTransitionPlanner {
                 hasRichContext = hasRichContext,
             )
 
-        val baseTargetMs = requestedDurationMs.coerceIn(MIN_DJ_DURATION_MS, MAX_DJ_DURATION_MS)
+        val acousticBucket = DjAcousticBucket.classify(outGrid?.bpm ?: inGrid?.bpm, combinedPerc, combinedBass)
+        val resolvedPreferences = preferenceLookup?.invoke(acousticBucket) ?: preferences
+        val prefDurationScale =
+            if (resolvedPreferences.isNeutral) {
+                1.0
+            } else {
+                (1.0 + resolvedPreferences.durationBias * resolvedPreferences.maturity * 0.15).coerceIn(0.85, 1.15)
+            }
+        val baseTargetMs =
+            (requestedDurationMs * prefDurationScale).roundToLong().coerceIn(MIN_DJ_DURATION_MS, MAX_DJ_DURATION_MS)
         val lockEarlyFadeBypass = rawStudioFade && !isNaturalFade && structuralExitUsed
 
         fun buildCandidate(
@@ -715,6 +730,7 @@ object DjTransitionPlanner {
                 preferredArchetype = primaryArchetype,
                 outStructure = outStructure,
                 inStructure = inStructure,
+                preferences = resolvedPreferences,
             )
 
         for (idx in 1 until candidates.size) {
@@ -737,6 +753,7 @@ object DjTransitionPlanner {
                     preferredArchetype = primaryArchetype,
                     outStructure = outStructure,
                     inStructure = inStructure,
+                    preferences = resolvedPreferences,
                 )
             val better =
                 breakdown.totalScore > bestBreakdown.totalScore + 0.002f ||
@@ -754,6 +771,8 @@ object DjTransitionPlanner {
             simulationScore = bestBreakdown.totalScore,
             candidatesEvaluated = candidates.size,
             vocalPocketUsed = bestCandidate.vocalReport.usesVocalPocket,
+            acousticBucket = acousticBucket,
+            introSkippedMs = (bestCandidate.plan.inStartMs - safeInCueMs).coerceAtLeast(0L),
         )
     }
 

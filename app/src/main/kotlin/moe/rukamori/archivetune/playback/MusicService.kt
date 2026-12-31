@@ -635,6 +635,15 @@ class MusicService :
     private var crossfadeEnabled = false
     @Volatile private var autoDjEnabled = false
     @Volatile private var autoDjStyle: app.vibra.dj.AutoDjStyle = app.vibra.dj.AutoDjStyle.DEFAULT
+    // Vibra: P3 local Auto DJ listening-preference store (dedicated filesDir file, never touches settings DataStore).
+    private val djPreferenceStore by lazy { app.vibra.dj.DjPreferenceStore(applicationContext, ioScope) }
+    private data class PendingDjOutcome(
+        val incomingMediaId: String,
+        val handoverPositionMs: Long,
+        val observation: app.vibra.dj.DjTransitionObservation,
+    )
+    private var activeDjObservation: app.vibra.dj.DjTransitionObservation? = null
+    private var pendingDjOutcome: PendingDjOutcome? = null
     private var userSkipSilenceEnabled = false
     private val transitionsEnabled: Boolean
         get() = crossfadeEnabled || autoDjEnabled
@@ -1693,8 +1702,9 @@ class MusicService :
             .collect(scope) { enabled ->
                 preferLocalFilesCached = enabled
             }
-        // Vibra: pre-warm per-track local playback overrides off the Main Thread.
+        // Vibra: pre-warm per-track local playback overrides and Auto DJ preferences off the Main Thread.
         ioScope.launch { localPlaybackOverrideStore.ensureLoaded() }
+        ioScope.launch { djPreferenceStore.ensureLoaded() }
         // Vibra: mark playback service active for official 4x2 & 2x2 widgets.
         app.vibra.widget.VibraWidgetUpdater.onServiceStarted()
 
@@ -3326,6 +3336,7 @@ class MusicService :
                                                 outgoing = outAnalysis,
                                                 incoming = inAnalysis,
                                                 style = activeStyle,
+                                                preferenceLookup = djPreferenceStore::biasFor,
                                             )
                                         val incomplete =
                                             outAnalysis == null || !outAnalysis.isCompleteWindow ||
@@ -3366,6 +3377,7 @@ class MusicService :
                                             outgoing = null,
                                             incoming = null,
                                             style = autoDjStyle,
+                                            preferenceLookup = djPreferenceStore::biasFor,
                                         )
                                     } else {
                                         null
@@ -3627,6 +3639,26 @@ class MusicService :
                 crossfadeBaseVolume = currentEffectivePlayerVolumeForMediaId(outgoingMediaId)
                 crossfadeIncomingBaseVolume = currentEffectivePlayerVolumeForMediaId(target.mediaId)
                 crossfadePlaybackRequested = player.playWhenReady
+                // Vibra: settle prior completed Auto DJ transition (including short tracks reaching their own outro)
+                // and snapshot this transition for P3 learning.
+                settlePendingDjOutcomeIfPlayed(forceCompleteForMediaId = outgoingMediaId)
+                activeDjObservation =
+                    if (djPlan != null && autoDjEnabled) {
+                        app.vibra.dj.DjTransitionObservation(
+                            bucket = djPlan.acousticBucket,
+                            mixDurationMs = djPlan.mixDurationMs,
+                            introSkippedMs = djPlan.introSkippedMs,
+                            maxSpeedShiftPct =
+                                maxOf(
+                                    kotlin.math.abs(djPlan.initialIncomingSpeed - 1f),
+                                    kotlin.math.abs(djPlan.outgoingTargetSpeed - 1f),
+                                ),
+                            usedClubFx = djPlan.useEchoOut || djPlan.useVinylBrake || djPlan.useOutroLoop,
+                            dropAlignedCue = djPlan.dropAlignedCue,
+                        )
+                    } else {
+                        null
+                    }
 
                 val outDeckIdx = dualDeckPlayer.activeDeckIndex
                 val inDeckIdx = dualDeckPlayer.standbyDeckIndex
@@ -3970,6 +4002,16 @@ class MusicService :
                     inDsp.requestDryBypass(normalizationGain = finalInNorm)
                     isCrossfading = false
                     crossfadeProgress = 0f
+                    // Vibra: defer positive P3 outcome until listener actually plays past the post-handover window.
+                    activeDjObservation?.let { obs ->
+                        pendingDjOutcome =
+                            PendingDjOutcome(
+                                incomingMediaId = target.mediaId,
+                                handoverPositionMs = player.currentPosition.coerceAtLeast(0L),
+                                observation = obs,
+                            )
+                    }
+                    activeDjObservation = null
                     if (emitAutoDjVisual) {
                         autoDjTransition.value =
                             autoDjTransition.value.copy(
@@ -4015,6 +4057,7 @@ class MusicService :
                     // single-deck so Resume never wakes up with frozen intermediate mix gains.
                     isCrossfading = false
                     crossfadeProgress = 0f
+                    activeDjObservation = null
                     val currentVisual = autoDjTransition.value
                     autoDjTransition.value =
                         if (currentVisual.active) {
@@ -4046,6 +4089,8 @@ class MusicService :
             }
 
             is app.vibra.dj.playback.DualDeckAction.InstantSmartCommit -> {
+                // Vibra: user tapped Next mid-mix during PRE_COMMIT_MIX -> record P3 hint before clearing state.
+                recordMidMixSkipIfActive()
                 crossfadeJob?.cancel()
                 crossfadeJob = null
                 instantSmartCommitJob?.cancel()
@@ -4114,6 +4159,8 @@ class MusicService :
             }
 
             is app.vibra.dj.playback.DualDeckAction.FadeOutStandbyAndRearm -> {
+                // Vibra: user sought/skipped back during PRE_COMMIT_MIX -> record P3 mid-mix hint.
+                recordMidMixSkipIfActive()
                 crossfadeJob?.cancel()
                 crossfadeJob = null
                 instantSmartCommitJob?.cancel()
@@ -4146,6 +4193,8 @@ class MusicService :
             }
 
             is app.vibra.dj.playback.DualDeckAction.FadeOutStandbyAndAbort -> {
+                // Vibra: user jumped away during PRE_COMMIT_MIX -> record P3 mid-mix hint.
+                recordMidMixSkipIfActive()
                 crossfadeJob?.cancel()
                 crossfadeJob = null
                 instantSmartCommitJob?.cancel()
@@ -4176,6 +4225,28 @@ class MusicService :
             is app.vibra.dj.playback.DualDeckAction.FadeOutExitingAndSeekActive,
             is app.vibra.dj.playback.DualDeckAction.PauseActiveAndFadeOutExiting,
             -> {
+                // Vibra: during POST_COMMIT_TAIL, Track B is already active. Distinguish pause from rewind/skip.
+                val tailObs = activeDjObservation
+                activeDjObservation = null
+                if (tailObs != null) {
+                    if (action is app.vibra.dj.playback.DualDeckAction.PauseActiveAndFadeOutExiting) {
+                        val activeId = player.currentMediaItem?.mediaId
+                        if (activeId != null) {
+                            pendingDjOutcome =
+                                PendingDjOutcome(
+                                    incomingMediaId = activeId,
+                                    handoverPositionMs = player.currentPosition.coerceAtLeast(0L),
+                                    observation = tailObs,
+                                )
+                        }
+                    } else if (positionMs != null && positionMs <= 2_500L && tailObs.introSkippedMs >= 3_000L &&
+                        (targetIndex == null || targetIndex == player.currentMediaItemIndex)
+                    ) {
+                        djPreferenceStore.record(tailObs, app.vibra.dj.DjTransitionOutcome.INTRO_REWIND)
+                    } else if (crossfadeProgress in 0.08f..0.95f) {
+                        djPreferenceStore.record(tailObs, app.vibra.dj.DjTransitionOutcome.SKIPPED_DURING_MIX)
+                    }
+                }
                 crossfadeJob?.cancel()
                 crossfadeJob = null
                 instantSmartCommitJob?.cancel()
@@ -4435,6 +4506,7 @@ class MusicService :
         crossfadeIncomingBaseVolume = 1f
         crossfadePlaybackRequested = false
         activeTransitionTarget = null
+        activeDjObservation = null
         djTransitionBus.compensationActive = false
         deckDspProcessors[0].requestDryBypass()
         deckDspProcessors[1].requestDryBypass()
@@ -6288,6 +6360,18 @@ class MusicService :
         reason: Int,
     ) {
         super.onMediaItemTransition(mediaItem, reason)
+        // Vibra: settle or clear pending P3 outcome when queue changes or auto-advances.
+        val nextId = mediaItem?.mediaId
+        val pendingOnTransition = pendingDjOutcome
+        if (pendingOnTransition != null && nextId != pendingOnTransition.incomingMediaId) {
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                pendingDjOutcome = null
+                djPreferenceStore.record(pendingOnTransition.observation, app.vibra.dj.DjTransitionOutcome.COMPLETED)
+            } else {
+                // Queue replaced (e.g. playQueue()) or manual jump without discontinuity: never leak stale outcome.
+                pendingDjOutcome = null
+            }
+        }
         signalPlaybackFadeStateChanged()
         if (microFadeController.isFadingOutToPauseOrStop) {
             val wasStop = microFadeController.phase == app.vibra.playback.AudioFadePhase.FADING_OUT_TO_STOP
@@ -6485,6 +6569,8 @@ class MusicService :
             }
             if (playbackState == Player.STATE_ENDED) {
                 persistCurrentPodcastProgress(forceCompleted = true)
+                // Vibra: settle pending P3 outcome when the last track in a queue finishes naturally.
+                settlePendingDjOutcomeIfPlayed(forceCompleteForMediaId = player.currentMediaItem?.mediaId)
             } else {
                 persistCurrentPodcastProgress(forceCompleted = false)
             }
@@ -6906,10 +6992,88 @@ class MusicService :
             persistCurrentPodcastProgress(forceCompleted = false)
         }
         if (isSeekDiscontinuity && isCrossfading && instantSmartCommitJob?.isActive != true) {
+            // Vibra: P3 observe mid-mix skip/seek abort as a soft negative hint.
+            recordMidMixSkipIfActive()
             cancelCrossfade(resetVolume = true, resetPauseAtEnd = true)
+        } else if (isSeekDiscontinuity) {
+            // Vibra: P3 observe intro rewind (< 2.5 s) or immediate post-transition skip.
+            observePostTransitionSeek(oldPosition, newPosition)
+        } else if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+            settlePendingDjOutcomeIfPlayed(forceCompleteForMediaId = oldPosition.mediaItem?.mediaId)
         }
         if (!isCrossfading) {
             scheduleCrossfade()
+        }
+    }
+
+    private fun recordMidMixSkipIfActive() {
+        val obs = activeDjObservation ?: return
+        activeDjObservation = null
+        if (crossfadeProgress in 0.08f..0.95f) {
+            djPreferenceStore.record(obs, app.vibra.dj.DjTransitionOutcome.SKIPPED_DURING_MIX)
+        }
+    }
+
+    private fun settlePendingDjOutcomeIfPlayed(
+        forceCompleteForMediaId: String? = null,
+    ) {
+        val pending = pendingDjOutcome ?: return
+        val currentId = if (::player.isInitialized) player.currentMediaItem?.mediaId else null
+        if (forceCompleteForMediaId != null && forceCompleteForMediaId == pending.incomingMediaId) {
+            pendingDjOutcome = null
+            djPreferenceStore.record(pending.observation, app.vibra.dj.DjTransitionOutcome.COMPLETED)
+            return
+        }
+        if (currentId != pending.incomingMediaId) {
+            // Unrelated track is now playing: discard abandoned outcome instead of falsely completing it.
+            pendingDjOutcome = null
+            return
+        }
+        val playedMs = (player.currentPosition - pending.handoverPositionMs).coerceAtLeast(0L)
+        if (playedMs >= 10_000L) {
+            pendingDjOutcome = null
+            djPreferenceStore.record(pending.observation, app.vibra.dj.DjTransitionOutcome.COMPLETED)
+        }
+    }
+
+    private fun observePostTransitionSeek(
+        oldPosition: Player.PositionInfo,
+        newPosition: Player.PositionInfo,
+    ) {
+        val pending = pendingDjOutcome ?: return
+        val oldId = oldPosition.mediaItem?.mediaId
+        val newId = newPosition.mediaItem?.mediaId
+        val playedMs = (oldPosition.positionMs - pending.handoverPositionMs).coerceAtLeast(0L)
+        when {
+            oldId == pending.incomingMediaId &&
+                newId == pending.incomingMediaId &&
+                playedMs <= 14_000L &&
+                oldPosition.positionMs >= 3_500L &&
+                newPosition.positionMs <= 2_500L &&
+                pending.observation.introSkippedMs >= 3_000L -> {
+                pendingDjOutcome = null
+                djPreferenceStore.record(pending.observation, app.vibra.dj.DjTransitionOutcome.INTRO_REWIND)
+            }
+
+            oldId == pending.incomingMediaId && newId != pending.incomingMediaId -> {
+                pendingDjOutcome = null
+                when {
+                    playedMs <= 8_000L ->
+                        djPreferenceStore.record(pending.observation, app.vibra.dj.DjTransitionOutcome.SKIPPED_RIGHT_AFTER)
+                    playedMs >= 10_000L ->
+                        djPreferenceStore.record(pending.observation, app.vibra.dj.DjTransitionOutcome.COMPLETED)
+                    // 8..10 s abandon: neutral discard, never leaks onto subsequent tracks.
+                }
+            }
+
+            oldId != pending.incomingMediaId && newId != pending.incomingMediaId -> {
+                pendingDjOutcome = null
+            }
+
+            playedMs >= 10_000L -> {
+                pendingDjOutcome = null
+                djPreferenceStore.record(pending.observation, app.vibra.dj.DjTransitionOutcome.COMPLETED)
+            }
         }
     }
 
@@ -8281,6 +8445,9 @@ class MusicService :
         algoAudioAnalysisJob = null
         algo.steering.djCompatibilityLookup = null
         algo.steering.djPlaylistLookahead = null
+        // Vibra: settle and flush any pending P3 preference state off the Main Thread.
+        settlePendingDjOutcomeIfPlayed()
+        djPreferenceStore.flushOnShutdown()
         audioRouteRecoveryJob?.cancel()
         if (audioDeviceCallbackRegistered) {
             audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
