@@ -633,8 +633,8 @@ class MusicService :
     private val _activePlaybackQuality = MutableStateFlow<app.vibra.playback.ActivePlaybackQualityState?>(null)
     val activePlaybackQuality: StateFlow<app.vibra.playback.ActivePlaybackQualityState?> = _activePlaybackQuality.asStateFlow()
     private var crossfadeEnabled = false
-    private var autoDjEnabled = false
-    private var autoDjStyle: app.vibra.dj.AutoDjStyle = app.vibra.dj.AutoDjStyle.DEFAULT
+    @Volatile private var autoDjEnabled = false
+    @Volatile private var autoDjStyle: app.vibra.dj.AutoDjStyle = app.vibra.dj.AutoDjStyle.DEFAULT
     private var userSkipSilenceEnabled = false
     private val transitionsEnabled: Boolean
         get() = crossfadeEnabled || autoDjEnabled
@@ -1723,6 +1723,29 @@ class MusicService :
                 val profiles = database.dj.getBatch(ids)
                 val anchor = profiles.firstOrNull { it.mediaId == anchorMediaId }
                 app.vibra.dj.DjCompatibilityScorer.scoreBatch(anchor, profiles)
+            }
+        }
+        // Vibra: P2 multi-step playlist lookahead (3-5 tracks) using pre-cached Room DJ profiles.
+        algo.steering.djPlaylistLookahead = { anchorMediaId, previousArtists, candidates ->
+            if (!autoDjEnabled || candidates.size < app.vibra.dj.DjPlaylistLookahead.MIN_HORIZON) {
+                null
+            } else {
+                val poolIds =
+                    candidates
+                        .take(app.vibra.dj.DjPlaylistLookahead.DEFAULT_POOL_SIZE)
+                        .map { it.mediaId }
+                val ids = (listOf(anchorMediaId) + poolIds).distinct()
+                val profiles = database.dj.getBatch(ids)
+                val byId = profiles.associateBy { it.mediaId }
+                val plan =
+                    app.vibra.dj.DjPlaylistLookahead.planIndices(
+                        anchorProfile = byId[anchorMediaId],
+                        previousArtists = previousArtists,
+                        candidates = candidates,
+                        profilesById = byId,
+                        style = autoDjStyle,
+                    )
+                plan.orderedIndices.takeIf { plan.improved }
             }
         }
         player.addListener(this@MusicService)
@@ -8257,6 +8280,7 @@ class MusicService :
         algoAudioAnalysisJob?.cancel()
         algoAudioAnalysisJob = null
         algo.steering.djCompatibilityLookup = null
+        algo.steering.djPlaylistLookahead = null
         audioRouteRecoveryJob?.cancel()
         if (audioDeviceCallbackRegistered) {
             audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)

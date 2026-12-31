@@ -28,6 +28,7 @@ import app.vibra.playback.lazyMediaItems
 import app.vibra.playback.metadataAt
 import java.util.IdentityHashMap
 import java.util.Random
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,6 +55,20 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
      */
     @Volatile
     var djCompatibilityLookup: (suspend (anchorMediaId: String, candidateIds: List<String>) -> Map<String, Double>)? = null
+
+    /**
+     * Optional P2 multi-step Auto DJ playlist lookahead (3–5 upcoming tracks) using cached Room
+     * `dj_track_profile` rows (`< 1 ms`, zero audio decode). Returns a strict permutation of
+     * `candidates.indices`, or `null` when unchanged/disabled.
+     */
+    @Volatile
+    var djPlaylistLookahead: (
+        suspend (
+            anchorMediaId: String,
+            previousArtists: List<String>,
+            candidates: List<app.vibra.dj.LookaheadCandidate>,
+        ) -> List<Int>?
+    )? = null
 
     /**
      * Curates the songs YouTube proposes for a radio. [queued] are the ids already in the queue, so
@@ -115,7 +130,7 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
                         extras[index].second
                     }
                 val explore = engine.profile.exploreFor(bucket)
-                val result =
+                val rawResult =
                     curate(
                         page = page,
                         extras = own,
@@ -124,6 +139,12 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
                         session = session,
                         freshShare = freshShare(appetite),
                         mode = mode,
+                    )
+                val result =
+                    applyDjLookahead(
+                        anchorId = seed?.id,
+                        previousArtists = seed?.artists?.mapNotNull { it.id }.orEmpty(),
+                        arranged = rawResult,
                     )
                 engine.pool.markServed(result.filter { it.candidate.extra }.map { it.id }, now)
                 engine.profile.noteServed(result.map { it.id }, now)
@@ -190,25 +211,40 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
                         targetBpm = engine.profile.preferredBpm(bucket),
                         mode = engine.currentMode,
                     )
-                val djBonuses =
-                    if (anchorId != null) {
-                        runCatching { djCompatibilityLookup?.invoke(anchorId, songs.map { it.id }) }.getOrNull().orEmpty()
-                    } else {
-                        emptyMap()
-                    }
                 val rawScored = scoreAll(songs, features, engine.profile, session, context)
-                val scored =
-                    if (djBonuses.isEmpty()) {
-                        rawScored
-                    } else {
-                        rawScored.map { item ->
-                            val bonus = djBonuses[item.id]?.coerceIn(0.0, 0.10) ?: 0.0
-                            if (bonus > 0.0) item.copy(score = item.score + bonus) else item
-                        }
-                    }
                 val uidOf = IdentityHashMap<Scored, Long>()
-                scored.forEachIndexed { index, item -> uidOf[item] = eligible[index].uid }
-                rerank(scored, before).map { uidOf.getValue(it) }
+                val lookahead = djPlaylistLookahead
+                val finalOrdered =
+                    if (lookahead != null && anchorId != null) {
+                        rawScored.forEachIndexed { index, item -> uidOf[item] = eligible[index].uid }
+                        val arranged = rerank(rawScored, before)
+                        applyDjLookahead(anchorId, before, arranged)
+                    } else {
+                        val djBonuses =
+                            if (anchorId != null) {
+                                try {
+                                    djCompatibilityLookup?.invoke(anchorId, songs.map { it.id }).orEmpty()
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Throwable) {
+                                    emptyMap()
+                                }
+                            } else {
+                                emptyMap()
+                            }
+                        val scored =
+                            if (djBonuses.isEmpty()) {
+                                rawScored
+                            } else {
+                                rawScored.map { item ->
+                                    val bonus = djBonuses[item.id]?.coerceIn(0.0, 0.10) ?: 0.0
+                                    if (bonus > 0.0) item.copy(score = item.score + bonus) else item
+                                }
+                            }
+                        scored.forEachIndexed { index, item -> uidOf[item] = eligible[index].uid }
+                        rerank(scored, before)
+                    }
+                finalOrdered.map { uidOf.getValue(it) }
             }
         val current = eligible.map { it.uid }
         // Re-ordering makes the player drop what it had buffered ahead, so a change that only
@@ -216,6 +252,39 @@ class QueueSteering internal constructor(private val engine: AlgoEngine) {
         if (order.take(AlgoTuning.RERANK_HEAD) == current.take(AlgoTuning.RERANK_HEAD)) return
         if (!canApply()) return
         player.reorderUpcoming(revision, order)
+    }
+
+    private suspend fun applyDjLookahead(
+        anchorId: String?,
+        previousArtists: List<String>,
+        arranged: List<Scored>,
+    ): List<Scored> {
+        val lookahead = djPlaylistLookahead ?: return arranged
+        if (anchorId == null || arranged.size < app.vibra.dj.DjPlaylistLookahead.MIN_HORIZON) return arranged
+        val candidates =
+            arranged.map { item ->
+                app.vibra.dj.LookaheadCandidate(
+                    mediaId = item.id,
+                    baseScore = item.score,
+                    artistIds = item.candidate.artistIds,
+                    discovery = item.discovery,
+                )
+            }
+        val indices =
+            try {
+                lookahead(anchorId, previousArtists, candidates)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            } ?: return arranged
+        if (indices.size != arranged.size) return arranged
+        val seen = BooleanArray(arranged.size)
+        for (idx in indices) {
+            if (idx !in arranged.indices || seen[idx]) return arranged
+            seen[idx] = true
+        }
+        return List(indices.size) { arranged[indices[it]] }
     }
 
     /**
