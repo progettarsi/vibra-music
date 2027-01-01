@@ -65,6 +65,21 @@ internal class FakeSpotifySyncStore : SpotifySyncStore {
             playlistLinks.filter { it.accountId == accountId && !it.unlinkedByUser }.map { it.localPlaylistId }.distinct()
         }
 
+    override suspend fun allActiveLinkedLocalPlaylistIds(): List<String> =
+        synchronized(this) {
+            playlistLinks.filter { !it.unlinkedByUser }.map { it.localPlaylistId }.distinct()
+        }
+
+    override suspend fun unlinkedLocalPlaylistIds(accountId: String): List<String> =
+        synchronized(this) {
+            playlistLinks.filter { it.accountId == accountId && it.unlinkedByUser }.map { it.localPlaylistId }.distinct()
+        }
+
+    override suspend fun hasAnyActivePlaylistLinkForLocal(localPlaylistId: String): Boolean =
+        synchronized(this) {
+            playlistLinks.any { it.localPlaylistId == localPlaylistId && !it.unlinkedByUser }
+        }
+
     override suspend fun stalePlaylistLinks(accountId: String, syncId: Long): List<SpotifyPlaylistLink> =
         synchronized(this) {
             playlistLinks.filter { it.accountId == accountId && !it.unlinkedByUser && it.lastSeenSyncId < syncId }
@@ -127,6 +142,11 @@ internal class FakeSpotifySyncStore : SpotifySyncStore {
     override suspend fun remoteStateByLocalId(accountId: String, kind: String, localId: String): SpotifyRemoteState? =
         synchronized(this) {
             remoteStates.firstOrNull { it.accountId == accountId && it.kind == kind && it.localId == localId }
+        }
+
+    override suspend fun hasAnyRemoteStateForLocal(kind: String, localId: String): Boolean =
+        synchronized(this) {
+            remoteStates.any { it.kind == kind && it.localId == localId }
         }
 
     override suspend fun deleteRemoteState(accountId: String, kind: String, parentId: String, remoteKey: String) {
@@ -412,8 +432,19 @@ internal class FakeSpotifySyncStore : SpotifySyncStore {
     override suspend fun spotifyImportedIds(kind: String): List<String> =
         synchronized(this) { spotifyImports.filter { it.kind == kind }.map { it.localId } }
 
+    override suspend fun spotifyImportedIdsForAccount(accountId: String, kind: String): List<String> =
+        synchronized(this) { spotifyImports.filter { it.accountId == accountId && it.kind == kind }.map { it.localId }.distinct() }
+
+    override suspend fun hasAnySpotifyImportForLocal(kind: String, localId: String): Boolean =
+        synchronized(this) { spotifyImports.any { it.kind == kind && it.localId == localId } }
+
     override suspend fun spotifyImportValue(kind: String, sourceId: String): String? =
         synchronized(this) { spotifyImports.firstOrNull { it.kind == kind && it.sourceId == sourceId }?.localId }
+
+    override suspend fun spotifyImportValueForAccount(accountId: String, kind: String, sourceId: String): String? =
+        synchronized(this) {
+            spotifyImports.firstOrNull { it.accountId == accountId && it.kind == kind && it.sourceId == sourceId }?.localId
+        }
 
     override suspend fun saveSpotifyImport(entry: SpotifyImportMap) {
         synchronized(this) {
@@ -426,8 +457,16 @@ internal class FakeSpotifySyncStore : SpotifySyncStore {
         synchronized(this) { spotifyImports.removeAll { it.kind == kind && it.localId == localId } }
     }
 
+    override suspend fun deleteSpotifyImportForAccount(accountId: String, kind: String, localId: String) {
+        synchronized(this) { spotifyImports.removeAll { it.accountId == accountId && it.kind == kind && it.localId == localId } }
+    }
+
     override suspend fun deleteSpotifyImportBySource(kind: String, sourceId: String) {
         synchronized(this) { spotifyImports.removeAll { it.kind == kind && it.sourceId == sourceId } }
+    }
+
+    override suspend fun deleteSpotifyImportBySourceForAccount(accountId: String, kind: String, sourceId: String) {
+        synchronized(this) { spotifyImports.removeAll { it.accountId == accountId && it.kind == kind && it.sourceId == sourceId } }
     }
 
     override suspend fun clearSpotifyTopAlgo() {}

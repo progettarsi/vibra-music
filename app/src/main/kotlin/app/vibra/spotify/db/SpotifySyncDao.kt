@@ -30,6 +30,15 @@ interface SpotifySyncDao {
     @Query("SELECT DISTINCT localPlaylistId FROM spotify_playlist_link WHERE accountId = :accountId AND unlinkedByUser = 0")
     suspend fun activeLinkedLocalPlaylistIds(accountId: String): List<String>
 
+    @Query("SELECT DISTINCT localPlaylistId FROM spotify_playlist_link WHERE unlinkedByUser = 0")
+    suspend fun allActiveLinkedLocalPlaylistIds(): List<String>
+
+    @Query("SELECT DISTINCT localPlaylistId FROM spotify_playlist_link WHERE accountId = :accountId AND unlinkedByUser = 1")
+    suspend fun unlinkedLocalPlaylistIds(accountId: String): List<String>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM spotify_playlist_link WHERE localPlaylistId = :localPlaylistId AND unlinkedByUser = 0)")
+    suspend fun hasAnyActivePlaylistLinkForLocal(localPlaylistId: String): Boolean
+
     @Query("SELECT DISTINCT spotifyPlaylistId FROM spotify_playlist_link WHERE accountId = :accountId AND unlinkedByUser = 0")
     fun observeLinkedSpotifyPlaylistIds(accountId: String): Flow<List<String>>
 

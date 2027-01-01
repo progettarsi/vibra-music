@@ -385,6 +385,7 @@ abstract class InternalDatabase : RoomDatabase() {
                 runCatching { db.openHelper.writableDatabase }.getOrElse { openError ->
                     Log.e(TAG, "Database still failed to open after schema repair=$repaired, recreating database", openError)
                     runCatching { db.close() }
+                    runCatching { SchemaTools.backupUnopenableDatabase(context = context, name = DB_NAME) }
                     runCatching { context.deleteDatabase(DB_NAME) }
                     db = build()
                     db.openHelper.writableDatabase
@@ -591,20 +592,44 @@ private class UniversalMigration(
     }
 }
 
-private object SchemaTools {
+internal object SchemaTools {
     private val IGNORED_TABLES = setOf("android_metadata", "room_master_table", "sqlite_sequence")
+    private val CREATE_TABLE_HEADER =
+        Regex(
+            """^(\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?)(?:`([^`]+)`|"([^"]+)"|\[([^\]]+)]|([^\s(]+))""",
+            RegexOption.IGNORE_CASE,
+        )
+
+    fun backupUnopenableDatabase(
+        context: Context,
+        name: String,
+    ) {
+        val target = resolveDatabaseFile(context, name)
+        if (!target.exists()) return
+        val backup = File(target.parentFile, "${target.name}.corrupt.bak")
+        deleteSqliteSidecars(backup)
+        backup.delete()
+        copySqliteFileWithSidecars(target, backup)
+    }
 
     fun repairDatabaseFile(
         context: Context,
         name: String,
     ) {
+        val target = resolveDatabaseFile(context, name)
+        if (!target.exists()) return
+        val tempFile = File(target.parentFile, "${target.name}.repair.tmp")
+        deleteSqliteSidecars(tempFile)
+        tempFile.delete()
+        copySqliteFileWithSidecars(target, tempFile)
+
         val expectedDb = Room.inMemoryDatabaseBuilder(context, InternalDatabase::class.java).build()
         val fileHelper =
             FrameworkSQLiteOpenHelperFactory()
                 .create(
                     SupportSQLiteOpenHelper.Configuration
                         .builder(context)
-                        .name(name)
+                        .name(tempFile.absolutePath)
                         .callback(
                             object : SupportSQLiteOpenHelper.Callback(CURRENT_VERSION) {
                                 override fun onCreate(db: SupportSQLiteDatabase) = Unit
@@ -624,6 +649,7 @@ private object SchemaTools {
                         ).build(),
                 )
 
+        var repaired = false
         try {
             val expected = expectedDb.openHelper.writableDatabase
             val identityHash = readIdentityHash(expected)
@@ -633,9 +659,32 @@ private object SchemaTools {
             if (identityHash != null) {
                 updateIdentityHash(db = db, identityHash = identityHash)
             }
+            db.query("PRAGMA integrity_check").use { cursor ->
+                check(cursor.moveToFirst() && cursor.getString(0).equals("ok", ignoreCase = true)) {
+                    "Repaired database failed integrity_check"
+                }
+            }
+            runCatching { db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
+            repaired = true
         } finally {
             runCatching { fileHelper.close() }
             runCatching { expectedDb.close() }
+            if (!repaired) {
+                deleteSqliteSidecars(tempFile)
+                tempFile.delete()
+            }
+        }
+
+        // Swap repaired copy into place only after full verification and clean WAL flush succeeded.
+        val tempWal = File("${tempFile.path}-wal")
+        check(!tempWal.exists() || tempWal.length() == 0L) {
+            "Repaired database still has uncheckpointed WAL frames"
+        }
+        deleteSqliteSidecars(target)
+        deleteSqliteSidecars(tempFile)
+        if (!tempFile.renameTo(target)) {
+            tempFile.copyTo(target, overwrite = true)
+            tempFile.delete()
         }
     }
 
@@ -651,18 +700,46 @@ private object SchemaTools {
         val expectedTriggers = expectedMaster.filter { it.type == "trigger" && it.sql != null }
 
         db.execSQL("PRAGMA foreign_keys=OFF")
-        dropNonTableObjects(db)
-        // Vibra: deduplicate browseId before recreating the UNIQUE index declared on PlaylistEntity.
-        cleanupDuplicatePlaylists(db)
+        try {
+            dropNonTableObjects(db)
+            // Vibra: deduplicate browseId before recreating the UNIQUE index declared on PlaylistEntity.
+            cleanupDuplicatePlaylists(db)
 
-        expectedTables.forEach { table ->
-            ensureTableSchema(db = db, expectedDb = expectedDb, table = table, expectedIndices = expectedIndices)
+            expectedTables.forEach { table ->
+                ensureTableSchema(db = db, expectedDb = expectedDb, table = table, expectedIndices = expectedIndices)
+            }
+
+            expectedViews.forEach { db.execSQL(it.sql!!) }
+            expectedTriggers.forEach { db.execSQL(it.sql!!) }
+
+            verifyForeignKeyTargets(db, expectedTables.map { it.name })
+        } finally {
+            runCatching { db.execSQL("PRAGMA foreign_keys=ON") }
         }
+    }
 
-        expectedViews.forEach { db.execSQL(it.sql!!) }
-        expectedTriggers.forEach { db.execSQL(it.sql!!) }
+    private fun resolveDatabaseFile(
+        context: Context,
+        name: String,
+    ): File = File(name).let { if (it.isAbsolute) it else context.getDatabasePath(name) }
 
-        db.execSQL("PRAGMA foreign_keys=ON")
+    private fun copySqliteFileWithSidecars(
+        source: File,
+        dest: File,
+    ) {
+        source.copyTo(dest, overwrite = true)
+        for (suffix in listOf("-wal", "-shm", "-journal")) {
+            val sidecar = File(source.path + suffix)
+            if (sidecar.exists()) {
+                sidecar.copyTo(File(dest.path + suffix), overwrite = true)
+            }
+        }
+    }
+
+    private fun deleteSqliteSidecars(base: File) {
+        for (suffix in listOf("-wal", "-shm", "-journal")) {
+            File(base.path + suffix).delete()
+        }
     }
 
     private fun readIdentityHash(db: SupportSQLiteDatabase): String? =
@@ -701,14 +778,19 @@ private object SchemaTools {
         }
 
         val actualColumns = readColumns(db, table.name)
-        if (!schemaMismatch(expectedColumns, actualColumns)) {
+        val expectedForeignKeys = readForeignKeys(expectedDb, table.name)
+        val actualForeignKeys = readForeignKeys(db, table.name)
+        if (!schemaMismatch(expectedColumns, actualColumns) && expectedForeignKeys == actualForeignKeys) {
             expectedIndices.filter { it.tblName == table.name }.forEach { db.execSQL(it.sql!!) }
             return
         }
 
-        val oldTable = "_old_${table.name}"
-        db.execSQL("ALTER TABLE `${table.name}` RENAME TO `$oldTable`")
-        db.execSQL(table.sql!!)
+        // Vibra: create temporary target table first instead of renaming the live table to `_old_*`,
+        // because SQLite 3.26+ rewrites child FOREIGN KEY references on ALTER TABLE RENAME even with
+        // PRAGMA foreign_keys=OFF. Dropping the old table then renaming `_new_*` keeps child FKs intact.
+        val tempTable = "_new_${table.name}"
+        db.execSQL("DROP TABLE IF EXISTS `$tempTable`")
+        db.execSQL(rewriteCreateTableName(table.sql!!, tempTable))
 
         val expectedOrdered = expectedColumns.values.sortedBy { it.cid }
         val insertColumns = expectedOrdered.joinToString(",") { "`${it.name}`" }
@@ -723,8 +805,9 @@ private object SchemaTools {
                 }
             }
 
-        db.execSQL("INSERT INTO `${table.name}` ($insertColumns) SELECT $selectExpr FROM `$oldTable`")
-        db.execSQL("DROP TABLE `$oldTable`")
+        db.execSQL("INSERT INTO `$tempTable` ($insertColumns) SELECT $selectExpr FROM `${table.name}`")
+        db.execSQL("DROP TABLE `${table.name}`")
+        db.execSQL("ALTER TABLE `$tempTable` RENAME TO `${table.name}`")
         expectedIndices.filter { it.tblName == table.name }.forEach { db.execSQL(it.sql!!) }
 
         if (table.sql
@@ -782,6 +865,71 @@ private object SchemaTools {
             if (ed != ad) return true
         }
         return false
+    }
+
+    private fun rewriteCreateTableName(
+        sql: String,
+        newTableName: String,
+    ): String {
+        val match = CREATE_TABLE_HEADER.find(sql) ?: error("Unexpected CREATE TABLE DDL: $sql")
+        return sql.replaceRange(match.range, "${match.groupValues[1]}`$newTableName`")
+    }
+
+    private fun readForeignKeys(
+        db: SupportSQLiteDatabase,
+        table: String,
+    ): Set<ForeignKeySpec> {
+        val grouped = linkedMapOf<Int, MutableList<ForeignKeyRow>>()
+        db.query("PRAGMA foreign_key_list(`$table`)").use { cursor ->
+            val idIdx = cursor.getColumnIndex("id")
+            val seqIdx = cursor.getColumnIndex("seq")
+            val tblIdx = cursor.getColumnIndex("table")
+            val fromIdx = cursor.getColumnIndex("from")
+            val toIdx = cursor.getColumnIndex("to")
+            val onUpdateIdx = cursor.getColumnIndex("on_update")
+            val onDeleteIdx = cursor.getColumnIndex("on_delete")
+            while (cursor.moveToNext()) {
+                val id = cursor.getInt(idIdx)
+                grouped.getOrPut(id) { mutableListOf() }.add(
+                    ForeignKeyRow(
+                        seq = cursor.getInt(seqIdx),
+                        targetTable = cursor.getString(tblIdx).lowercase(),
+                        fromCol = cursor.getString(fromIdx).lowercase(),
+                        toCol = if (cursor.isNull(toIdx)) "" else cursor.getString(toIdx).lowercase(),
+                        onUpdate = cursor.getString(onUpdateIdx).uppercase(),
+                        onDelete = cursor.getString(onDeleteIdx).uppercase(),
+                    ),
+                )
+            }
+        }
+        return grouped.values.mapTo(linkedSetOf()) { rows ->
+            val ordered = rows.sortedBy { it.seq }
+            val first = ordered.first()
+            ForeignKeySpec(
+                targetTable = first.targetTable,
+                fromColumns = ordered.map { it.fromCol },
+                toColumns = ordered.map { it.toCol },
+                onUpdate = first.onUpdate,
+                onDelete = first.onDelete,
+            )
+        }
+    }
+
+    private fun verifyForeignKeyTargets(
+        db: SupportSQLiteDatabase,
+        tableNames: List<String>,
+    ) {
+        val existingTables =
+            readMasterEntries(db)
+                .filter { it.type == "table" }
+                .mapTo(hashSetOf()) { it.name.lowercase() }
+        for (tableName in tableNames) {
+            for (fk in readForeignKeys(db, tableName)) {
+                check(fk.targetTable in existingTables) {
+                    "Foreign key on $tableName references missing table ${fk.targetTable}"
+                }
+            }
+        }
     }
 
     private fun normalizeType(type: String?): String = (type ?: "").trim().uppercase().substringBefore(' ')
@@ -843,6 +991,23 @@ private object SchemaTools {
         val name: String,
         val tblName: String,
         val sql: String?,
+    )
+
+    private data class ForeignKeyRow(
+        val seq: Int,
+        val targetTable: String,
+        val fromCol: String,
+        val toCol: String,
+        val onUpdate: String,
+        val onDelete: String,
+    )
+
+    private data class ForeignKeySpec(
+        val targetTable: String,
+        val fromColumns: List<String>,
+        val toColumns: List<String>,
+        val onUpdate: String,
+        val onDelete: String,
     )
 
     internal data class ColumnInfo(

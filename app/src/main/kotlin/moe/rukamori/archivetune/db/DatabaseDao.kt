@@ -240,11 +240,23 @@ interface DatabaseDao {
     @Query("SELECT DISTINCT localId FROM spotify_import WHERE kind = :kind")
     suspend fun spotifyImportedIds(kind: String): List<String>
 
+    @Query("SELECT DISTINCT localId FROM spotify_import WHERE accountId = :accountId AND kind = :kind")
+    suspend fun spotifyImportedIdsForAccount(accountId: String, kind: String): List<String>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM spotify_import WHERE kind = :kind AND localId = :localId)")
+    suspend fun hasAnySpotifyImportForLocal(kind: String, localId: String): Boolean
+
     @Query("DELETE FROM spotify_import WHERE kind = :kind AND localId = :localId")
     suspend fun deleteSpotifyImport(kind: String, localId: String)
 
+    @Query("DELETE FROM spotify_import WHERE accountId = :accountId AND kind = :kind AND localId = :localId")
+    suspend fun deleteSpotifyImportForAccount(accountId: String, kind: String, localId: String)
+
     @Query("SELECT localId FROM spotify_import WHERE kind = :kind AND sourceId = :sourceId LIMIT 1")
     suspend fun spotifyImportValue(kind: String, sourceId: String): String?
+
+    @Query("SELECT localId FROM spotify_import WHERE accountId = :accountId AND kind = :kind AND sourceId = :sourceId LIMIT 1")
+    suspend fun spotifyImportValueForAccount(accountId: String, kind: String, sourceId: String): String?
 
     // Vibra: restrict reverse lookup to song/top-song mappings where sourceId differs from localId.
     @Query(
@@ -254,6 +266,9 @@ interface DatabaseDao {
 
     @Query("DELETE FROM spotify_import WHERE kind = :kind AND sourceId = :sourceId")
     suspend fun deleteSpotifyImportBySource(kind: String, sourceId: String)
+
+    @Query("DELETE FROM spotify_import WHERE accountId = :accountId AND kind = :kind AND sourceId = :sourceId")
+    suspend fun deleteSpotifyImportBySourceForAccount(accountId: String, kind: String, sourceId: String)
 
     // Vibra: preserve Spotify playlist import provenance when deduplicating PL/VLPL playlist rows.
     @Query("UPDATE spotify_import SET localId = :toId WHERE kind = 'playlist' AND localId = :fromId")

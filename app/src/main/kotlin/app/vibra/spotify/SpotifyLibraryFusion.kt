@@ -76,16 +76,18 @@ object SpotifyLibraryFusion {
         val shared = remoteSet.count { it in localSet }
         if (shared == 0) return false
         val minSize = min(remoteSet.size, localSet.size)
-        val overlap = shared.toDouble() / minSize.toDouble()
+        val unionSize = remoteSet.size + localSet.size - shared
+        val containment = shared.toDouble() / minSize.toDouble()
+        val jaccard = shared.toDouble() / unionSize.toDouble()
 
         val normRemote = SpotifyMapper.normalizePlaylistName(spotifyName)
         val normLocal = SpotifyMapper.normalizePlaylistName(localName)
         val sameName = normRemote.isNotEmpty() && normRemote == normLocal
 
         return when {
-            sameName && shared >= 3 && overlap >= 0.70 -> true
-            sameName && shared >= 2 && overlap >= 0.67 -> true
-            shared >= 5 && overlap >= 0.85 -> true
+            sameName && shared >= 3 && containment >= 0.70 && jaccard >= 0.55 -> true
+            sameName && shared >= 2 && containment >= 0.67 && jaccard >= 0.60 -> true
+            shared >= 5 && jaccard >= 0.85 -> true
             else -> false
         }
     }

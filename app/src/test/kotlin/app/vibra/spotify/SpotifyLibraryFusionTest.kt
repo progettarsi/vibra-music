@@ -83,6 +83,29 @@ class SpotifyLibraryFusionTest {
     }
 
     @Test
+    fun rejectsSubsetAutoFusionWhenSizesDivergeSharply() {
+        val archive100 = (0 until 100).map { "song_$it" }
+        val top5 = (0 until 5).map { "song_$it" }
+
+        assertFalse(
+            SpotifyLibraryFusion.shouldAutoFusePlaylist(
+                spotifyName = "Top 5",
+                localName = "Archive",
+                spotifySongIds = top5,
+                localSongIds = archive100,
+            ),
+        )
+        assertFalse(
+            SpotifyLibraryFusion.shouldAutoFusePlaylist(
+                spotifyName = "Favorites",
+                localName = "Favorites",
+                spotifySongIds = top5,
+                localSongIds = archive100,
+            ),
+        )
+    }
+
+    @Test
     fun initialFusionComputesUnionAndDirectionalDeltasWithDuplicates() {
         val plan =
             SpotifyLibraryFusion.reconcilePlaylistTracks(

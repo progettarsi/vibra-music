@@ -197,6 +197,110 @@ class MusicDatabaseMigration40To41Test {
         }
     }
 
+    @Test
+    fun schemaToolsReconcile_rebuildsParentTableWithoutBreakingChildForeignKeys() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { legacyConn ->
+            DriverManager.getConnection("jdbc:sqlite::memory:").use { expectedConn ->
+                val legacyDb = jdbcSupportDatabase(legacyConn)
+                val expectedDb = jdbcSupportDatabase(expectedConn)
+
+                // Legacy schema: `song` lacks newer columns; child tables reference `song(id)`.
+                legacyDb.execSQL("CREATE TABLE `song` (`id` TEXT NOT NULL PRIMARY KEY, `title` TEXT NOT NULL)")
+                legacyDb.execSQL("CREATE TABLE `playlist` (`id` TEXT NOT NULL PRIMARY KEY, `name` TEXT NOT NULL)")
+                legacyDb.execSQL(
+                    """
+                    CREATE TABLE `playlist_song_map` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `playlistId` TEXT NOT NULL,
+                        `songId` TEXT NOT NULL,
+                        `position` INTEGER NOT NULL,
+                        FOREIGN KEY(`playlistId`) REFERENCES `playlist`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`songId`) REFERENCES `song`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                legacyDb.execSQL("INSERT INTO `song` (`id`, `title`) VALUES ('s1', 'Song One')")
+                legacyDb.execSQL("INSERT INTO `playlist` (`id`, `name`) VALUES ('p1', 'Mix')")
+                legacyDb.execSQL("INSERT INTO `playlist_song_map` (`playlistId`, `songId`, `position`) VALUES ('p1', 's1', 0)")
+
+                // Expected schema: `song` adds `liked` column; child table columns stay identical.
+                expectedDb.execSQL(
+                    "CREATE TABLE `song` (`id` TEXT NOT NULL PRIMARY KEY, `title` TEXT NOT NULL, `liked` INTEGER NOT NULL DEFAULT 0)",
+                )
+                expectedDb.execSQL("CREATE TABLE `playlist` (`id` TEXT NOT NULL PRIMARY KEY, `name` TEXT NOT NULL)")
+                expectedDb.execSQL(
+                    """
+                    CREATE TABLE `playlist_song_map` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `playlistId` TEXT NOT NULL,
+                        `songId` TEXT NOT NULL,
+                        `position` INTEGER NOT NULL,
+                        FOREIGN KEY(`playlistId`) REFERENCES `playlist`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`songId`) REFERENCES `song`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+
+                SchemaTools.reconcileDatabase(db = legacyDb, expectedDb = expectedDb)
+
+                val childDdl = queryString(legacyConn, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'playlist_song_map'")
+                assertFalse("Child FK must never point to _old_song: $childDdl", childDdl.contains("_old_song", ignoreCase = true))
+                assertFalse("Child FK must never point to _new_song: $childDdl", childDdl.contains("_new_song", ignoreCase = true))
+                assertTrue("Child FK must still reference song: $childDdl", childDdl.contains("REFERENCES `song`", ignoreCase = true))
+
+                // Real write with PRAGMA foreign_keys = ON must succeed!
+                legacyDb.execSQL("PRAGMA foreign_keys = ON")
+                legacyDb.execSQL("INSERT INTO `song` (`id`, `title`, `liked`) VALUES ('s2', 'Song Two', 1)")
+                legacyDb.execSQL("INSERT INTO `playlist_song_map` (`playlistId`, `songId`, `position`) VALUES ('p1', 's2', 1)")
+                assertEquals(2, queryInt(legacyConn, "SELECT COUNT(*) FROM playlist_song_map"))
+            }
+        }
+    }
+
+    @Test
+    fun schemaToolsReconcile_healsPreviouslyBrokenOldTableForeignKeys() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { brokenConn ->
+            DriverManager.getConnection("jdbc:sqlite::memory:").use { expectedConn ->
+                val brokenDb = jdbcSupportDatabase(brokenConn)
+                val expectedDb = jdbcSupportDatabase(expectedConn)
+
+                brokenDb.execSQL("PRAGMA foreign_keys = OFF")
+                brokenDb.execSQL("CREATE TABLE `song` (`id` TEXT NOT NULL PRIMARY KEY, `title` TEXT NOT NULL)")
+                brokenDb.execSQL(
+                    """
+                    CREATE TABLE `playlist_song_map` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `songId` TEXT NOT NULL,
+                        FOREIGN KEY(`songId`) REFERENCES `_old_song`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                brokenDb.execSQL("INSERT INTO `song` (`id`, `title`) VALUES ('s1', 'One')")
+                brokenDb.execSQL("INSERT INTO `playlist_song_map` (`songId`) VALUES ('s1')")
+
+                expectedDb.execSQL("CREATE TABLE `song` (`id` TEXT NOT NULL PRIMARY KEY, `title` TEXT NOT NULL)")
+                expectedDb.execSQL(
+                    """
+                    CREATE TABLE `playlist_song_map` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `songId` TEXT NOT NULL,
+                        FOREIGN KEY(`songId`) REFERENCES `song`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+
+                SchemaTools.reconcileDatabase(db = brokenDb, expectedDb = expectedDb)
+
+                val healedDdl = queryString(brokenConn, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'playlist_song_map'")
+                assertFalse("Broken _old_song FK must be healed: $healedDdl", healedDdl.contains("_old_song", ignoreCase = true))
+                brokenDb.execSQL("PRAGMA foreign_keys = ON")
+                brokenDb.execSQL("INSERT INTO `song` (`id`, `title`) VALUES ('s2', 'Two')")
+                brokenDb.execSQL("INSERT INTO `playlist_song_map` (`songId`) VALUES ('s2')")
+                assertEquals(2, queryInt(brokenConn, "SELECT COUNT(*) FROM playlist_song_map"))
+            }
+        }
+    }
+
     private fun withInMemorySqlite(block: (Connection, SupportSQLiteDatabase) -> Unit) {
         DriverManager.getConnection("jdbc:sqlite::memory:").use { conn ->
             block(conn, jdbcSupportDatabase(conn))

@@ -33,6 +33,9 @@ internal interface SpotifySyncStore {
     suspend fun playlistLinkBySpotifyId(accountId: String, spotifyPlaylistId: String): SpotifyPlaylistLink?
     suspend fun playlistLinkByLocalId(accountId: String, localPlaylistId: String): SpotifyPlaylistLink?
     suspend fun activeLinkedLocalPlaylistIds(accountId: String): List<String>
+    suspend fun allActiveLinkedLocalPlaylistIds(): List<String>
+    suspend fun unlinkedLocalPlaylistIds(accountId: String): List<String>
+    suspend fun hasAnyActivePlaylistLinkForLocal(localPlaylistId: String): Boolean
     suspend fun stalePlaylistLinks(accountId: String, syncId: Long): List<SpotifyPlaylistLink>
     suspend fun upsertPlaylistLink(link: SpotifyPlaylistLink)
     suspend fun deletePlaylistLink(accountId: String, spotifyPlaylistId: String)
@@ -43,6 +46,7 @@ internal interface SpotifySyncStore {
     suspend fun countRemoteStatesInScope(accountId: String, kind: String, parentId: String = ""): Int
     suspend fun staleRemoteStatesInScope(accountId: String, kind: String, parentId: String, syncId: Long): List<SpotifyRemoteState>
     suspend fun remoteStateByLocalId(accountId: String, kind: String, localId: String): SpotifyRemoteState?
+    suspend fun hasAnyRemoteStateForLocal(kind: String, localId: String): Boolean
     suspend fun deleteRemoteState(accountId: String, kind: String, parentId: String, remoteKey: String)
     suspend fun deleteRemoteStatesInScope(accountId: String, kind: String, parentId: String)
 
@@ -103,10 +107,15 @@ internal interface SpotifySyncStore {
 
     suspend fun spotifyImport(accountId: String, kind: String, sourceId: String): SpotifyImportMap?
     suspend fun spotifyImportedIds(kind: String): List<String>
+    suspend fun spotifyImportedIdsForAccount(accountId: String, kind: String): List<String>
+    suspend fun hasAnySpotifyImportForLocal(kind: String, localId: String): Boolean
     suspend fun spotifyImportValue(kind: String, sourceId: String): String?
+    suspend fun spotifyImportValueForAccount(accountId: String, kind: String, sourceId: String): String?
     suspend fun saveSpotifyImport(entry: SpotifyImportMap)
     suspend fun deleteSpotifyImport(kind: String, localId: String)
+    suspend fun deleteSpotifyImportForAccount(accountId: String, kind: String, localId: String)
     suspend fun deleteSpotifyImportBySource(kind: String, sourceId: String)
+    suspend fun deleteSpotifyImportBySourceForAccount(accountId: String, kind: String, sourceId: String)
 
     suspend fun clearSpotifyTopAlgo()
 
@@ -143,6 +152,15 @@ internal class RoomSpotifySyncStore(
     override suspend fun activeLinkedLocalPlaylistIds(accountId: String) =
         dao.activeLinkedLocalPlaylistIds(accountId)
 
+    override suspend fun allActiveLinkedLocalPlaylistIds() =
+        dao.allActiveLinkedLocalPlaylistIds()
+
+    override suspend fun unlinkedLocalPlaylistIds(accountId: String) =
+        dao.unlinkedLocalPlaylistIds(accountId)
+
+    override suspend fun hasAnyActivePlaylistLinkForLocal(localPlaylistId: String) =
+        dao.hasAnyActivePlaylistLinkForLocal(localPlaylistId)
+
     override suspend fun stalePlaylistLinks(accountId: String, syncId: Long) =
         dao.stalePlaylistLinks(accountId, syncId)
 
@@ -167,6 +185,9 @@ internal class RoomSpotifySyncStore(
 
     override suspend fun remoteStateByLocalId(accountId: String, kind: String, localId: String) =
         dao.remoteStateByLocalId(accountId, kind, localId)
+
+    override suspend fun hasAnyRemoteStateForLocal(kind: String, localId: String) =
+        dao.hasAnyRemoteStateForLocal(kind, localId)
 
     override suspend fun deleteRemoteState(accountId: String, kind: String, parentId: String, remoteKey: String) =
         dao.deleteRemoteState(accountId, kind, parentId, remoteKey)
@@ -311,15 +332,30 @@ internal class RoomSpotifySyncStore(
 
     override suspend fun spotifyImportedIds(kind: String): List<String> = database.spotifyImportedIds(kind)
 
+    override suspend fun spotifyImportedIdsForAccount(accountId: String, kind: String): List<String> =
+        database.spotifyImportedIdsForAccount(accountId, kind)
+
+    override suspend fun hasAnySpotifyImportForLocal(kind: String, localId: String): Boolean =
+        database.hasAnySpotifyImportForLocal(kind, localId)
+
     override suspend fun spotifyImportValue(kind: String, sourceId: String): String? =
         database.spotifyImportValue(kind, sourceId)
+
+    override suspend fun spotifyImportValueForAccount(accountId: String, kind: String, sourceId: String): String? =
+        database.spotifyImportValueForAccount(accountId, kind, sourceId)
 
     override suspend fun saveSpotifyImport(entry: SpotifyImportMap) = database.saveSpotifyImport(entry)
 
     override suspend fun deleteSpotifyImport(kind: String, localId: String) = database.deleteSpotifyImport(kind, localId)
 
+    override suspend fun deleteSpotifyImportForAccount(accountId: String, kind: String, localId: String) =
+        database.deleteSpotifyImportForAccount(accountId, kind, localId)
+
     override suspend fun deleteSpotifyImportBySource(kind: String, sourceId: String) =
         database.deleteSpotifyImportBySource(kind, sourceId)
+
+    override suspend fun deleteSpotifyImportBySourceForAccount(accountId: String, kind: String, sourceId: String) =
+        database.deleteSpotifyImportBySourceForAccount(accountId, kind, sourceId)
 
     override suspend fun clearSpotifyTopAlgo() = database.algo.clearSpotifyImported(app.vibra.algo.SPOTIFY_TOP_SONG)
 }

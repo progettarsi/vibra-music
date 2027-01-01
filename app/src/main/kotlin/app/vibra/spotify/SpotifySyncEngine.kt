@@ -327,10 +327,13 @@ class SpotifySyncEngine internal constructor(
             }
         }
 
+        val ytmSignedIn = runCatching { ytmMirror.isYtmSignedIn() }.getOrDefault(false)
+        val protectionSince = startedAt - SpotifyOutboxDrainer.PROPAGATION_WINDOW_MS
+
         // ── Step 2: One-time Retroactive Duplicate Playlist Cleanup ──────
-        if (!currentCursors.retroactiveFusionDone) {
+        if (options.syncPlaylists && !currentCursors.retroactiveFusionDone) {
             val retroOk =
-                runCatching { runRetroactivePlaylistFusion(accountId) }
+                runCatching { runRetroactivePlaylistFusion(accountId, protectionSince) }
                     .onFailure { if (it is CancellationException) throw it }
                     .isSuccess
             if (retroOk) {
@@ -338,8 +341,6 @@ class SpotifySyncEngine internal constructor(
             }
         }
 
-        val ytmSignedIn = runCatching { ytmMirror.isYtmSignedIn() }.getOrDefault(false)
-        val protectionSince = startedAt - SpotifyOutboxDrainer.PROPAGATION_WINDOW_MS
         val resolveGate = Semaphore(resolveConcurrency.coerceIn(1, MAX_RESOLVE_CONCURRENCY))
         val trackMatchCache = ConcurrentHashMap<String, SpotifyMatchCache>()
         store.allMatchesForKind(SpotifyMatchCache.KIND_TRACK).forEach { trackMatchCache[it.sourceId] = it }
@@ -792,7 +793,8 @@ class SpotifySyncEngine internal constructor(
                 store.withTransaction {
                     for (row in removable) {
                         deleteRemoteState(accountId, SpotifyRemoteState.KIND_ARTIST, "", row.remoteKey)
-                        deleteSpotifyImport("artist", row.localId)
+                        if (hasAnyRemoteStateForLocal(SpotifyRemoteState.KIND_ARTIST, row.localId)) continue
+                        deleteSpotifyImportForAccount(accountId, "artist", row.localId)
                         if (ytmSignedIn && options.mirrorRemovals) {
                             mirrorToYtm += row.localId
                         } else if (!ytmSignedIn) {
@@ -877,6 +879,9 @@ class SpotifySyncEngine internal constructor(
     ): CategoryResult {
         val remoteAlbums = mutableListOf<Pair<SpotifyAlbum, String?>>()
         var offset = 0
+        var expectedTotal = -1
+        var headDigest = ""
+        var pagesFetched = 0
         var fetchTruncated = false
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -889,10 +894,22 @@ class SpotifySyncEngine internal constructor(
                 rawCount = page.rawCount.coerceAtLeast(page.items.size)
                 total = page.total
             }
+            if (offset == 0) {
+                headDigest = computeHeadDigest(pageItems.map { (a, added) -> "${a.id}|${added.orEmpty()}" })
+            }
+            if (total > 0) {
+                if (expectedTotal > 0 && total != expectedTotal) {
+                    fetchTruncated = true
+                } else if (expectedTotal <= 0) {
+                    expectedTotal = total
+                }
+            }
             if (rawCount <= 0) {
-                if (total > 0 && offset < total) fetchTruncated = true
+                val effectiveTotal = if (total > 0) total else expectedTotal
+                if (effectiveTotal > 0 && offset < effectiveTotal) fetchTruncated = true
                 break
             }
+            pagesFetched++
             remoteAlbums += pageItems
             offset += rawCount
             if (total > 0 && offset >= total) break
@@ -975,23 +992,38 @@ class SpotifySyncEngine internal constructor(
         if (errors == 0 && !fetchTruncated) {
             val stale = store.staleRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_ALBUM, "", syncId)
             val removable = stale.filterNot { store.isLibraryItemProtected(accountId, SpotifyRemoteState.KIND_ALBUM, it.localId, protectionSince) }
-            if (SpotifyLibraryFusion.isSuspiciousMassRemoval(prevCount, removable.size) && !options.confirmMassRemovals) {
-                warning = "albums"
-            } else {
-                val mirrorToYtm = mutableListOf<String>()
-                store.withTransaction {
-                    for (row in removable) {
-                        deleteRemoteState(accountId, SpotifyRemoteState.KIND_ALBUM, "", row.remoteKey)
-                        if (ytmSignedIn && options.mirrorRemovals) {
-                            mirrorToYtm += row.localId
-                        } else if (!ytmSignedIn) {
-                            libraryAlbumEntity(row.localId)?.takeIf { it.bookmarkedAt != null }?.let { album ->
-                                updateAlbum(album.copy(bookmarkedAt = null, lastUpdateTime = nowLdt))
+            if (removable.isNotEmpty() && pagesFetched > 1 && headDigest.isNotEmpty()) {
+                var freshHeadTotal = -1
+                var freshHeadDigest = ""
+                authenticatedCall {
+                    val headPage = transport.myAlbums(limit = 50, offset = 0).getOrThrow()
+                    freshHeadTotal = headPage.total
+                    freshHeadDigest = computeHeadDigest(headPage.items.map { "${it.album.id}|${it.addedAt.orEmpty()}" })
+                }
+                if ((expectedTotal > 0 && freshHeadTotal != expectedTotal) || freshHeadDigest != headDigest) {
+                    fetchTruncated = true
+                }
+            }
+            if (!fetchTruncated) {
+                if (SpotifyLibraryFusion.isSuspiciousMassRemoval(prevCount, removable.size) && !options.confirmMassRemovals) {
+                    warning = "albums"
+                } else {
+                    val mirrorToYtm = mutableListOf<String>()
+                    store.withTransaction {
+                        for (row in removable) {
+                            deleteRemoteState(accountId, SpotifyRemoteState.KIND_ALBUM, "", row.remoteKey)
+                            if (hasAnyRemoteStateForLocal(SpotifyRemoteState.KIND_ALBUM, row.localId)) continue
+                            if (ytmSignedIn && options.mirrorRemovals) {
+                                mirrorToYtm += row.localId
+                            } else if (!ytmSignedIn) {
+                                libraryAlbumEntity(row.localId)?.takeIf { it.bookmarkedAt != null }?.let { album ->
+                                    updateAlbum(album.copy(bookmarkedAt = null, lastUpdateTime = nowLdt))
+                                }
                             }
                         }
                     }
+                    mirrorToYtm.forEach { ytmMirror.mirrorUnsaveAlbum(it) }
                 }
-                mirrorToYtm.forEach { ytmMirror.mirrorUnsaveAlbum(it) }
             }
         }
 
@@ -1073,6 +1105,7 @@ class SpotifySyncEngine internal constructor(
     ): CategoryResult {
         val prevCount = store.countRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_LIKED_TRACK, "")
         var offset = if (options.forceFullSweep) 0 else cursors.likedResumeOffset.coerceAtLeast(0)
+        val resumedFromCheckpoint = offset > 0
         // Reuse sweepSyncId across continuation chunks so stale-unlike reconciliation completes cleanly on the final chunk!
         val sweepSyncId =
             if (offset == 0 || cursors.activeLikesSweepSyncId <= 0L) syncId else cursors.activeLikesSweepSyncId
@@ -1091,6 +1124,8 @@ class SpotifySyncEngine internal constructor(
         var unmatched = 0
         val errorCount = AtomicInteger(0)
         var completeSweep = false
+        var sweepUnstable = false
+        var pagesFetched = 0
         var freshTotalObserved = offset
         val isrcDisabled = java.util.concurrent.atomic.AtomicBoolean(false)
 
@@ -1132,8 +1167,13 @@ class SpotifySyncEngine internal constructor(
                         pendingLikesHeadDigest = pendingHeadDigest,
                     )
                 onCursorCheckpoint(workingCursors)
-            } else if (pageTotal > 0 && pendingTotal <= 0) {
-                pendingTotal = pageTotal
+            } else if (pageTotal > 0) {
+                if (pendingTotal > 0 && pageTotal != pendingTotal) {
+                    // List mutated mid-sweep: offset pagination may have shifted items across page boundaries.
+                    sweepUnstable = true
+                } else if (pendingTotal <= 0) {
+                    pendingTotal = pageTotal
+                }
             }
 
             if (rawCount <= 0) {
@@ -1143,10 +1183,12 @@ class SpotifySyncEngine internal constructor(
                     errorCount.incrementAndGet()
                     completeSweep = false
                 } else {
-                    completeSweep = errorCount.get() == 0
+                    completeSweep = errorCount.get() == 0 && !sweepUnstable
                 }
                 break
             }
+
+            pagesFetched++
 
             freshTotalObserved += pageItems.size
             val enrichedTracks = enrichTracksWithIsrcIfHelpful(pageItems.map { it.first }, trackMatchCache, isrcDisabled)
@@ -1235,7 +1277,7 @@ class SpotifySyncEngine internal constructor(
             onPageProgress(processed, pendingTotal.coerceAtLeast(offset), imported, unmatched)
 
             if (pageTotal > 0 && offset >= pageTotal) {
-                completeSweep = errorCount.get() == 0
+                completeSweep = errorCount.get() == 0 && !sweepUnstable
                 break
             }
 
@@ -1256,30 +1298,50 @@ class SpotifySyncEngine internal constructor(
         if (completeSweep) {
             val stale = store.staleRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_LIKED_TRACK, "", sweepSyncId)
             val removable = stale.filterNot { store.isLibraryItemProtected(accountId, SpotifyRemoteState.KIND_LIKED_TRACK, it.localId, protectionSince) }
-            if (SpotifyLibraryFusion.isSuspiciousMassRemoval(prevCount, removable.size) && !options.confirmMassRemovals) {
-                warning = "likes"
-            } else {
-                val mirrorToYtm = mutableListOf<String>()
-                store.withTransaction {
-                    for (row in removable) {
-                        deleteRemoteState(accountId, SpotifyRemoteState.KIND_LIKED_TRACK, "", row.remoteKey)
-                        deleteSpotifyImport("liked", row.localId)
-                        if (ytmSignedIn && options.mirrorRemovals) {
-                            mirrorToYtm += row.localId
-                        } else if (!ytmSignedIn) {
-                            getSongEntity(row.localId)?.let { song ->
-                                updateSong(
-                                    song.copy(
-                                        liked = false,
-                                        likedDate = null,
-                                        inLibrary = null,
-                                    ),
-                                )
+            if (removable.isNotEmpty() && (pagesFetched > 1 || resumedFromCheckpoint) && pendingHeadDigest.isNotEmpty()) {
+                var headTotal = -1
+                var headDigest = ""
+                authenticatedCall {
+                    val headPage = transport.likedSongs(limit = 50, offset = 0).getOrThrow()
+                    val headItems = headPage.items.filterNot { it.track.isLocal }.map { "${it.track.id}|${it.addedAt.orEmpty()}" }
+                    headTotal = headPage.total
+                    headDigest = computeHeadDigest(headItems)
+                }
+                if ((pendingTotal > 0 && headTotal != pendingTotal) || headDigest != pendingHeadDigest) {
+                    sweepUnstable = true
+                    completeSweep = false
+                }
+            }
+            if (completeSweep) {
+                if (SpotifyLibraryFusion.isSuspiciousMassRemoval(prevCount, removable.size) && !options.confirmMassRemovals) {
+                    warning = "likes"
+                } else {
+                    val mirrorToYtm = mutableListOf<String>()
+                    store.withTransaction {
+                        for (row in removable) {
+                            deleteRemoteState(accountId, SpotifyRemoteState.KIND_LIKED_TRACK, "", row.remoteKey)
+                            // Preserve local liked state while another Spotify edition/account still maps to the same song.
+                            if (hasAnyRemoteStateForLocal(SpotifyRemoteState.KIND_LIKED_TRACK, row.localId)) {
+                                continue
+                            }
+                            deleteSpotifyImportForAccount(accountId, "liked", row.localId)
+                            if (ytmSignedIn && options.mirrorRemovals) {
+                                mirrorToYtm += row.localId
+                            } else if (!ytmSignedIn) {
+                                getSongEntity(row.localId)?.let { song ->
+                                    updateSong(
+                                        song.copy(
+                                            liked = false,
+                                            likedDate = null,
+                                            inLibrary = null,
+                                        ),
+                                    )
+                                }
                             }
                         }
                     }
+                    mirrorToYtm.forEach { ytmMirror.mirrorUnlikeSong(it) }
                 }
-                mirrorToYtm.forEach { ytmMirror.mirrorUnlikeSong(it) }
             }
         }
 
@@ -1289,6 +1351,14 @@ class SpotifySyncEngine internal constructor(
                     lastFullLikesSweepAt = now(),
                     lastLikesTotal = pendingTotal.coerceAtLeast(freshTotalObserved),
                     lastLikesHeadDigest = pendingHeadDigest,
+                    likedResumeOffset = 0,
+                    activeLikesSweepSyncId = 0L,
+                    pendingLikesTotal = -1,
+                    pendingLikesHeadDigest = "",
+                )
+            } else if (sweepUnstable) {
+                // Restart from offset 0 on next pass rather than applying removals from a shifted snapshot.
+                workingCursors.copy(
                     likedResumeOffset = 0,
                     activeLikesSweepSyncId = 0L,
                     pendingLikesTotal = -1,
@@ -1310,7 +1380,7 @@ class SpotifySyncEngine internal constructor(
             imported = imported,
             unmatched = unmatched,
             errors = errors,
-            needsContinuation = updatedCursors.likedResumeOffset > 0,
+            needsContinuation = sweepUnstable || updatedCursors.likedResumeOffset > 0,
             massRemovalWarning = warning,
             updatedCursors = updatedCursors,
         )
@@ -1430,6 +1500,9 @@ class SpotifySyncEngine internal constructor(
         var workingCursors = cursors
         val remotePlaylists = mutableListOf<SpotifyPlaylist>()
         var offset = 0
+        var expectedListTotal = -1
+        var listHeadDigest = ""
+        var listPagesFetched = 0
         var listTruncated = false
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -1442,10 +1515,22 @@ class SpotifySyncEngine internal constructor(
                 rawCount = page.rawCount.coerceAtLeast(page.items.size)
                 total = page.total
             }
+            if (offset == 0) {
+                listHeadDigest = computeHeadDigest(pageItems.map { it.id })
+            }
+            if (total > 0) {
+                if (expectedListTotal > 0 && total != expectedListTotal) {
+                    listTruncated = true
+                } else if (expectedListTotal <= 0) {
+                    expectedListTotal = total
+                }
+            }
             if (rawCount <= 0) {
-                if (total > 0 && offset < total) listTruncated = true
+                val effectiveTotal = if (total > 0) total else expectedListTotal
+                if (effectiveTotal > 0 && offset < effectiveTotal) listTruncated = true
                 break
             }
+            listPagesFetched++
             remotePlaylists += pageItems
             offset += rawCount
             if (total > 0 && offset >= total) break
@@ -1860,19 +1945,20 @@ class SpotifySyncEngine internal constructor(
             val ts = now()
             val nowLdt = LocalDateTime.now()
 
-            val linkedIds = store.activeLinkedLocalPlaylistIds(accountId).toSet()
+            val blockedCandidateIds =
+                (store.allActiveLinkedLocalPlaylistIds() + store.unlinkedLocalPlaylistIds(accountId)).toSet()
             val targetPlaylist: Pair<PlaylistEntity, Boolean> =
                 if (existingLocal != null) {
                     existingLocal.playlist to false
                 } else {
                     val legacyLocalId = store.spotifyImport(accountId, "playlist", source.id)?.localId
                     val legacyEntity = legacyLocalId?.let { store.getPlaylistById(it)?.playlist }
-                    if (legacyEntity != null && legacyEntity.id !in linkedIds) {
+                    if (legacyEntity != null && legacyEntity.id !in blockedCandidateIds) {
                         legacyEntity to false
                     } else {
                         val candidates =
                             store.allPlaylistsSnapshot()
-                                .filter { it.id !in linkedIds }
+                                .filter { it.id !in blockedCandidateIds }
                                 .sortedByDescending { it.playlist.browseId != null }
                         var fused: PlaylistEntity? = null
                         for (candidate in candidates) {
@@ -1972,7 +2058,7 @@ class SpotifySyncEngine internal constructor(
 
             val finalEntity =
                 entity.copy(
-                    name = if (entity.browseId != null && isNewOrInitialFusion) entity.name else source.name,
+                    name = if (!isBrandNew && isNewOrInitialFusion) entity.name else source.name,
                     isLocal = false,
                     isEditable = if (entity.browseId != null) entity.isEditable else writable,
                     bookmarkedAt = entity.bookmarkedAt ?: nowLdt,
@@ -2075,13 +2161,16 @@ class SpotifySyncEngine internal constructor(
                     ),
                 )
 
+                val wasImportedFromSpotify = spotifyImport(accountId, "playlist", source.id) != null
                 val snapshot =
                     nextImportSnapshot(
                         isNew = isBrandNew,
-                        wasMapped = existingLink != null,
+                        wasMapped = wasImportedFromSpotify,
                         current = currentLocalIds,
                         incoming = resolvedIds,
-                        previous = spotifyImportValue(PLAYLIST_SNAPSHOT_KIND, finalEntity.id),
+                        previous =
+                            spotifyImportValueForAccount(accountId, PLAYLIST_SNAPSHOT_KIND, finalEntity.id)
+                                ?: spotifyImportValue(PLAYLIST_SNAPSHOT_KIND, finalEntity.id),
                     )
                 saveSpotifyImport(SpotifyImportMap(accountId, "playlist", source.id, finalEntity.id, ts))
                 saveSpotifyImport(SpotifyImportMap(accountId, PLAYLIST_SNAPSHOT_KIND, finalEntity.id, snapshot, ts))
@@ -2145,31 +2234,68 @@ class SpotifySyncEngine internal constructor(
                 staleLinks.filterNot {
                     store.isPlaylistProtected(accountId, it.localPlaylistId, it.spotifyPlaylistId, protectionSince)
                 }
-            if (
-                !options.confirmMassRemovals &&
-                SpotifyLibraryFusion.isSuspiciousPlaylistListRemoval(
-                    prevActiveCount = prevActiveCount,
-                    freshCount = distinctPlaylists.size,
-                    removableCount = removable.size,
-                )
-            ) {
-                warning = "playlists"
-                safeHealthWarn(
-                    "Spotify syncPlaylists anti-wipe blocked truncation (prevActive=$prevActiveCount, remote=${distinctPlaylists.size}, removable=${removable.size})",
-                )
-            } else {
-                for (stale in removable) {
-                    store.withTransaction {
-                        deletePlaylistLink(accountId, stale.spotifyPlaylistId)
-                        deleteRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_PLAYLIST_ITEM, stale.spotifyPlaylistId)
-                        val local = getPlaylistById(stale.localPlaylistId)?.playlist
-                        if (local != null && local.browseId == null) {
-                            deletePlaylist(local)
-                            deleteSpotifyImport("playlist", local.id)
-                            deleteSpotifyImportBySource(PLAYLIST_SNAPSHOT_KIND, local.id)
+            if (removable.isNotEmpty() && listPagesFetched > 1 && listHeadDigest.isNotEmpty()) {
+                var freshHeadTotal = -1
+                var freshHeadDigest = ""
+                authenticatedCall {
+                    val headPage = transport.myPlaylists(limit = 50, offset = 0).getOrThrow()
+                    freshHeadTotal = headPage.total
+                    freshHeadDigest = computeHeadDigest(headPage.items.map { it.id })
+                }
+                if ((expectedListTotal > 0 && freshHeadTotal != expectedListTotal) || freshHeadDigest != listHeadDigest) {
+                    listTruncated = true
+                }
+            }
+            if (!listTruncated) {
+                if (
+                    !options.confirmMassRemovals &&
+                    SpotifyLibraryFusion.isSuspiciousPlaylistListRemoval(
+                        prevActiveCount = prevActiveCount,
+                        freshCount = distinctPlaylists.size,
+                        removableCount = removable.size,
+                    )
+                ) {
+                    warning = "playlists"
+                    safeHealthWarn(
+                        "Spotify syncPlaylists anti-wipe blocked truncation (prevActive=$prevActiveCount, remote=${distinctPlaylists.size}, removable=${removable.size})",
+                    )
+                } else {
+                    for (stale in removable) {
+                        var cleaned = false
+                        store.withTransaction {
+                            // Re-verify link state and outbox protection inside transaction to prevent TOCTOU wipes.
+                            val freshLink = playlistLinkBySpotifyId(accountId, stale.spotifyPlaylistId)
+                            if (freshLink == null || freshLink.unlinkedByUser || freshLink.lastSeenSyncId >= syncId) {
+                                return@withTransaction
+                            }
+                            if (isPlaylistProtected(accountId, stale.localPlaylistId, stale.spotifyPlaylistId, protectionSince)) {
+                                return@withTransaction
+                            }
+                            deletePlaylistLink(accountId, stale.spotifyPlaylistId)
+                            deleteRemoteStatesInScope(accountId, SpotifyRemoteState.KIND_PLAYLIST_ITEM, stale.spotifyPlaylistId)
+                            val local = getPlaylistById(stale.localPlaylistId)?.playlist
+                            val currentSongs = local?.let { playlistEntries(it.id).map { e -> e.songId } }.orEmpty()
+                            val snapshot =
+                                local?.let {
+                                    spotifyImportValueForAccount(accountId, PLAYLIST_SNAPSHOT_KIND, it.id)
+                                        ?: spotifyImportValue(PLAYLIST_SNAPSHOT_KIND, it.id)
+                                }
+                            deleteSpotifyImportForAccount(accountId, "playlist", stale.localPlaylistId)
+                            deleteSpotifyImportBySourceForAccount(accountId, PLAYLIST_SNAPSHOT_KIND, stale.localPlaylistId)
+                            if (local != null && local.browseId == null && !hasAnyActivePlaylistLinkForLocal(local.id)) {
+                                val untouched =
+                                    !hasAnySpotifyImportForLocal("playlist", local.id) &&
+                                        isUntouchedImport(local.browseId, currentSongs, snapshot)
+                                if (untouched) {
+                                    deletePlaylist(local)
+                                } else if (!local.isLocal) {
+                                    updatePlaylist(local.copy(isLocal = true, isEditable = true))
+                                }
+                            }
+                            cleaned = true
                         }
+                        if (cleaned) clearPlaylistCheckpoint(stale.spotifyPlaylistId)
                     }
-                    clearPlaylistCheckpoint(stale.spotifyPlaylistId)
                 }
             }
         }
@@ -2184,18 +2310,32 @@ class SpotifySyncEngine internal constructor(
         )
     }
 
-    private suspend fun runRetroactivePlaylistFusion(accountId: String) {
+    private suspend fun runRetroactivePlaylistFusion(
+        accountId: String,
+        protectionSince: Long,
+    ) {
         val allPlaylists = store.allPlaylistsSnapshot()
         val ytmPlaylists = allPlaylists.filter { it.playlist.browseId != null }
         val spotifyOnlyPlaylists = allPlaylists.filter { it.playlist.browseId == null }
         if (ytmPlaylists.isEmpty() || spotifyOnlyPlaylists.isEmpty()) return
 
-        val importedIds = store.spotifyImportedIds("playlist").toSet()
+        val importedIds = store.spotifyImportedIdsForAccount(accountId, "playlist").toSet()
+        if (importedIds.isEmpty()) return
+        val unlinkedIds = store.unlinkedLocalPlaylistIds(accountId).toSet()
+        val activeLinkedIds = store.allActiveLinkedLocalPlaylistIds().toSet()
+
         for (spPlaylist in spotifyOnlyPlaylists) {
             if (spPlaylist.id !in importedIds) continue
+            if (spPlaylist.id in unlinkedIds || spPlaylist.id in activeLinkedIds) continue
+            if (store.isPlaylistProtected(accountId, spPlaylist.id, null, protectionSince)) continue
+
             val spSongs = store.playlistSongIds(spPlaylist.id)
+            val snapshot = store.spotifyImportValueForAccount(accountId, PLAYLIST_SNAPSHOT_KIND, spPlaylist.id)
+            if (!isUntouchedImport(spPlaylist.playlist.browseId, spSongs, snapshot)) continue
+
             val match =
                 ytmPlaylists.firstOrNull { ytm ->
+                    if (ytm.id in unlinkedIds || ytm.id in activeLinkedIds) return@firstOrNull false
                     val ytmSongs = store.playlistSongIds(ytm.id)
                     SpotifyLibraryFusion.shouldAutoFusePlaylist(
                         spotifyName = spPlaylist.playlist.name,
@@ -2205,21 +2345,30 @@ class SpotifySyncEngine internal constructor(
                     )
                 } ?: continue
 
-            val ytmEntries = store.playlistEntries(match.id)
-            val ytmCounts = ytmEntries.groupingBy { it.songId }.eachCount().toMutableMap()
-            val extras = mutableListOf<String>()
-            for (songId in spSongs) {
-                val c = ytmCounts[songId] ?: 0
-                if (c > 0) ytmCounts[songId] = c - 1 else extras += songId
-            }
             store.withTransaction {
+                if (isPlaylistProtected(accountId, spPlaylist.id, null, protectionSince)) return@withTransaction
+                if (hasAnyActivePlaylistLinkForLocal(spPlaylist.id)) return@withTransaction
+                val freshLocal = getPlaylistById(spPlaylist.id)?.playlist ?: return@withTransaction
+                val freshSongs = playlistEntries(spPlaylist.id).map { it.songId }
+                val freshSnapshot = spotifyImportValueForAccount(accountId, PLAYLIST_SNAPSHOT_KIND, spPlaylist.id)
+                if (!isUntouchedImport(freshLocal.browseId, freshSongs, freshSnapshot)) return@withTransaction
+
+                val ytmEntries = playlistEntries(match.id)
+                val ytmCounts = ytmEntries.groupingBy { it.songId }.eachCount().toMutableMap()
+                val extras = mutableListOf<String>()
+                for (songId in freshSongs) {
+                    val c = ytmCounts[songId] ?: 0
+                    if (c > 0) ytmCounts[songId] = c - 1 else extras += songId
+                }
                 var nextPos = (maxPlaylistSongPosition(match.id) ?: -1) + 1
                 extras.forEach { songId ->
                     insertPlaylistEntry(PlaylistSongMap(playlistId = match.id, songId = songId, position = nextPos++))
                 }
-                deleteSpotifyImport("playlist", spPlaylist.id)
-                deleteSpotifyImportBySource(PLAYLIST_SNAPSHOT_KIND, spPlaylist.id)
-                deletePlaylist(spPlaylist.playlist)
+                deleteSpotifyImportForAccount(accountId, "playlist", spPlaylist.id)
+                deleteSpotifyImportBySourceForAccount(accountId, PLAYLIST_SNAPSHOT_KIND, spPlaylist.id)
+                if (!hasAnySpotifyImportForLocal("playlist", spPlaylist.id)) {
+                    deletePlaylist(freshLocal)
+                }
             }
         }
     }
