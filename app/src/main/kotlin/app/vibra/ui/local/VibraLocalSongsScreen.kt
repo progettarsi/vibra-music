@@ -104,6 +104,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -175,7 +176,6 @@ import app.vibra.ui.theme.VibraTheme
 import app.vibra.ui.theme.resolveContentGlassColor
 import app.vibra.ui.theme.resolveContentGlassStroke
 import dev.chrisbanes.haze.hazeSource
-import java.util.Locale
 import kotlin.math.roundToInt
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.LocalPlayerConnection
@@ -317,7 +317,7 @@ fun VibraLocalSongsScreen(
             )
         }
 
-    val locale = Locale.getDefault()
+    val locale = LocalLocale.current.platformLocale
     val sortDescendingState = rememberUpdatedState(sortDescending)
     val visibleSongs by remember(viewModel, sortType, locale) {
         viewModel.songs.localSongResults(

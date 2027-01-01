@@ -27,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -302,20 +303,21 @@ fun VibraPlaybackSettingsScreen(
                     )
                 }
                 row {
+                    val locale = LocalLocale.current.platformLocale
                     val tenths =
                         (playbackFadeDuration.takeIf { it.isFinite() } ?: AudioMicroFadeController.PLAYBACK_FADE_DEFAULT_SECONDS)
                             .let { (it * 10f).roundToInt().coerceIn(2, 20) }
                     val secs = tenths / 10f
                     VibraSettingsSliderRow(
                         title = stringResource(R.string.vibra_settings_duration),
-                        valueLabel = String.format(Locale.getDefault(), "%.1f s", secs),
+                        valueLabel = String.format(locale, "%.1f s", secs),
                         value = tenths.toFloat(),
                         valueRange = 2f..20f,
                         onValueChange = { nextTenths ->
                             setPlaybackFadeDuration(nextTenths.roundToInt().coerceIn(2, 20) / 10f)
                         },
-                        minLabel = String.format(Locale.getDefault(), "%.1f s", AudioMicroFadeController.PLAYBACK_FADE_MIN_SECONDS),
-                        maxLabel = String.format(Locale.getDefault(), "%.1f s", AudioMicroFadeController.PLAYBACK_FADE_MAX_SECONDS),
+                        minLabel = String.format(locale, "%.1f s", AudioMicroFadeController.PLAYBACK_FADE_MIN_SECONDS),
+                        maxLabel = String.format(locale, "%.1f s", AudioMicroFadeController.PLAYBACK_FADE_MAX_SECONDS),
                         enabled = playbackFadeEnabled,
                     )
                 }

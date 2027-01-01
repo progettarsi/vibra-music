@@ -372,6 +372,13 @@ class MainActivity : ComponentActivity() {
                     intent.extras?.getString(Intent.EXTRA_TEXT)?.firstWebLink() != null
             )
 
+    private fun isColdStartHomeReadyNow(
+        homeViewModel: HomeViewModel,
+        homeAnchors: app.vibra.ui.shell.VibraHomeAnchors,
+    ): Boolean =
+        homeViewModel.screenState.value !is moe.rukamori.archivetune.home.HomeScreenState.Loading &&
+            !homeAnchors.mobileFeedPending.value
+
     private fun bindMusicService() {
         if (isMusicServiceBound) return
         isMusicServiceBound =
@@ -1038,9 +1045,7 @@ class MainActivity : ComponentActivity() {
                             anchors = homeAnchors,
                         )
                         brandLoaderController.startColdStartGate(
-                            homeReadyNow =
-                                homeViewModel.screenState.value !is moe.rukamori.archivetune.home.HomeScreenState.Loading &&
-                                    !homeAnchors.mobileFeedPending.value,
+                            homeReadyNow = isColdStartHomeReadyNow(homeViewModel, homeAnchors),
                             reducedMotion = rootReducedMotion,
                         )
                     }
