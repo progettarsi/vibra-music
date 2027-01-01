@@ -261,7 +261,7 @@ class VibraLibraryViewModel
         val likedSongs =
             library.likedSongsPreview()
                 .onEach { readiness.onEmission(LibraryReadinessTracker.BIT_LIKED, it.isNotEmpty()) }
-                .retainEagerIn(this, scope, emptyList())
+                .retainIn(this, scope, emptyList())
         val allLikedSongs =
             library.allLikedSongs()
                 .onEach { readiness.onEmission(LibraryReadinessTracker.BIT_LIKED, it.isNotEmpty()) }
@@ -271,7 +271,7 @@ class VibraLibraryViewModel
         val albums =
             library.albumsPreview()
                 .onEach { readiness.onEmission(LibraryReadinessTracker.BIT_ALBUMS, it.isNotEmpty()) }
-                .retainEagerIn(this, scope, emptyList())
+                .retainIn(this, scope, emptyList())
         val allAlbums =
             library.allAlbums()
                 .onEach { readiness.onEmission(LibraryReadinessTracker.BIT_ALBUMS, it.isNotEmpty()) }
@@ -279,7 +279,7 @@ class VibraLibraryViewModel
         val artists =
             library.artistsPreview()
                 .onEach { readiness.onEmission(LibraryReadinessTracker.BIT_ARTISTS, it.isNotEmpty()) }
-                .retainEagerIn(this, scope, emptyList())
+                .retainIn(this, scope, emptyList())
         val allArtists =
             library.allArtists()
                 .onEach { readiness.onEmission(LibraryReadinessTracker.BIT_ARTISTS, it.isNotEmpty()) }

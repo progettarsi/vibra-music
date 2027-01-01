@@ -56,6 +56,13 @@ class HistoryViewModel
                 canLoadMoreFlow = canLoadMoreEvents,
                 fetchPage = { limit, offset -> database.events(limit = limit, offset = offset) },
                 deleteByIds = { ids -> database.deleteEventsByIds(ids) },
+                fetchPageBefore = { beforeId, limit ->
+                    if (beforeId == null) {
+                        database.events(limit = limit, offset = 0)
+                    } else {
+                        database.eventsBefore(beforeId = beforeId, limit = limit)
+                    }
+                },
             )
 
         init {
@@ -173,9 +180,25 @@ internal class HistoryEventStore(
     private val fetchPage: suspend (limit: Int, offset: Int) -> List<EventWithSong>,
     private val deleteByIds: suspend (List<Long>) -> Unit,
     private val pageSize: Int = HISTORY_PAGE_SIZE,
+    private val fetchPageBefore: (suspend (beforeId: Long?, limit: Int) -> List<EventWithSong>)? = null,
 ) {
     private val mutex = Mutex()
-    private val loadedEvents = mutableListOf<EventWithSong>()
+    private val buckets = LinkedHashMap<DateAgo, MutableList<EventWithSong>>()
+    private val seenSongIdsByBucket = HashMap<DateAgo, HashSet<String>>()
+    private val frozenBuckets = HashMap<DateAgo, List<EventWithSong>>()
+    private var loadedCount = 0
+    private var lastEventId: Long? = null
+
+    private val dateAgoComparator =
+        compareBy<DateAgo> { dateAgo ->
+            when (dateAgo) {
+                DateAgo.Today -> 0L
+                DateAgo.Yesterday -> 1L
+                DateAgo.ThisWeek -> 2L
+                DateAgo.LastWeek -> 3L
+                is DateAgo.Other -> ChronoUnit.DAYS.between(dateAgo.date, today)
+            }
+        }
 
     suspend fun loadMore() {
         mutex.withLock {
@@ -187,7 +210,11 @@ internal class HistoryEventStore(
         if (uniqueEventIds.isEmpty()) return
         mutex.withLock {
             deleteByIds(uniqueEventIds)
-            loadedEvents.clear()
+            buckets.clear()
+            seenSongIdsByBucket.clear()
+            frozenBuckets.clear()
+            loadedCount = 0
+            lastEventId = null
             eventsFlow.value = emptyMap()
             canLoadMoreFlow.value = true
             loadNextPageLocked()
@@ -198,9 +225,36 @@ internal class HistoryEventStore(
         if (isLoadingMoreFlow.value || !canLoadMoreFlow.value) return
         isLoadingMoreFlow.value = true
         try {
-            val page = fetchPage(pageSize, loadedEvents.size)
-            loadedEvents += page
-            eventsFlow.value = loadedEvents.toList().groupEventsByDate()
+            val page =
+                fetchPageBefore?.invoke(lastEventId, pageSize)
+                    ?: fetchPage(pageSize, loadedCount)
+            loadedCount += page.size
+            page.lastOrNull()?.let { lastEventId = it.event.id }
+
+            if (page.isNotEmpty()) {
+                val touchedBuckets = HashSet<DateAgo>(4)
+                for (i in page.indices) {
+                    val item = page[i]
+                    val dateAgo = resolveDateAgo(item)
+                    val seen = seenSongIdsByBucket.getOrPut(dateAgo) { HashSet() }
+                    if (seen.add(item.song.id)) {
+                        buckets.getOrPut(dateAgo) { ArrayList() }.add(item)
+                        touchedBuckets.add(dateAgo)
+                    }
+                }
+                if (touchedBuckets.isNotEmpty()) {
+                    for (dateAgo in touchedBuckets) {
+                        frozenBuckets[dateAgo] = buckets.getValue(dateAgo).toList()
+                    }
+                    val sortedKeys = buckets.keys.sortedWith(dateAgoComparator)
+                    val snapshot = LinkedHashMap<DateAgo, List<EventWithSong>>(sortedKeys.size)
+                    for (i in sortedKeys.indices) {
+                        val key = sortedKeys[i]
+                        snapshot[key] = frozenBuckets.getValue(key)
+                    }
+                    eventsFlow.value = java.util.Collections.unmodifiableMap(snapshot)
+                }
+            }
             canLoadMoreFlow.value = page.size == pageSize
         } catch (exception: CancellationException) {
             throw exception
@@ -212,34 +266,16 @@ internal class HistoryEventStore(
         }
     }
 
-    private fun List<EventWithSong>.groupEventsByDate(): Map<DateAgo, List<EventWithSong>> {
-        val grouped =
-            groupBy {
-                val date = it.event.timestamp.toLocalDate()
-                val daysAgo = ChronoUnit.DAYS.between(date, today).toInt()
-                when {
-                    daysAgo == 0 -> DateAgo.Today
-                    daysAgo == 1 -> DateAgo.Yesterday
-                    date >= thisMonday -> DateAgo.ThisWeek
-                    date >= lastMonday -> DateAgo.LastWeek
-                    else -> DateAgo.Other(date.withDayOfMonth(1))
-                }
-            }.toSortedMap(
-                compareBy { dateAgo ->
-                    when (dateAgo) {
-                        DateAgo.Today -> 0L
-                        DateAgo.Yesterday -> 1L
-                        DateAgo.ThisWeek -> 2L
-                        DateAgo.LastWeek -> 3L
-                        is DateAgo.Other -> ChronoUnit.DAYS.between(dateAgo.date, today)
-                    }
-                },
-            )
-        val snapshot = LinkedHashMap<DateAgo, List<EventWithSong>>(grouped.size)
-        grouped.forEach { (dateAgo, items) ->
-            snapshot[dateAgo] = items.distinctBy { it.song.id }.toList()
+    private fun resolveDateAgo(item: EventWithSong): DateAgo {
+        val date = item.event.timestamp.toLocalDate()
+        val daysAgo = ChronoUnit.DAYS.between(date, today).toInt()
+        return when {
+            daysAgo == 0 -> DateAgo.Today
+            daysAgo == 1 -> DateAgo.Yesterday
+            date >= thisMonday -> DateAgo.ThisWeek
+            date >= lastMonday -> DateAgo.LastWeek
+            else -> DateAgo.Other(date.withDayOfMonth(1))
         }
-        return java.util.Collections.unmodifiableMap(snapshot)
     }
 }
 

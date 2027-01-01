@@ -10,6 +10,7 @@ package app.vibra.ui.home
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable as foundationCombinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -57,6 +58,7 @@ import app.vibra.ui.components.isLikedSongsArtworkUrl
 import app.vibra.ui.haptics.rememberVibraHaptics
 import app.vibra.ui.motion.combinedClickable
 import app.vibra.ui.motion.expansionElement
+import app.vibra.ui.motion.sharedTapBounce
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
@@ -182,22 +184,43 @@ internal fun HomeCoverTile(
             app.vibra.network.OfflineTapGuard.UNAVAILABLE_OFFLINE_ALPHA
         }
 
-    Box(
-        modifier =
-            modifier
-                .then(aspectMod)
-                .combinedClickable(
+    val isDirectPlaySong = card.target.songMediaIdOrNull() != null || card.target is HomeItemTarget.AlgoPick
+    val clickMod =
+        if (isDirectPlaySong) {
+            Modifier
+                .sharedTapBounce(true)
+                .foundationCombinedClickable(
                     interactionSource = interactionSource,
                     indication = null,
                     hapticFeedbackEnabled = false,
                     role = Role.Button,
-                    expansionShape = shape,
                     onClick = {
                         haptics.press()
                         onClick()
                     },
                     onLongClick = onLongClick,
-                ).graphicsLayer {
+                )
+        } else {
+            Modifier.combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                hapticFeedbackEnabled = false,
+                role = Role.Button,
+                expansionShape = shape,
+                onClick = {
+                    haptics.press()
+                    onClick()
+                },
+                onLongClick = onLongClick,
+            )
+        }
+
+    Box(
+        modifier =
+            modifier
+                .then(aspectMod)
+                .then(clickMod)
+                .graphicsLayer {
                     alpha = offlineAlpha
                     clip = true
                     this.shape = shape
@@ -216,6 +239,7 @@ internal fun HomeCoverTile(
             contentDescription = card.title.takeIf { it.isNotBlank() },
             sizePx = artworkSizePx,
             fallbackIcon = card.kind.defaultFallbackIcon,
+            participateInExpansionFlight = !isDirectPlaySong,
             ytimgResizePolicy =
                 if (aspectRatio != null && aspectRatio != 1f) {
                     YtimgResizePolicy.PreserveOriginal

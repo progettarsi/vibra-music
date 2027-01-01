@@ -5,6 +5,8 @@
 
 package app.vibra.metadata
 
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import app.vibra.canvas.AppleArtistArt
 import app.vibra.canvas.AppleArtistArtRepository
 import app.vibra.diagnostics.VibraHealthLogger
@@ -251,6 +253,12 @@ class MetadataEnrichmentRegistry internal constructor(
     private val _entries = MutableStateFlow<Map<String, EnrichedMetadata>>(emptyMap())
     val entries: StateFlow<Map<String, EnrichedMetadata>> = _entries.asStateFlow()
 
+    private val _revision = mutableIntStateOf(0)
+
+    /** Monotonic Compose snapshot revision incremented only when enriched entries are published. */
+    val revision: Int
+        get() = _revision.intValue
+
     /** Secondary O(1) index from normalized `lookupAlias` -> `entityKey`. */
     private val aliasIndex = ConcurrentHashMap<String, String>()
 
@@ -289,6 +297,7 @@ class MetadataEnrichmentRegistry internal constructor(
                                 }
                             }
                             _entries.value = merged
+                            bumpRevision()
                         }
                     }
                     dao.pruneExpiredEnrichments(now)
@@ -601,6 +610,13 @@ class MetadataEnrichmentRegistry internal constructor(
             flushJob?.cancel()
             flushJob = null
             _entries.value = updated
+            bumpRevision()
+        }
+    }
+
+    private fun bumpRevision() {
+        Snapshot.withMutableSnapshot {
+            _revision.intValue += 1
         }
     }
 

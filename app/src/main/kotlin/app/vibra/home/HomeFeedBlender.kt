@@ -4,6 +4,7 @@
  */
 package app.vibra.home
 
+import app.vibra.algo.home.bestFourAverage
 import app.vibra.algo.home.itemTaste
 import app.vibra.algo.profile.AffinityKind
 import app.vibra.algo.profile.ProfileView
@@ -23,6 +24,7 @@ import moe.rukamori.archivetune.spotify.models.SpotifyAlbum
 import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeed
 import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedItem
 import moe.rukamori.archivetune.spotify.models.SpotifyHomeFeedSection
+import java.util.IdentityHashMap
 import java.util.Locale
 
 /** Provenance of a Home shelf for balanced cross-source interleaving. */
@@ -517,68 +519,51 @@ object HomeFeedBlender {
 
         // Filter out-of-context generic shelves & negative-affinity items when relevance floor is enabled,
         // and rotate unseen items ahead of recently shown items inside each shelf.
-        val effectiveYt =
-            prepareShelvesForFeed(
-                shelves = fusedYt,
-                profile = profile,
-                bucket = bucket,
-                now = now,
-                artistLookup = artistLookup,
-                freshness = freshness,
-                minRelevanceThreshold = minRelevanceThreshold,
-            )
-        val effectiveSp =
-            prepareShelvesForFeed(
-                shelves = fusedSp,
-                profile = profile,
-                bucket = bucket,
-                now = now,
-                artistLookup = artistLookup,
-                freshness = freshness,
-                minRelevanceThreshold = minRelevanceThreshold,
-            )
+        val evaluation = FeedEvaluation(profile, bucket, now, artistLookup, freshness, minRelevanceThreshold)
+        val effectiveYt = evaluation.prepareShelvesForFeed(fusedYt)
+        val effectiveSp = evaluation.prepareShelvesForFeed(fusedSp)
 
         if (effectiveSp.isEmpty()) {
             val rankedYt =
                 if (profile != null || freshness.isActive || freshness.hasIgnoredFeedback) {
-                    scoreAndOrderSingleSource(effectiveYt, profile, bucket, now, artistLookup, freshness)
+                    evaluation.scoreAndOrderSingleSource(effectiveYt)
                 } else {
                     effectiveYt
                 }
-            return deduplicateShelves(rankedYt, initialSeenKeys)
+            return deduplicateShelves(rankedYt, initialSeenKeys, evaluation::key)
         }
         if (effectiveYt.isEmpty()) {
             val rankedSp =
-                scoreShelvesForBlend(effectiveSp, profile, bucket, now, artistLookup, freshness)
+                evaluation.scoreShelvesForBlend(effectiveSp)
                     .sortedByDescending { it.score }
                     .map { it.shelf }
-            return deduplicateShelves(rankedSp, initialSeenKeys)
+            return deduplicateShelves(rankedSp, initialSeenKeys, evaluation::key)
         }
 
         // Spotify-only user (YouTube Music logged out): lead with personalized Spotify shelves and
         // keep generic logged-out YouTube Music charts as a deduplicated discovery tail below.
         if (!ytmSignedIn) {
             val rankedSp =
-                scoreShelvesForBlend(effectiveSp, profile, bucket, now, artistLookup, freshness)
+                evaluation.scoreShelvesForBlend(effectiveSp)
                     .sortedByDescending { it.score }
                     .map { it.shelf }
             val rankedYt =
                 if (profile != null || freshness.isActive || freshness.hasIgnoredFeedback) {
-                    scoreAndOrderSingleSource(effectiveYt, profile, bucket, now, artistLookup, freshness)
+                    evaluation.scoreAndOrderSingleSource(effectiveYt)
                 } else {
                     effectiveYt
                 }
-            return deduplicateShelves(rankedSp + rankedYt, initialSeenKeys)
+            return deduplicateShelves(rankedSp + rankedYt, initialSeenKeys, evaluation::key)
         }
 
         val ytQueue =
             ArrayDeque(
-                scoreShelvesForBlend(effectiveYt, profile, bucket, now, artistLookup, freshness)
+                evaluation.scoreShelvesForBlend(effectiveYt)
                     .sortedByDescending { it.score },
             )
         val spQueue =
             ArrayDeque(
-                scoreShelvesForBlend(effectiveSp, profile, bucket, now, artistLookup, freshness)
+                evaluation.scoreShelvesForBlend(effectiveSp)
                     .sortedByDescending { it.score },
             )
 
@@ -628,7 +613,7 @@ object HomeFeedBlender {
             }
         }
 
-        return deduplicateShelves(blended, initialSeenKeys)
+        return deduplicateShelves(blended, initialSeenKeys, evaluation::key)
     }
 
     /**
@@ -686,6 +671,12 @@ object HomeFeedBlender {
     fun deduplicateShelves(
         shelves: List<HomeShelf>,
         initialSeenKeys: Set<String> = emptySet(),
+    ): List<HomeShelf> = deduplicateShelves(shelves, initialSeenKeys, ::canonicalIdentityKey)
+
+    private inline fun deduplicateShelves(
+        shelves: List<HomeShelf>,
+        initialSeenKeys: Set<String>,
+        keyOf: (HomeShelfItem) -> String?,
     ): List<HomeShelf> {
         val seen = HashSet<String>(initialSeenKeys)
         val result = ArrayList<HomeShelf>(shelves.size)
@@ -694,7 +685,7 @@ object HomeFeedBlender {
             val originalSize = shelf.items.size
             val kept = ArrayList<HomeShelfItem>(originalSize)
             for (item in shelf.items) {
-                val key = canonicalIdentityKey(item)
+                val key = keyOf(item)
                 if (key == null || seen.add(key)) {
                     kept += item
                 }
@@ -839,15 +830,48 @@ object HomeFeedBlender {
         val score: Double,
     )
 
-    private fun prepareShelvesForFeed(
-        shelves: List<HomeShelf>,
-        profile: ProfileView?,
-        bucket: Int,
-        now: Long,
-        artistLookup: SpotifyArtistLookup,
-        freshness: HomeFeedFreshnessContext,
-        minRelevanceThreshold: Double,
-    ): List<HomeShelf> {
+    // Confine normalized names and scores to one feed. A new play or a profile switch must
+    // be reflected on the next blend, even when the network returns the same objects.
+    private class FeedEvaluation(
+        val profile: ProfileView?,
+        private val bucket: Int,
+        val now: Long,
+        private val artistLookup: SpotifyArtistLookup,
+        val freshness: HomeFeedFreshnessContext,
+        val minRelevanceThreshold: Double,
+    ) {
+        private val keys =
+            if (freshness.shownItemKeys.isNotEmpty() || (profile != null && freshness.hasIgnoredFeedback)) {
+                IdentityHashMap<HomeShelfItem, String?>()
+            } else {
+                null
+            }
+        private val tastes =
+            if (profile != null && minRelevanceThreshold > 0.0) IdentityHashMap<HomeShelfItem, Double>() else null
+        private val shelfScores = if (tastes != null) IdentityHashMap<HomeShelf, Double>() else null
+
+        fun key(item: HomeShelfItem): String? {
+            val cache = keys ?: return canonicalIdentityKey(item)
+            if (cache.containsKey(item)) return cache[item]
+            return canonicalIdentityKey(item).also { cache[item] = it }
+        }
+
+        fun taste(item: HomeShelfItem): Double {
+            val profile = profile ?: return 0.0
+            tastes?.get(item)?.let { return it }
+            return shelfItemTaste(item, profile, bucket, now, artistLookup).also { tastes?.put(item, it) }
+        }
+
+        fun bestTaste(shelf: HomeShelf): Double {
+            if (profile == null) return 0.0
+            shelfScores?.get(shelf)?.let { return it }
+            return shelf.items.bestFourAverage(::taste).also { shelfScores?.put(shelf, it) }
+        }
+    }
+
+    private class RankedItem(val item: HomeShelfItem, val ignored: Int, val shown: Boolean)
+
+    private fun FeedEvaluation.prepareShelvesForFeed(shelves: List<HomeShelf>): List<HomeShelf> {
         if (shelves.isEmpty()) return emptyList()
 
         // Step 1: Rotate unseen items ahead of recently shown items inside each shelf,
@@ -857,7 +881,7 @@ object HomeFeedBlender {
                 val filteredItems =
                     if (profile != null && minRelevanceThreshold > 0.0) {
                         shelf.items.filter { item ->
-                            val taste = shelfItemTaste(item, profile, bucket, now, artistLookup)
+                            val taste = taste(item)
                             if (taste < NEGATIVE_ITEM_TASTE_CUTOFF) return@filter false
                             val seasonalPlaylistTitle =
                                 when (item) {
@@ -879,7 +903,7 @@ object HomeFeedBlender {
                         val threshold = freshness.ignoreCooldownThreshold.coerceAtLeast(1)
                         val active =
                             filteredItems.filter { item ->
-                                val key = canonicalIdentityKey(item)
+                                val key = key(item)
                                 (key?.let { freshness.ignoredItemCounts[it] } ?: 0) < threshold
                             }
                         // Never empty an entire shelf if all items are cooled down; keep least-ignored tail.
@@ -890,24 +914,14 @@ object HomeFeedBlender {
 
                 val orderedItems =
                     if (cooledItems.size > 1 && (freshness.shownItemKeys.isNotEmpty() || (profile != null && freshness.hasIgnoredFeedback))) {
+                        // Kotlin's stable sort retains source order for ties.
                         cooledItems
-                            .withIndex()
-                            .sortedWith(
-                                compareBy<IndexedValue<HomeShelfItem>>(
-                                    { indexed ->
-                                        if (profile != null && freshness.hasIgnoredFeedback) {
-                                            canonicalIdentityKey(indexed.value)?.let { freshness.ignoredItemCounts[it] } ?: 0
-                                        } else {
-                                            0
-                                        }
-                                    },
-                                    { indexed ->
-                                        val key = canonicalIdentityKey(indexed.value)
-                                        if (key != null && key in freshness.shownItemKeys) 1 else 0
-                                    },
-                                    { indexed -> indexed.index },
-                                ),
-                            ).map { it.value }
+                            .map { item ->
+                                val key = key(item)
+                                val ignored = if (profile != null && key != null) freshness.ignoredItemCounts[key] ?: 0 else 0
+                                RankedItem(item, ignored, key != null && key in freshness.shownItemKeys)
+                            }.sortedWith(compareBy<RankedItem> { it.ignored }.thenBy { it.shown })
+                            .map { it.item }
                     } else {
                         cooledItems
                     }
@@ -920,12 +934,7 @@ object HomeFeedBlender {
         // the user's relevance threshold whenever the user already has personalized shelves.
         val evaluated =
             refined.map { shelf ->
-                val bestTaste =
-                    shelf.items
-                        .map { shelfItemTaste(it, profile, bucket, now, artistLookup) }
-                        .sortedDescending()
-                        .take(4)
-                        .let { if (it.isEmpty()) 0.0 else it.average() }
+                val bestTaste = bestTaste(shelf)
                 val isPersonalized =
                     shelf.isPersonalMixShelf ||
                         isNewReleasesShelf(shelf) ||
@@ -997,38 +1006,22 @@ object HomeFeedBlender {
         return unit * 2.0 - 1.0
     }
 
-    private fun ignoredShelfPenalty(
-        shelf: HomeShelf,
-        freshness: HomeFeedFreshnessContext,
-    ): Double {
+    private fun FeedEvaluation.ignoredShelfPenalty(shelf: HomeShelf): Double {
         if (!freshness.hasIgnoredFeedback || shelf.items.isEmpty()) return 0.0
-        val sample = shelf.items.take(4)
-        val avgIgnored =
-            sample.map { item ->
-                val count = canonicalIdentityKey(item)?.let { freshness.ignoredItemCounts[it] } ?: 0
-                (count.coerceAtMost(5) * freshness.ignorePenaltyStep)
-            }.average()
-        return avgIgnored.coerceIn(0.0, 0.90)
+        val size = minOf(4, shelf.items.size)
+        var sum = 0.0
+        for (index in 0 until size) {
+            val count = key(shelf.items[index])?.let { freshness.ignoredItemCounts[it] } ?: 0
+            sum += count.coerceAtMost(5) * freshness.ignorePenaltyStep
+        }
+        return (sum / size).coerceIn(0.0, 0.90)
     }
 
-    private fun scoreAndOrderSingleSource(
-        shelves: List<HomeShelf>,
-        profile: ProfileView?,
-        bucket: Int,
-        now: Long,
-        artistLookup: SpotifyArtistLookup,
-        freshness: HomeFeedFreshnessContext = HomeFeedFreshnessContext.NONE,
-    ): List<HomeShelf> {
+    private fun FeedEvaluation.scoreAndOrderSingleSource(shelves: List<HomeShelf>): List<HomeShelf> {
         val count = shelves.size.coerceAtLeast(1)
         val rawTaste =
             shelves.mapIndexed { idx, shelf ->
-                val best =
-                    if (profile != null) {
-                        shelf.items.map { shelfItemTaste(it, profile, bucket, now, artistLookup) }.sortedDescending().take(4)
-                    } else {
-                        emptyList()
-                    }
-                val taste = if (best.isEmpty()) 0.0 else best.average()
+                val taste = bestTaste(shelf)
                 val posPrior =
                     if (freshness.isActive || freshness.hasIgnoredFeedback) {
                         NATIVE_POSITION_WEIGHT * (1.0 - idx.toDouble() / count.toDouble())
@@ -1036,7 +1029,7 @@ object HomeFeedBlender {
                         0.0
                     }
                 val freshDelta = shelfFreshnessDelta(shelf, now, freshness)
-                val ignorePenalty = if (profile != null) ignoredShelfPenalty(shelf, freshness) else 0.0
+                val ignorePenalty = if (profile != null) ignoredShelfPenalty(shelf) else 0.0
                 val genericPenalty = if (profile != null && isGenericChartOrTrendingShelf(shelf) && taste <= 0.0) OUT_OF_CONTEXT_DEMOTION else 0.0
                 Triple(shelf, taste, taste + posPrior + freshDelta - ignorePenalty - genericPenalty)
             }
@@ -1045,25 +1038,17 @@ object HomeFeedBlender {
         return rawTaste.sortedByDescending { it.third }.map { it.first }
     }
 
-    private fun scoreShelvesForBlend(
-        shelves: List<HomeShelf>,
-        profile: ProfileView?,
-        bucket: Int,
-        now: Long,
-        artistLookup: SpotifyArtistLookup,
-        freshness: HomeFeedFreshnessContext = HomeFeedFreshnessContext.NONE,
-    ): List<ScoredHomeShelf> {
+    private fun FeedEvaluation.scoreShelvesForBlend(shelves: List<HomeShelf>): List<ScoredHomeShelf> {
         val count = shelves.size.coerceAtLeast(1)
         return shelves.mapIndexed { idx, shelf ->
             val rankFraction = idx.toDouble() / count.toDouble()
             val freshDelta = shelfFreshnessDelta(shelf, now, freshness)
             val score =
                 if (profile != null) {
-                    val best = shelf.items.map { shelfItemTaste(it, profile, bucket, now, artistLookup) }.sortedDescending().take(4)
-                    val taste = if (best.isEmpty()) 0.0 else best.average()
+                    val taste = bestTaste(shelf)
                     val posPrior = NATIVE_POSITION_WEIGHT * (1.0 - rankFraction)
                     val mixBonus = if (shelf.isPersonalMixShelf) PERSONAL_MIX_SHELF_BONUS else 0.0
-                    val ignorePenalty = ignoredShelfPenalty(shelf, freshness)
+                    val ignorePenalty = ignoredShelfPenalty(shelf)
                     val genericPenalty = if (isGenericChartOrTrendingShelf(shelf) && taste <= 0.0) OUT_OF_CONTEXT_DEMOTION else 0.0
                     taste + posPrior + mixBonus + freshDelta - ignorePenalty - genericPenalty
                 } else {

@@ -1551,11 +1551,11 @@ private fun MiniPlayerProgressBar(
         modifier =
             modifier
                 .clearAndSetSemantics { }
-                .graphicsLayer { this.alpha = alpha() }
                 .vibraDamageBoundary(),
     ) {
+        val visibilityAlpha = alpha().coerceIn(0f, 1f)
         val fraction = animated.value.coerceIn(0f, 1f)
-        if (fraction <= 0.001f || size.width <= 0f || size.height <= 0f) return@Canvas
+        if (visibilityAlpha <= 0.001f || fraction <= 0.001f || size.width <= 0f || size.height <= 0f) return@Canvas
 
         val emphasis = scrubEmphasisState.value.coerceIn(0f, 1.15f)
         val barHeightPx = baseBarHeightPx + (scrubBarHeightPx - baseBarHeightPx) * emphasis
@@ -1573,7 +1573,7 @@ private fun MiniPlayerProgressBar(
         val edgeAlpha = DockTransitionMath.miniPlayerProgressEdgeAlpha(fraction)
         val peakAlpha = (0.88f + 0.12f * emphasis).coerceIn(0f, 1f)
 
-        paint.alpha = (255f * peakAlpha * edgeAlpha).roundToInt().coerceIn(0, 255)
+        paint.alpha = (255f * peakAlpha * edgeAlpha * visibilityAlpha).roundToInt().coerceIn(0, 255)
         colorMatrix.setScale(progressWidth.coerceAtLeast(1f), 1f)
         colorShader.setLocalMatrix(colorMatrix)
 

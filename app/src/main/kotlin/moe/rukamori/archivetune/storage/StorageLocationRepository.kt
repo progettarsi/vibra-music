@@ -46,6 +46,7 @@ import moe.rukamori.archivetune.utils.ArtworkStorage
 import moe.rukamori.archivetune.utils.PreferenceStore
 import moe.rukamori.archivetune.utils.dataStore
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
 enum class StorageFolderKind(
@@ -249,6 +250,7 @@ class StorageLocationRepository
                     .edit()
                     .putString(StorageRootPathMirrorKey, targetRoot.canonicalPath)
                     .apply()
+                invalidateDirectoryCache()
                 releasePersistedPermission(previousUri, replacementUri = null)
                 StorageRestartScheduler.schedule(context)
                 StorageFolderUpdateResult.Success
@@ -276,6 +278,7 @@ class StorageLocationRepository
                     .edit()
                     .remove(StorageRootPathMirrorKey)
                     .apply()
+                invalidateDirectoryCache()
                 releasePersistedPermission(previousUri, replacementUri = null)
                 StorageRestartScheduler.schedule(context)
                 StorageFolderUpdateResult.Success
@@ -614,10 +617,18 @@ class StorageLocationRepository
         }
 
         companion object {
+            // Vibra: cache resolved storage directories to avoid repeated SharedPreferences + stat() calls.
+            private val cachedDirectories = ConcurrentHashMap<StorageFolderKind, File>()
+
+            fun invalidateDirectoryCache() {
+                cachedDirectories.clear()
+            }
+
             fun cacheDirectory(
                 context: Context,
                 kind: StorageFolderKind,
             ): File {
+                cachedDirectories[kind]?.let { return it }
                 val configuredPath =
                     context
                         .storageLocationPreferences()
@@ -629,9 +640,12 @@ class StorageLocationRepository
                         context.allowedConfiguredStorageRoot(path)
                     }
                 val configuredDirectory = configuredRootDirectory?.resolve(kind.defaultDirectoryName)
-                return configuredDirectory
-                    ?.takeIf { it.isFastWritableDirectory() }
-                    ?: context.defaultCacheDirectory(kind)
+                val resolved =
+                    configuredDirectory
+                        ?.takeIf { it.isFastWritableDirectory() }
+                        ?: context.defaultCacheDirectory(kind)
+                cachedDirectories[kind] = resolved
+                return resolved
             }
 
             fun cacheFile(

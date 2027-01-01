@@ -27,7 +27,12 @@ class ObserveOnboardingDataUseCase
                 .combine(refreshSignals) { shouldShowOnboarding, _ ->
                     OnboardingData(
                         shouldShowOnboarding = shouldShowOnboarding,
-                        permissions = repository.currentPermissions(),
+                        permissions =
+                            if (shouldShowOnboarding) {
+                                repository.currentPermissions()
+                            } else {
+                                ImmutableList.of()
+                            },
                     )
                 }.flowOn(Dispatchers.IO)
     }

@@ -293,16 +293,37 @@ class AlbumMotionRepository(
         private const val SHARED_HIT_TTL_MS = 7L * 24 * 60 * 60 * 1000
         private const val SHARED_NEGATIVE_TTL_MS = 48L * 60 * 60 * 1000
 
+        @Volatile
+        private var pendingCacheDir: File? = null
+
+        @Volatile
+        private var sharedInitialized: Boolean = false
+
         val shared: AlbumMotionRepository by lazy {
+            val initialStore =
+                pendingCacheDir?.let { dir ->
+                    FileCanvasPersistentStore(File(dir, "vibra_album_motion_index_v2.json"))
+                }
             AlbumMotionRepository(
                 providers = CanvasConfig.albumProviders(),
                 hitTtlMs = SHARED_HIT_TTL_MS,
                 missTtlMs = SHARED_NEGATIVE_TTL_MS,
-            )
+                persistentStore = initialStore,
+            ).also { repo ->
+                sharedInitialized = true
+                if (initialStore == null) {
+                    pendingCacheDir?.let { dir ->
+                        repo.attachPersistentStore(FileCanvasPersistentStore(File(dir, "vibra_album_motion_index_v2.json")))
+                    }
+                }
+            }
         }
 
         fun ensureDiskCache(cacheDir: File) {
-            shared.attachPersistentStore(FileCanvasPersistentStore(File(cacheDir, "vibra_album_motion_index_v2.json")))
+            pendingCacheDir = cacheDir
+            if (sharedInitialized) {
+                shared.attachPersistentStore(FileCanvasPersistentStore(File(cacheDir, "vibra_album_motion_index_v2.json")))
+            }
         }
     }
 }

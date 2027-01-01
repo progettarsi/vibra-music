@@ -34,7 +34,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -47,6 +46,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.vibra.ui.components.VibraLoadingIndicator
+import app.vibra.ui.components.rememberHeaderDownloadState
 import app.vibra.ui.components.vibraGlassItems
 import app.vibra.ui.detail.DetailOptionItem
 import app.vibra.ui.detail.DetailTrackLeading
@@ -100,7 +100,6 @@ fun SpotifyPlaylistScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val downloadUtil = LocalDownloadUtil.current
-    val downloads by downloadUtil.downloads.collectAsStateWithLifecycle()
     val playerConnection = LocalPlayerConnection.current
     val coroutineScope = rememberCoroutineScope()
     val isPlaying by playerConnection?.isPlaying?.collectAsStateWithLifecycle()
@@ -112,22 +111,21 @@ fun SpotifyPlaylistScreen(
     val lazyListState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
     val downloadActionFailedMessage = stringResource(R.string.download_action_failed)
-    val latestDownloads by rememberUpdatedState(downloads)
 
+    val downloadSongIds = remember(state.downloadItems) { state.downloadItems.map(SpotifyDownloadItem::id) }
     val downloadState =
-        remember(state.downloadItems, downloads) {
-            headerDownloadState(
-                songIds = state.downloadItems.map(SpotifyDownloadItem::id),
-                downloads = downloads,
-            )
-        }
+        rememberHeaderDownloadState(
+            downloadUtil = downloadUtil,
+            songIds = downloadSongIds,
+        )
 
     fun handleDownloadAction(
         items: ImmutableList<SpotifyDownloadItem>,
         removeCompleted: Boolean = true,
     ) {
         val songIds = items.map(SpotifyDownloadItem::id)
-        when (headerDownloadState(songIds, latestDownloads)) {
+        val currentDownloads = downloadUtil.downloads.value
+        when (headerDownloadState(songIds, currentDownloads)) {
             HeaderDownloadState.Completed -> {
                 if (removeCompleted) {
                     sendRemoveDownloads(context = navController.context, songIds = songIds)
@@ -138,7 +136,7 @@ fun SpotifyPlaylistScreen(
                 sendRemoveDownloads(
                     context = navController.context,
                     songIds = songIds,
-                    downloads = latestDownloads,
+                    downloads = currentDownloads,
                 )
             }
 
@@ -146,7 +144,7 @@ fun SpotifyPlaylistScreen(
                 sendAddMissingDownloads(
                     context = navController.context,
                     songs = items.map { item -> HeaderDownloadItem(id = item.id, title = item.title) },
-                    downloads = latestDownloads,
+                    downloads = currentDownloads,
                 )
                 navController.navigate("auto_playlist/downloaded?tab=progress")
             }

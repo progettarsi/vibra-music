@@ -576,8 +576,9 @@ private fun buildGraduatedBandEffect(
 ): AndroidRenderEffect {
     val maxSigmaScaled = maxRadiusPx / band.downscale.toFloat()
     // Skip the extra 2-pass hardware Gaussian pre-blur when residual sigma fits cleanly inside the
-    // 9-tap separable AGSL kernel (preSigmaScaledPx <= 2.2f, e.g. Band 0 of 2-band top fade),
-    // saving 2 offscreen FBO passes per frame with identical visual softness.
+    // 9-tap separable AGSL kernel (preSigmaScaledPx <= 2.2f). Above 2.2f at 1/4 res the 9-tap
+    // residual stride exceeds 5 texels (>20 px on 450-480 dpi displays), causing visible dotted
+    // grid artifacts over moving artwork and text.
     val quantizedPre = if (band.preSigmaScaledPx > 2.2f) VibraNativeBlurCache.quantizePx(band.preSigmaScaledPx) else 0f
     val preEffect = if (quantizedPre > 0f) VibraNativeBlurCache.get(quantizedPre) else null
     val effectivePre = if (preEffect != null) quantizedPre else 0f

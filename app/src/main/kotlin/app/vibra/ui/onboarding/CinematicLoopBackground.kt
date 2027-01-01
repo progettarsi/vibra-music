@@ -6,14 +6,11 @@
 package app.vibra.ui.onboarding
 
 import android.content.ContentResolver
-import android.graphics.RenderEffect as AndroidRenderEffect
-import android.graphics.RuntimeShader
 import android.net.Uri
 import android.os.Build
 import android.view.TextureView
 import androidx.annotation.OptIn
 import androidx.annotation.RawRes
-import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -22,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -33,13 +31,10 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RenderEffect as ComposeRenderEffect
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -96,6 +91,7 @@ fun CinematicLoopBackground(
     modifier: Modifier = Modifier,
     isPlaying: Boolean = true,
     blurRadius: () -> Dp = { 0.dp },
+    blurAlpha: () -> Float = { if (blurRadius() > MinAgslBlurRadius) 1f else 0f },
     dimAlpha: () -> Float = { 0f },
     dimColor: Color = VibraTheme.colors.back,
     placeholderColor: Color = DefaultCinematicPlaceholderColor,
@@ -108,7 +104,6 @@ fun CinematicLoopBackground(
 ) {
     val renderMode = rememberVibraRenderMode()
     val reducedMotion = rememberReducedMotion()
-    val density = LocalDensity.current
     val currentOnFirstFrameRendered by rememberUpdatedState(onFirstFrameRendered)
 
     val canPlayVideo = renderMode == VibraRenderMode.FULL && !reducedMotion && videoResId != 0
@@ -120,40 +115,31 @@ fun CinematicLoopBackground(
         }
     }
 
-    val minBlurPx = with(density) { MinAgslBlurRadius.toPx() }
     val pausedBlurLayer =
         rememberVibraSharedBlurLayer(
             label = "CinematicPausedBackdrop",
             region = VibraBlurRegion.Full,
         )
-    val pausedBlurRadius =
-        remember(isPlaying, canPlayVideo, playbackFailed) {
-            if (!isPlaying && canPlayVideo && !playbackFailed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                blurRadius().coerceAtLeast(0.dp)
+    // Single 1/4-res frozen hardware blur snapshot captured once when transitioning off Welcome,
+    // crossfaded in purely via graphicsLayer { alpha = blurAlpha() } — eliminates per-frame
+    // full-resolution 1080x2340 AGSL RenderEffect allocations, 30+ MB scratch FBO spikes, and jank.
+    val activeBlurRadius by remember(canPlayVideo, playbackFailed) {
+        derivedStateOf {
+            if (canPlayVideo && !playbackFailed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val r = blurRadius().coerceAtLeast(0.dp)
+                if (r > MinAgslBlurRadius && blurAlpha() > 0.005f) r else 0.dp
             } else {
                 0.dp
             }
         }
-    val useFrozenPausedBlur = pausedBlurRadius > MinAgslBlurRadius
+    }
+    val useFrozenBlur = activeBlurRadius > MinAgslBlurRadius
 
-    LaunchedEffect(useFrozenPausedBlur, pausedBlurLayer) {
-        if (!useFrozenPausedBlur) {
+    LaunchedEffect(useFrozenBlur, pausedBlurLayer) {
+        if (!useFrozenBlur) {
             pausedBlurLayer.discard()
         }
     }
-
-    val agslShader =
-        remember(renderMode, reducedMotion) {
-            if (renderMode == VibraRenderMode.FULL &&
-                !reducedMotion &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-            ) {
-                createSoftBlurRuntimeShader()
-            } else {
-                null
-            }
-        }
-    val agslCache = remember(agslShader) { AgslSoftBlurCache() }
 
     Box(
         modifier =
@@ -163,9 +149,8 @@ fun CinematicLoopBackground(
                 .clearAndSetSemantics {},
     ) {
         // Stage container hosting the fallback + silent video surface.
-        // - While playing: applies cached 13-tap AGSL soft-blur only when blurRadius > 0.5.dp.
-        // - Once paused (Steps 2-5): bypasses full-res AGSL completely and captures Frame 0 once
-        //   into pausedBlurLayer (1/4 res, frozen = true -> 0.00 ms blur cost on subsequent redraws).
+        // Captures Frame 0 once into pausedBlurLayer (1/4 res, frozen = true -> 0.00 ms blur cost
+        // on every subsequent transition & configuration-step frame).
         Box(
             modifier =
                 Modifier
@@ -173,30 +158,13 @@ fun CinematicLoopBackground(
                     .clipToBounds()
                     .vibraSharedBlurSource(
                         layer = pausedBlurLayer,
-                        enabled = { useFrozenPausedBlur },
+                        enabled = { useFrozenBlur },
                         frozen = { true },
                     ).graphicsLayer {
                         val s = videoScale().coerceIn(1f, 1.5f)
                         transformOrigin = TransformOrigin.Center
                         scaleX = s
                         scaleY = s
-                        val currentBlurPx = blurRadius().coerceAtLeast(0.dp).toPx()
-                        renderEffect =
-                            if (!useFrozenPausedBlur &&
-                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                agslShader != null &&
-                                currentBlurPx > minBlurPx
-                            ) {
-                                resolveCachedSoftBlurEffect(
-                                    shader = agslShader,
-                                    cache = agslCache,
-                                    radiusPx = currentBlurPx,
-                                    widthPx = size.width.roundToInt(),
-                                    heightPx = size.height.roundToInt(),
-                                )
-                            } else {
-                                null
-                            }
                     },
         ) {
             if (!canPlayVideo || playbackFailed) {
@@ -212,15 +180,16 @@ fun CinematicLoopBackground(
             }
         }
 
-        // Frozen 1/4-res hardware blurred backdrop when video is paused (0.00 ms blur cost/frame).
-        if (useFrozenPausedBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        // Frozen 1/4-res hardware blurred backdrop faded in strictly in graphicsLayer (0.00 ms blur/frame).
+        if (useFrozenBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             Box(
                 modifier =
                     Modifier
                         .fillMaxSize()
+                        .graphicsLayer { alpha = blurAlpha().coerceIn(0f, 1f) }
                         .vibraSharedBlurSample(
                             layer = pausedBlurLayer,
-                            blurRadius = pausedBlurRadius,
+                            blurRadius = activeBlurRadius,
                             tint = Color.Transparent,
                             backgroundColor = placeholderColor,
                             fallbackTint = Color.Transparent,
@@ -493,89 +462,6 @@ private fun CinematicLoopVideoSurface(
     }
 }
 
-private class AgslSoftBlurCache {
-    var widthPx: Int = -1
-    var heightPx: Int = -1
-    val effects: HashMap<Int, ComposeRenderEffect> = HashMap(24)
-}
-
-@RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun createSoftBlurRuntimeShader(): RuntimeShader? =
-    runCatching { RuntimeShader(CinematicSoftBlurAgslSource) }.getOrNull()
-
-@RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun resolveCachedSoftBlurEffect(
-    shader: RuntimeShader,
-    cache: AgslSoftBlurCache,
-    radiusPx: Float,
-    widthPx: Int,
-    heightPx: Int,
-): ComposeRenderEffect? {
-    if (widthPx <= 0 || heightPx <= 0) return null
-    val rawRadius = radiusPx.roundToInt().coerceAtLeast(1)
-    // Quantize to 2 px buckets above 8 px so Step 1 <-> Step 2 transitions hit cache consistently.
-    val quantizedRadius = if (rawRadius > 8) ((rawRadius + 1) and 1.inv()) else rawRadius
-    if (cache.widthPx != widthPx || cache.heightPx != heightPx) {
-        cache.effects.clear()
-        cache.widthPx = widthPx
-        cache.heightPx = heightPx
-    }
-    cache.effects[quantizedRadius]?.let { return it }
-    if (cache.effects.size >= MaxAgslBlurCacheEntries) {
-        cache.effects.clear()
-    }
-    shader.setFloatUniform("radius", quantizedRadius.toFloat())
-    shader.setFloatUniform("resolution", widthPx.toFloat(), heightPx.toFloat())
-    val created =
-        AndroidRenderEffect
-            .createRuntimeShaderEffect(shader, "content")
-            .asComposeRenderEffect()
-    cache.effects[quantizedRadius] = created
-    return created
-}
-
-/**
- * Lightweight 13-tap Gaussian-weighted concentric radial AGSL soft-blur filter (API 33+):
- * - 1 center tap (w = 0.162)
- * - 4 inner-ring taps at 0°/90°/180°/270° (r * 0.40, w = 0.122 each)
- * - 8 outer-ring taps offset by 22.5° (r * 0.85, w = 0.04375 each)
- * Sum of weights = 1.000; coordinates are clamped inside `[0.5, resolution - 0.5]` to prevent
- * dark edge halos on full-bleed backdrops.
- */
-private const val CinematicSoftBlurAgslSource = """
-uniform shader content;
-uniform float radius;
-uniform float2 resolution;
-
-half4 main(float2 fragCoord) {
-    float2 minP = float2(0.5);
-    float2 maxP = max(resolution - float2(0.5), minP);
-
-    half4 acc = content.eval(clamp(fragCoord, minP, maxP)) * half(0.162);
-
-    float r1 = radius * 0.40;
-    acc += content.eval(clamp(fragCoord + float2( r1, 0.0), minP, maxP)) * half(0.122);
-    acc += content.eval(clamp(fragCoord + float2(-r1, 0.0), minP, maxP)) * half(0.122);
-    acc += content.eval(clamp(fragCoord + float2(0.0,  r1), minP, maxP)) * half(0.122);
-    acc += content.eval(clamp(fragCoord + float2(0.0, -r1), minP, maxP)) * half(0.122);
-
-    float r2 = radius * 0.85;
-    float a = r2 * 0.9238795;
-    float b = r2 * 0.3826834;
-    acc += content.eval(clamp(fragCoord + float2( a,  b), minP, maxP)) * half(0.04375);
-    acc += content.eval(clamp(fragCoord + float2(-a,  b), minP, maxP)) * half(0.04375);
-    acc += content.eval(clamp(fragCoord + float2( a, -b), minP, maxP)) * half(0.04375);
-    acc += content.eval(clamp(fragCoord + float2(-a, -b), minP, maxP)) * half(0.04375);
-    acc += content.eval(clamp(fragCoord + float2( b,  a), minP, maxP)) * half(0.04375);
-    acc += content.eval(clamp(fragCoord + float2(-b,  a), minP, maxP)) * half(0.04375);
-    acc += content.eval(clamp(fragCoord + float2( b, -a), minP, maxP)) * half(0.04375);
-    acc += content.eval(clamp(fragCoord + float2(-b, -a), minP, maxP)) * half(0.04375);
-
-    return acc;
-}
-"""
-
-private const val MaxAgslBlurCacheEntries: Int = 24
 private val MinAgslBlurRadius: Dp = 0.5.dp
 private const val DefaultPortraitAspectRatio: Float = 9f / 16f
 private const val DefaultCinematicTopScrimAlpha: Float = 0.42f

@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
@@ -655,52 +656,14 @@ private class SungWords(
                 allZero -> SolidColor(color.copy(alpha = color.alpha * base))
                 allFull -> SolidColor(color.copy(alpha = color.alpha * litAlpha))
                 else -> {
-                    val stops = cache.stops
-                    stops.clear()
-                    var last = 0f
-                    fun stop(
-                        x: Float,
-                        alpha: Float,
-                    ) {
-                        last = (x / width).coerceIn(last, 1f)
-                        stops += last to color.copy(alpha = color.alpha * alpha)
-                    }
-                    val firstAlpha = if (fills[0] >= 0.999f) litAlpha else base
-                    stop(0f, firstAlpha)
-                    for (i in spans.indices) {
-                        val span = spans[i]
-                        val f = fills[i]
-                        when {
-                            f <= 0.001f -> {
-                                stop(span.left, base)
-                                stop(span.right, base)
-                            }
-                            f >= 0.999f -> {
-                                stop(span.left, litAlpha)
-                                stop(span.right, litAlpha)
-                            }
-                            else -> {
-                                val spanWidth = (span.right - span.left).coerceAtLeast(1f)
-                                val feather = minOf(spanWidth * 0.35f, 24f).coerceAtLeast(1f)
-                                val sweep = lerp(span.left - feather, span.right + feather, f)
-                                val featherStart = sweep - feather
-                                val featherEnd = sweep + feather
-                                val leftAlpha = lerp(litAlpha, base, ((span.left - featherStart) / (2f * feather)).coerceIn(0f, 1f))
-                                val rightAlpha = lerp(litAlpha, base, ((span.right - featherStart) / (2f * feather)).coerceIn(0f, 1f))
-                                stop(span.left, leftAlpha)
-                                if (featherStart > span.left && featherStart < span.right) {
-                                    stop(featherStart, litAlpha)
-                                }
-                                if (featherEnd > span.left && featherEnd < span.right) {
-                                    stop(featherEnd, base)
-                                }
-                                stop(span.right, rightAlpha)
-                            }
-                        }
-                    }
-                    val lastAlpha = if (fills[spans.lastIndex] >= 0.999f) litAlpha else base
-                    stop(width, lastAlpha)
-                    Brush.horizontalGradient(*stops.toTypedArray(), startX = 0f, endX = width)
+                    val gradient = cache.gradient
+                    gradient.update(spans, fills, width, color, base, litAlpha)
+                    ShaderBrush(
+                        android.graphics.LinearGradient(
+                            0f, 0f, width, 0f,
+                            gradient.colors, gradient.positions, android.graphics.Shader.TileMode.CLAMP,
+                        ),
+                    )
                 }
             }
         cache.color = color
@@ -713,7 +676,7 @@ private class SungWords(
 
     private class RowBrushCache(spanCount: Int) {
         val scratch = FloatArray(spanCount) { Float.NaN }
-        val stops = ArrayList<Pair<Float, Color>>(spanCount * 4 + 2)
+        val gradient by lazy(LazyThreadSafetyMode.NONE) { WordGradientStops() }
         var color: Color = Color.Unspecified
         var width: Float = Float.NaN
         var base: Float = Float.NaN
@@ -745,13 +708,6 @@ private class SungWords(
         return rows
     }
 }
-
-/** The part of word [syllable] that lies on one visual row, in px. */
-private class WordSpan(
-    val syllable: Int,
-    val left: Float,
-    val right: Float,
-)
 
 /**
  * Shared quantized blur cache across all lyric rows, so inactive lines at the same distance

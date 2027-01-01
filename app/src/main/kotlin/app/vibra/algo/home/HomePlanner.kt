@@ -77,6 +77,23 @@ internal fun scoreShelves(
     now: Long,
 ): Map<String, Double> =
     shelves.associate { (key, items) ->
-        val best = items.map { itemTaste(it, profile, bucket, now) }.sortedDescending().take(4)
-        key to if (best.isEmpty()) 0.0 else best.average()
+        key to items.bestFourAverage { itemTaste(it, profile, bucket, now) }
     }
+
+/** Same descending summation order as sortedDescending().take(4).average(), with fixed storage. */
+internal inline fun <T> List<T>.bestFourAverage(score: (T) -> Double): Double {
+    if (isEmpty()) return 0.0
+    val best = DoubleArray(minOf(4, size))
+    var count = 0
+    for (item in this) {
+        val value = score(item)
+        var at = count
+        while (at > 0 && value.compareTo(best[at - 1]) > 0) {
+            if (at < best.size) best[at] = best[at - 1]
+            at--
+        }
+        if (at < best.size) best[at] = value
+        if (count < best.size) count++
+    }
+    return best.average()
+}

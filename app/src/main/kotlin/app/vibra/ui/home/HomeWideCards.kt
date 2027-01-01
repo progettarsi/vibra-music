@@ -23,16 +23,13 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -55,6 +52,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -62,9 +60,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
+import kotlin.math.roundToInt
 import app.vibra.performance.ArtworkPalettes
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.components.applyStackBlur
@@ -78,6 +78,7 @@ import app.vibra.ui.motion.VibraPressScale
 import app.vibra.ui.motion.combinedClickable
 import app.vibra.ui.motion.expansionElement
 import app.vibra.ui.motion.independentTapFeedback
+import app.vibra.ui.motion.vibraPressBackground
 import app.vibra.ui.motion.vibraPressScale
 import app.vibra.ui.theme.LocalVibraContentSurfaceTint
 import app.vibra.ui.theme.LocalVibraRadii
@@ -154,24 +155,45 @@ internal fun HomeWideCoverCard(
             lookupAlias = enrichAlias,
         )
     val defaultTint = Color(0xFF1A1618)
-    var targetTint by remember(artworkUrl) {
-        val peeked = artworkUrl?.takeIf { it.isNotBlank() && !isLikedSongsArtworkUrl(it) }?.let { ArtworkPalettes.peek(it) }
-        mutableStateOf(extractReadableDominantTint(peeked) ?: defaultTint)
-    }
-    LaunchedEffect(artworkUrl) {
-        if (artworkUrl.isNullOrBlank() || isLikedSongsArtworkUrl(artworkUrl)) {
-            targetTint = if (isLikedSongsArtworkUrl(artworkUrl)) Color(0xFF5A0B3B) else defaultTint
-            return@LaunchedEffect
+    val likedTint = Color(0xFF5A0B3B)
+    val peekedPalette =
+        remember(artworkUrl) {
+            artworkUrl
+                ?.takeIf { it.isNotBlank() && !isLikedSongsArtworkUrl(it) }
+                ?.let { ArtworkPalettes.peek(it) }
         }
-        val palette = ArtworkPalettes.load(context, artworkUrl)
-        extractReadableDominantTint(palette)?.let { targetTint = it }
-    }
-    val gradientColorState =
-        animateColorAsState(
-            targetValue = targetTint,
-            animationSpec = Liquid.effects(LiquidSpeed.Default),
-            label = "wideCoverTint",
+    val hasCachedPalette =
+        artworkUrl.isNullOrBlank() ||
+            isLikedSongsArtworkUrl(artworkUrl) ||
+            peekedPalette != null
+    var targetTint by remember(artworkUrl) {
+        mutableStateOf(
+            when {
+                isLikedSongsArtworkUrl(artworkUrl) -> likedTint
+                else -> extractReadableDominantTint(peekedPalette) ?: defaultTint
+            },
         )
+    }
+    if (!hasCachedPalette) {
+        LaunchedEffect(artworkUrl) {
+            val url = artworkUrl ?: return@LaunchedEffect
+            val palette = ArtworkPalettes.load(context, url)
+            extractReadableDominantTint(palette)?.let { targetTint = it }
+        }
+    }
+    val gradientColorProvider: () -> Color =
+        if (hasCachedPalette) {
+            { targetTint }
+        } else {
+            val animated =
+                animateColorAsState(
+                    targetValue = targetTint,
+                    animationSpec = Liquid.effects(LiquidSpeed.Default),
+                    label = "wideCoverTint",
+                )
+            val provider: () -> Color = { animated.value }
+            provider
+        }
 
     HomeBlockSectionWrapper(
         header = block.sectionHeader,
@@ -230,7 +252,7 @@ internal fun HomeWideCoverCard(
                             var cachedColor = Color.Unspecified
                             var cachedDominantBrush: Brush? = null
                             onDrawBehind {
-                                val current = gradientColorState.value
+                                val current = gradientColorProvider()
                                 val dominantBrush =
                                     if (cachedDominantBrush != null && cachedColor == current) {
                                         cachedDominantBrush!!
@@ -416,19 +438,18 @@ internal fun HomeWideBleedCard(
         )
     }
 
-    LaunchedEffect(artworkUrl, usePreBakedBlur) {
-        if (!usePreBakedBlur || artworkUrl.isNullOrBlank()) {
-            bakedBleed = null
-            return@LaunchedEffect
-        }
-        WideBleedBitmapCache.get(artworkUrl)?.let {
-            bakedBleed = it
-            return@LaunchedEffect
-        }
-        val built = bakeWideBleedArtwork(context.applicationContext, artworkUrl)
-        if (built != null) {
-            WideBleedBitmapCache.put(artworkUrl, built)
-            bakedBleed = built
+    if (usePreBakedBlur && !artworkUrl.isNullOrBlank() && bakedBleed == null) {
+        LaunchedEffect(artworkUrl) {
+            val existing = WideBleedBitmapCache.get(artworkUrl)
+            if (existing != null) {
+                bakedBleed = existing
+                return@LaunchedEffect
+            }
+            val built = bakeWideBleedArtwork(context.applicationContext, artworkUrl)
+            if (built != null) {
+                WideBleedBitmapCache.put(artworkUrl, built)
+                bakedBleed = built
+            }
         }
     }
 
@@ -452,7 +473,8 @@ internal fun HomeWideBleedCard(
         onBrowse = onBrowse,
         modifier = modifier,
     ) {
-        BoxWithConstraints(
+        val trailingReserve = if (canDirectPlay) 58.dp else 44.dp
+        Layout(
             modifier =
                 Modifier
                     .fillMaxWidth()
@@ -483,237 +505,241 @@ internal fun HomeWideBleedCard(
                         strokeWidth = 0.75.dp,
                         enableSharedBlur = true,
                     ),
-        ) {
-            // Keep bleedWidth >= cardHeight so 180x180 ContentScale.Crop never slices the horizontal fade.
-            val bleedWidth = (maxWidth * 0.34f).coerceIn(cardHeight, 132.dp)
-            // Alpha dissolve finishes strictly at 84% of bleedWidth, leaving a clean dark buffer before text.
-            val textStartPadding = (bleedWidth * 0.88f).coerceAtLeast(94.dp)
-
-            // Left artwork dissolving cleanly rightward into the card surface
-            Box(
-                modifier =
-                    Modifier
-                        .align(Alignment.CenterStart)
-                        .width(bleedWidth)
-                        .fillMaxHeight(),
-            ) {
-                val preBaked = bakedBleed
-                if (usePreBakedBlur && preBaked != null) {
-                    Image(
-                        bitmap = preBaked,
-                        contentDescription = block.card.title,
-                        contentScale = ContentScale.Crop,
-                        alignment = Alignment.CenterEnd,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    VibraArtwork(
-                        url = artworkUrl,
-                        shape = RectangleShape,
-                        contentDescription = block.card.title,
-                        sizePx = 320,
-                        fallbackIcon = block.card.kind.defaultFallbackIcon,
-                        participateInExpansionFlight = false,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    // Cached horizontal dissolve matching exact composited card tone (zero seam on LOW/loading)
-                    val screenTint = LocalVibraContentSurfaceTint.current
-                    val resolvedFallbackFill =
-                        resolveContentGlassColor(
-                            if (pressed) colors.contentGlassTapped else colors.contentGlassFallback,
-                            screenTint,
+            content = {
+                // Left artwork dissolving cleanly rightward into the card surface
+                Box {
+                    val preBaked = bakedBleed
+                    if (usePreBakedBlur && preBaked != null) {
+                        Image(
+                            bitmap = preBaked,
+                            contentDescription = block.card.title,
+                            contentScale = ContentScale.Crop,
+                            alignment = Alignment.CenterEnd,
+                            modifier = Modifier.fillMaxSize(),
                         )
-                    val dissolveBase = compositeOverlayTint(Color.Black, resolvedFallbackFill)
-                    Box(
-                        modifier =
-                            Modifier
-                                .fillMaxSize()
-                                .clearAndSetSemantics {}
-                                .drawWithCache {
-                                    val brush =
-                                        Brush.horizontalGradient(
-                                            0.00f to Color.Transparent,
-                                            0.46f to Color.Transparent,
-                                            0.72f to dissolveBase.copy(alpha = 0.78f),
-                                            0.86f to dissolveBase,
-                                            1.00f to dissolveBase,
-                                        )
-                                    onDrawBehind { drawRect(brush = brush) }
-                                },
-                    )
+                    } else {
+                        VibraArtwork(
+                            url = artworkUrl,
+                            shape = RectangleShape,
+                            contentDescription = block.card.title,
+                            sizePx = 320,
+                            fallbackIcon = block.card.kind.defaultFallbackIcon,
+                            participateInExpansionFlight = false,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        // Cached horizontal dissolve matching exact composited card tone (zero seam on LOW/loading)
+                        val screenTint = LocalVibraContentSurfaceTint.current
+                        val resolvedFallbackFill =
+                            resolveContentGlassColor(
+                                if (pressed) colors.contentGlassTapped else colors.contentGlassFallback,
+                                screenTint,
+                            )
+                        val dissolveBase = compositeOverlayTint(Color.Black, resolvedFallbackFill)
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxSize()
+                                    .clearAndSetSemantics {}
+                                    .drawWithCache {
+                                        val brush =
+                                            Brush.horizontalGradient(
+                                                0.00f to Color.Transparent,
+                                                0.46f to Color.Transparent,
+                                                0.72f to dissolveBase.copy(alpha = 0.78f),
+                                                0.86f to dissolveBase,
+                                                1.00f to dissolveBase,
+                                            )
+                                        onDrawBehind { drawRect(brush = brush) }
+                                    },
+                        )
+                    }
+
+                    if (isPodcastCard) {
+                        HomePodcastBadgePill(
+                            label = stringResource(R.string.vibra_search_kind_podcast),
+                            modifier =
+                                Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(10.dp),
+                        )
+                    }
                 }
 
-                if (isPodcastCard) {
-                    HomePodcastBadgePill(
-                        label = stringResource(R.string.vibra_search_kind_podcast),
-                        modifier =
-                            Modifier
-                                .align(Alignment.TopStart)
-                                .padding(10.dp),
-                    )
-                }
-            }
-
-            // Center editorial copy cleanly separated from artwork bleed and right action
-            val trailingReserve = if (canDirectPlay) 58.dp else 44.dp
-            Column(
-                modifier =
-                    Modifier
-                        .align(Alignment.CenterStart)
-                        .fillMaxWidth()
-                        .padding(start = textStartPadding, end = trailingReserve, top = 10.dp, bottom = 10.dp),
-                verticalArrangement = Arrangement.Center,
-            ) {
-                if (isPodcastCard) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            painter = painterResource(VibraIcons.Mic),
-                            contentDescription = null,
-                            tint = VibraNoir.Accent,
-                            modifier = Modifier.size(14.dp),
-                        )
+                // Center editorial copy cleanly separated from artwork bleed and right action
+                Column(
+                    modifier = Modifier.padding(vertical = 10.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    if (isPodcastCard) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                painter = painterResource(VibraIcons.Mic),
+                                contentDescription = null,
+                                tint = VibraNoir.Accent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = block.card.title,
+                                style =
+                                    MaterialTheme.typography.titleMedium.copy(
+                                        fontSize = 16.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        lineHeight = 20.sp,
+                                    ),
+                                color = VibraNoir.Accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.expansionElement(block.card.title, "title"),
+                            )
+                        }
+                        if (!block.description.isNullOrBlank()) {
+                            Text(
+                                text = block.description,
+                                style =
+                                    MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Normal,
+                                        lineHeight = 16.5.sp,
+                                    ),
+                                color = colors.muted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 4.dp),
+                            )
+                        }
+                    } else {
+                        if (showKicker) {
+                            Text(
+                                text = block.kicker.orEmpty(),
+                                style =
+                                    MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        lineHeight = 15.5.sp,
+                                    ),
+                                color = colors.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(bottom = 2.dp),
+                            )
+                        }
                         Text(
                             text = block.card.title,
                             style =
-                                MaterialTheme.typography.titleMedium.copy(
-                                    fontSize = 16.5.sp,
+                                MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = 17.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    lineHeight = 20.sp,
+                                    lineHeight = 21.5.sp,
                                 ),
                             color = VibraNoir.Accent,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.expansionElement(block.card.title, "title"),
                         )
-                    }
-                    if (!block.description.isNullOrBlank()) {
-                        Text(
-                            text = block.description,
-                            style =
-                                MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Normal,
-                                    lineHeight = 16.5.sp,
-                                ),
-                            color = colors.muted,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
-                } else {
-                    if (showKicker) {
-                        Text(
-                            text = block.kicker.orEmpty(),
-                            style =
-                                MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    lineHeight = 15.5.sp,
-                                ),
-                            color = colors.muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(bottom = 2.dp),
-                        )
-                    }
-                    Text(
-                        text = block.card.title,
-                        style =
-                            MaterialTheme.typography.titleLarge.copy(
-                                fontSize = 17.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                lineHeight = 21.5.sp,
-                            ),
-                        color = VibraNoir.Accent,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.expansionElement(block.card.title, "title"),
-                    )
-                    val extraMeta =
-                        block.card.subtitle
-                            ?.takeIf { sub ->
-                                sub.isNotBlank() &&
-                                    !sub.equals(block.kicker, ignoreCase = true) &&
-                                    !sub.equals(block.card.title, ignoreCase = true)
-                            }
-                    if (!extraMeta.isNullOrBlank()) {
-                        Text(
-                            text = extraMeta,
-                            style =
-                                MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    lineHeight = 15.sp,
-                                ),
-                            color = colors.secondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
+                        val extraMeta =
+                            block.card.subtitle
+                                ?.takeIf { sub ->
+                                    sub.isNotBlank() &&
+                                        !sub.equals(block.kicker, ignoreCase = true) &&
+                                        !sub.equals(block.card.title, ignoreCase = true)
+                                }
+                        if (!extraMeta.isNullOrBlank()) {
+                            Text(
+                                text = extraMeta,
+                                style =
+                                    MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        lineHeight = 15.sp,
+                                    ),
+                                color = colors.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                        }
                     }
                 }
-            }
 
-            // Right-side visual anchor: compact dark-glass Play button (when directly playable) or decorative chevron
-            if (canDirectPlay) {
-                val playInteraction = remember { MutableInteractionSource() }
-                val playPressed by playInteraction.collectIsPressedAsState()
-                val playFill =
-                    if (playPressed) {
-                        compositeOverlayTint(colors.badgeFill, colors.surfaceStroke)
-                    } else {
-                        colors.badgeFill
-                    }
-                Box(
-                    modifier =
-                        Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 6.dp)
-                            .size(48.dp)
-                            .independentTapFeedback()
-                            .vibraPressScale(playPressed, VibraPressScale.Icon)
-                            .foundationClickable(
-                                interactionSource = playInteraction,
-                                indication = null,
-                                role = Role.Button,
-                                onClickLabel = playContentDesc,
-                                onClick = { onItemPlay(block.card.target) },
-                            ),
-                    contentAlignment = Alignment.Center,
-                ) {
+                // Right-side visual anchor: compact dark-glass Play button (when directly playable) or decorative chevron
+                if (canDirectPlay) {
+                    val playInteraction = remember { MutableInteractionSource() }
                     Box(
                         modifier =
                             Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(playFill, CircleShape)
-                                .border(0.75.dp, colors.surfaceStroke, CircleShape),
+                                .padding(end = 6.dp)
+                                .size(48.dp)
+                                .independentTapFeedback()
+                                .vibraPressScale(playInteraction, scale = VibraPressScale.Icon)
+                                .foundationClickable(
+                                    interactionSource = playInteraction,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClickLabel = playContentDesc,
+                                    onClick = { onItemPlay(block.card.target) },
+                                ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            painter = painterResource(VibraIcons.Play),
-                            contentDescription = playContentDesc,
-                            tint = VibraNoir.Accent,
-                            modifier = Modifier.size(17.dp),
-                        )
+                        Box(
+                            modifier =
+                                Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.badgeFill, CircleShape)
+                                    .vibraPressBackground(playInteraction, colors.surfaceStroke, CircleShape)
+                                    .border(0.75.dp, colors.surfaceStroke, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(VibraIcons.Play),
+                                contentDescription = playContentDesc,
+                                tint = VibraNoir.Accent,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
                     }
+                } else {
+                    Icon(
+                        painter = painterResource(VibraIcons.ChevronRight),
+                        contentDescription = null,
+                        tint = colors.muted,
+                        modifier =
+                            Modifier
+                                .padding(end = 14.dp)
+                                .size(20.dp)
+                                .clearAndSetSemantics {},
+                    )
                 }
-            } else {
-                Icon(
-                    painter = painterResource(VibraIcons.ChevronRight),
-                    contentDescription = null,
-                    tint = colors.muted,
-                    modifier =
-                        Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 14.dp)
-                            .size(20.dp)
-                            .clearAndSetSemantics {},
+            },
+        ) { measurables, constraints ->
+            val maxW = constraints.maxWidth
+            val cardH = constraints.maxHeight
+            // Keep bleedWidth >= cardHeight so 180x180 ContentScale.Crop never slices the horizontal fade.
+            val maxBleedPx = 132.dp.roundToPx()
+            val minBleedPx = cardH.coerceAtMost(maxBleedPx)
+            val bleedW = (maxW * 0.34f).roundToInt().coerceIn(minBleedPx, maxBleedPx)
+            // Alpha dissolve finishes strictly at 84% of bleedWidth, leaving a clean dark buffer before text.
+            val textStartPx = (bleedW * 0.88f).roundToInt().coerceAtLeast(94.dp.roundToPx())
+            val trailingReservePx = trailingReserve.roundToPx()
+            val copyW = (maxW - textStartPx - trailingReservePx).coerceAtLeast(0)
+
+            val bleedPlaceable = measurables[0].measure(Constraints.fixed(bleedW, cardH))
+            val copyPlaceable =
+                measurables[1].measure(
+                    Constraints(minWidth = copyW, maxWidth = copyW, minHeight = 0, maxHeight = cardH),
                 )
+            val trailingPlaceable =
+                measurables[2].measure(
+                    Constraints(minWidth = 0, maxWidth = maxW, minHeight = 0, maxHeight = cardH),
+                )
+
+            layout(maxW, cardH) {
+                bleedPlaceable.placeRelative(0, 0)
+                copyPlaceable.placeRelative(textStartPx, (cardH - copyPlaceable.height) / 2)
+                trailingPlaceable.placeRelative(maxW - trailingPlaceable.width, (cardH - trailingPlaceable.height) / 2)
             }
         }
     }

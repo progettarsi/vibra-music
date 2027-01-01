@@ -1037,19 +1037,16 @@ fun VibraPlayerSheet(
                     onCommitSwipe = onCommitSwipe,
                 )
             // The pages a swipe reveals: the previous and next tracks' covers, prefetched.
-            // Keyed on raw player state (rawMetadata.id, currentWindowIndex, queueRows, repeat/shuffle)
-            // as well as optimistic metadata.id so optimistic skips during micro-fade never lock
-            // nextCover onto the current track.
+            // Keyed on O(1) neighbourMedia rather than full queueRows so queue mutations elsewhere
+            // never recompose the player sheet root.
             val metadataEnrichment = LocalMetadataEnrichment.current
-            val playerWindowIndex by connection.currentWindowIndex.collectAsStateWithLifecycle()
-            val playerQueueRows by connection.queueRows.collectAsStateWithLifecycle()
+            val neighbourMedia by connection.neighbourMedia.collectAsStateWithLifecycle()
             val (previousCover, nextCover) =
                 remember(
                     connection,
                     metadataEnrichment,
                     rawMetadata.id,
-                    playerWindowIndex,
-                    playerQueueRows,
+                    neighbourMedia,
                     metadata.id,
                     nowPlaying.canSkipNext,
                     nowPlaying.canSkipPrevious,
@@ -1058,13 +1055,33 @@ fun VibraPlayerSheet(
                 ) {
                     if (connection.isDisposed) {
                         null to null
+                    } else if (metadata.id == rawMetadata.id) {
+                        val prev =
+                            neighbourMedia.previous?.let { prevMeta ->
+                                resolvePreferredCoverUrl(
+                                    metadata = prevMeta,
+                                    enrichmentRegistry = metadataEnrichment,
+                                    fallbackUrl = prevMeta.thumbnailUrl,
+                                )
+                            }
+                        val next =
+                            neighbourMedia.next?.let { nextMeta ->
+                                resolvePreferredCoverUrl(
+                                    metadata = nextMeta,
+                                    enrichmentRegistry = metadataEnrichment,
+                                    fallbackUrl = nextMeta.thumbnailUrl,
+                                )
+                            }
+                        prev to next
                     } else {
                         connection.player.neighbourArtwork(activeMediaId = metadata.id) { key, alias ->
                             metadataEnrichment?.peekImageUrl(key, alias)
                         }
                     }
                 }
-            PrefetchCovers(listOf(previousCover, nextCover, autoDjOutgoingUrl, autoDjIncomingUrl))
+            if (sheet.isOpenOrOpening || autoDjMeta.approaching || autoDjController.isVisible) {
+                PrefetchCovers(listOf(previousCover, nextCover, autoDjOutgoingUrl, autoDjIncomingUrl))
+            }
             // Deterministic `Cover ↔ Video ↔ Canvas` visual state machine:
             // - Cover stays rendered underneath at all times until the active motion surface
             //   confirms `FIRST_FRAME_READY` for `metadata.id` (zero black flashes, zero stale callbacks).
@@ -3788,20 +3805,6 @@ private fun PlayerControls(
         }
     val plainTransport = playerStyle.transportButtonStyle == PlayerTransportButtonStyle.PLAIN_GLYPH
     val timerPanel = LocalSleepTimerPanel.current
-    val librarySong by connection.currentSong.collectAsStateWithLifecycle(initialValue = null)
-    val dbLiked = librarySong?.song?.liked ?: metadata.liked
-    // Optimistic local state so tapping Like responds in 0 ms while offline DB save + online sync run.
-    var optimisticLiked by remember(metadata.id) { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(dbLiked) {
-        if (optimisticLiked == dbLiked) optimisticLiked = null
-    }
-    LaunchedEffect(optimisticLiked) {
-        if (optimisticLiked != null) {
-            delay(2_500L)
-            optimisticLiked = null
-        }
-    }
-    val liked = optimisticLiked ?: dbLiked
     val addMorphTrigger =
         rememberVibraModalMorphTrigger(
             triggerId = PlayerAddMorphOriginId,
@@ -3923,58 +3926,101 @@ private fun PlayerControls(
             plainTint = palette.onBackdrop,
             onClick = onSkipNext,
         )
-        val toastHost = app.vibra.ui.components.LocalVibraToastHost.current
-        val likedToastMsg = stringResource(R.string.vibra_toast_liked)
-        val unlikedToastMsg = stringResource(R.string.vibra_toast_unliked)
-        val favouriteColors =
-            remember(accent.color, backdropColor, liked) {
-                resolveFavouriteButtonColors(
-                    accentColor = accent.color,
-                    backdropColor = backdropColor,
-                    liked = liked,
-                )
-            }
-        val onToggleLike: () -> Unit = {
-            val nextLiked = !liked
-            optimisticLiked = nextLiked
-            haptics.toggle(on = nextLiked)
-            connection.toggleLike()
-            toastHost?.show(
-                text = if (nextLiked) likedToastMsg else unlikedToastMsg,
-                iconRes = if (nextLiked) VibraIcons.HeartFilled else VibraIcons.Heart,
+        PlayerLikeButton(
+            connection = connection,
+            metadata = metadata,
+            accentColor = accent.color,
+            backdropColor = backdropColor,
+            plainTransport = plainTransport,
+            onBackdrop = palette.onBackdrop,
+        )
+    }
+}
+
+/**
+ * Isolated Like button leaf: collects only the distinct liked boolean from Room so unrelated
+ * SongEntity mutations (play time, download state, etc.) never recompose [PlayerControls].
+ */
+@Composable
+private fun PlayerLikeButton(
+    connection: PlaybackFacade,
+    metadata: MediaMetadata,
+    accentColor: Color,
+    backdropColor: Color,
+    plainTransport: Boolean,
+    onBackdrop: Color,
+) {
+    val haptics = rememberVibraHaptics()
+    val dbLikedState by
+        remember(connection) {
+            connection.currentSong
+                .map { it?.song?.liked }
+                .distinctUntilChanged()
+        }.collectAsStateWithLifecycle(initialValue = null)
+    val dbLiked = dbLikedState ?: metadata.liked
+    // Optimistic local state so tapping Like responds in 0 ms while offline DB save + online sync run.
+    var optimisticLiked by remember(metadata.id) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(dbLiked) {
+        if (optimisticLiked == dbLiked) optimisticLiked = null
+    }
+    LaunchedEffect(optimisticLiked) {
+        if (optimisticLiked != null) {
+            delay(2_500L)
+            optimisticLiked = null
+        }
+    }
+    val liked = optimisticLiked ?: dbLiked
+    val toastHost = app.vibra.ui.components.LocalVibraToastHost.current
+    val likedToastMsg = stringResource(R.string.vibra_toast_liked)
+    val unlikedToastMsg = stringResource(R.string.vibra_toast_unliked)
+    val favouriteColors =
+        remember(accentColor, backdropColor, liked) {
+            resolveFavouriteButtonColors(
+                accentColor = accentColor,
+                backdropColor = backdropColor,
+                liked = liked,
             )
         }
-        if (plainTransport) {
-            val plainHeartTint =
-                remember(accent.color, backdropColor, liked, palette.onBackdrop) {
-                    if (liked) {
-                        resolvePlainGlyphAccentTint(accent.color, backdropColor)
-                    } else {
-                        palette.onBackdrop
-                    }
+    val onToggleLike: () -> Unit = {
+        val nextLiked = !liked
+        optimisticLiked = nextLiked
+        haptics.toggle(on = nextLiked)
+        connection.toggleLike()
+        toastHost?.show(
+            text = if (nextLiked) likedToastMsg else unlikedToastMsg,
+            iconRes = if (nextLiked) VibraIcons.HeartFilled else VibraIcons.Heart,
+        )
+    }
+    if (plainTransport) {
+        val plainHeartTint =
+            remember(accentColor, backdropColor, liked, onBackdrop) {
+                if (liked) {
+                    resolvePlainGlyphAccentTint(accentColor, backdropColor)
+                } else {
+                    onBackdrop
                 }
-            VibraGlyphButton(
-                icon = if (liked) VibraIcons.HeartFilled else VibraIcons.Heart,
-                contentDescription = stringResource(if (liked) R.string.vibra_unlike else R.string.vibra_like),
-                size = TransportButton,
-                iconSize = 24.dp,
-                tint = plainHeartTint,
-                haptic = false,
-                onClick = onToggleLike,
-            )
-        } else {
-            PlayerCircleButton(
-                icon = if (liked) VibraIcons.HeartFilled else VibraIcons.Heart,
-                contentDescription = stringResource(if (liked) R.string.vibra_unlike else R.string.vibra_like),
-                active = liked,
-                activeIconTint = favouriteColors.iconTint,
-                inactiveContainer = favouriteColors.containerFill,
-                size = TransportButton,
-                iconSize = 22.dp,
-                role = VibraGlassRole.Content,
-                onClick = onToggleLike,
-            )
-        }
+            }
+        VibraGlyphButton(
+            icon = if (liked) VibraIcons.HeartFilled else VibraIcons.Heart,
+            contentDescription = stringResource(if (liked) R.string.vibra_unlike else R.string.vibra_like),
+            size = TransportButton,
+            iconSize = 24.dp,
+            tint = plainHeartTint,
+            haptic = false,
+            onClick = onToggleLike,
+        )
+    } else {
+        PlayerCircleButton(
+            icon = if (liked) VibraIcons.HeartFilled else VibraIcons.Heart,
+            contentDescription = stringResource(if (liked) R.string.vibra_unlike else R.string.vibra_like),
+            active = liked,
+            activeIconTint = favouriteColors.iconTint,
+            inactiveContainer = favouriteColors.containerFill,
+            size = TransportButton,
+            iconSize = 22.dp,
+            role = VibraGlassRole.Content,
+            onClick = onToggleLike,
+        )
     }
 }
 
@@ -4115,25 +4161,19 @@ private fun PlayerBottomRow(
     glassBlurEnabled: Boolean = true,
 ) {
     val haptics = rememberVibraHaptics()
-    val queueRows by connection.queueRows.collectAsStateWithLifecycle()
-    val currentWindowIndex by connection.currentWindowIndex.collectAsStateWithLifecycle()
+    val neighbourMedia by connection.neighbourMedia.collectAsStateWithLifecycle()
     val nextTrack =
-        remember(connection, queueRows, currentWindowIndex, nowPlaying.metadata?.id, currentMediaId, nowPlaying.shuffleEnabled, nowPlaying.canSkipNext) {
+        remember(connection, neighbourMedia, nowPlaying.metadata?.id, currentMediaId, nowPlaying.shuffleEnabled, nowPlaying.canSkipNext) {
             if (connection.isDisposed) {
                 null
             } else {
-                val player = connection.player
-                val nextIdx = player.nextMediaItemIndex
-                val candidate =
-                    if (nextIdx != C.INDEX_UNSET && nextIdx < player.mediaItemCount) {
-                        player.getMediaItemAt(nextIdx).metadata
-                    } else {
-                        queueRows.getOrNull(currentWindowIndex + 1)?.metadata
-                    }
-                if (candidate != null && currentMediaId != null && candidate.id == currentMediaId && nextIdx != C.INDEX_UNSET) {
+                val candidate = neighbourMedia.next
+                if (candidate != null && currentMediaId != null && candidate.id == currentMediaId) {
+                    val player = connection.player
+                    val nextIdx = player.nextMediaItemIndex
                     val timeline = player.currentTimeline
                     val afterNext =
-                        if (!timeline.isEmpty && nextIdx < timeline.windowCount) {
+                        if (nextIdx != C.INDEX_UNSET && !timeline.isEmpty && nextIdx < timeline.windowCount) {
                             timeline.getNextWindowIndex(nextIdx, player.repeatMode, player.shuffleModeEnabled)
                         } else {
                             C.INDEX_UNSET

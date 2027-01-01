@@ -303,10 +303,10 @@ class MusicService :
     lateinit var database: MusicDatabase
 
     @Inject
-    lateinit var lyricsHelper: LyricsHelper
+    lateinit var lyricsHelper: dagger.Lazy<LyricsHelper>
 
     @Inject
-    lateinit var syncUtils: SyncUtils
+    lateinit var syncUtils: dagger.Lazy<SyncUtils>
 
     @Inject
     lateinit var mediaLibrarySessionCallback: MediaLibrarySessionCallback
@@ -325,16 +325,19 @@ class MusicService :
     lateinit var observePlaybackPreloadConfiguration: ObservePlaybackPreloadConfigurationUseCase
 
     @Inject
-    lateinit var nextStreamPreloader: NextStreamPreloader
+    lateinit var nextStreamPreloader: dagger.Lazy<NextStreamPreloader>
+
+    @Volatile
+    private var nextStreamPreloaderCreated = false
 
     @Inject
     lateinit var sponsorBlockPlaybackController: SponsorBlockPlaybackController
 
     @Inject
-    lateinit var spotifyLibraryRepository: moe.rukamori.archivetune.spotify.SpotifyLibraryRepository
+    lateinit var spotifyLibraryRepository: dagger.Lazy<moe.rukamori.archivetune.spotify.SpotifyLibraryRepository>
 
     @Inject
-    lateinit var officialAudioResolver: OfficialAudioResolver
+    lateinit var officialAudioResolver: dagger.Lazy<OfficialAudioResolver>
 
     // Vibra: quality-prioritized local library matcher override store and active-match tracker.
     @Inject
@@ -550,9 +553,9 @@ class MusicService :
     // Vibra: global persistent metadata enrichment registry (single source of truth for HD covers).
     @Inject lateinit var metadataEnrichmentRegistry: app.vibra.metadata.MetadataEnrichmentRegistry
     // Vibra: lazy on-demand playback resolver for hybrid album tracks (`hybridtrk:`).
-    @Inject lateinit var hybridTrackPlaybackResolver: app.vibra.hybrid.HybridTrackPlaybackResolver
+    @Inject lateinit var hybridTrackPlaybackResolver: dagger.Lazy<app.vibra.hybrid.HybridTrackPlaybackResolver>
     // Vibra: persistent podcast episode resume position store (DataStore-backed, zero Room bump).
-    @Inject lateinit var podcastProgressStore: moe.rukamori.archivetune.podcast.PodcastProgressStore
+    @Inject lateinit var podcastProgressStore: dagger.Lazy<moe.rukamori.archivetune.podcast.PodcastProgressStore>
     private var podcastProgressTickerJob: Job? = null
     private var lastTrackedPodcastId: String? = null
     private var lastTrackedPodcastPositionMs: Long = 0L
@@ -682,6 +685,15 @@ class MusicService :
     private var autoDjVisualSeq = 0L
     val autoDjTransition = MutableStateFlow(app.vibra.domain.playback.AutoDjVisualTransition())
 
+    private val showLyricsPref = MutableStateFlow(false)
+    private val audioNormalizationPref = MutableStateFlow(true)
+
+    private fun cancelNextStreamPreloadIfCreated() {
+        if (nextStreamPreloaderCreated) {
+            nextStreamPreloader.get().cancel()
+        }
+    }
+
     private data class CrossfadeConfig(
         val enabled: Boolean,
         val autoDj: Boolean,
@@ -690,6 +702,81 @@ class MusicService :
         val gapless: Boolean,
         val enabledSections: Set<app.vibra.dj.TransitionSection>,
     )
+
+    private data class MusicServicePreferencesSnapshot(
+        val autoLoadMore: Boolean,
+        val hideExplicit: Boolean,
+        val hideVideo: Boolean,
+        val playVideoAsOfficialAudio: Boolean,
+        val playerArtworkVideoEnabled: Boolean,
+        val preferLocalFiles: Boolean,
+        val upgradeDownloadedQualityOnWifi: Boolean,
+        val showLyrics: Boolean,
+        val audioNormalization: Boolean,
+        val skipSilence: Boolean,
+        val pauseOnDeviceMute: Boolean,
+        val deviceMutePlaybackRecoveryVolumePercent: Int,
+        val autoStartOnBluetooth: Boolean,
+        val crossfade: CrossfadeConfig,
+        val playbackFadeEnabled: Boolean,
+        val playbackFadeDurationMs: Long,
+        val eqSettings: EqSettings,
+        val smartTrimmerEnabled: Boolean,
+        val maxSongCacheSizeMb: Int,
+        val lastFmShouldEnable: Boolean,
+        val lastFmUseNowPlaying: Boolean,
+        val scrobbleDelayPercent: Float,
+        val scrobbleMinSongDuration: Int,
+        val scrobbleDelaySeconds: Int,
+    )
+
+    private fun buildPreferencesSnapshot(prefs: Preferences): MusicServicePreferencesSnapshot {
+        val serviceConfig = LastFmServiceConfig.fromPreferences(prefs)
+        val lastFmEnabled = prefs[EnableLastFMScrobblingKey] ?: false
+        val hasSession = !prefs[LastFMSessionKey].isNullOrBlank()
+        val historyPaused = prefs[PauseListenHistoryKey] ?: false
+        return MusicServicePreferencesSnapshot(
+            autoLoadMore = prefs[AutoLoadMoreKey] ?: true,
+            hideExplicit = prefs[HideExplicitKey] ?: false,
+            hideVideo = prefs[HideVideoKey] ?: false,
+            playVideoAsOfficialAudio = prefs[PlayVideoAsOfficialAudioKey] ?: false,
+            playerArtworkVideoEnabled = prefs[PlayerArtworkVideoEnabledKey] ?: true,
+            preferLocalFiles = prefs[PreferLocalFilesForPlaybackKey] ?: false,
+            upgradeDownloadedQualityOnWifi =
+                prefs[moe.rukamori.archivetune.constants.UpgradeDownloadedQualityOnWifiKey] ?: true,
+            showLyrics = prefs[ShowLyricsKey] ?: false,
+            audioNormalization = prefs[AudioNormalizationKey] ?: true,
+            skipSilence = prefs[SkipSilenceKey] ?: false,
+            pauseOnDeviceMute = prefs[PauseOnDeviceMuteKey] ?: false,
+            deviceMutePlaybackRecoveryVolumePercent =
+                (prefs[DeviceMutePlaybackRecoveryVolumeKey] ?: 0).coerceIn(0, 100),
+            autoStartOnBluetooth = prefs[AutoStartOnBluetoothKey] ?: false,
+            crossfade =
+                CrossfadeConfig(
+                    enabled = prefs[CrossfadeEnabledKey] ?: false,
+                    autoDj = prefs[AutoDjEnabledKey] ?: false,
+                    autoDjStyle = app.vibra.dj.AutoDjStyle.fromPreferenceKey(prefs[AutoDjStyleKey]),
+                    durationSeconds = prefs[CrossfadeDurationKey] ?: 5f,
+                    gapless = prefs[CrossfadeGaplessKey] ?: true,
+                    enabledSections =
+                        app.vibra.dj.TransitionSectionPolicy.fromPreferenceKeys(prefs[TransitionSectionsKey]),
+                ),
+            playbackFadeEnabled = prefs[PlaybackFadeEnabledKey] ?: true,
+            playbackFadeDurationMs =
+                app.vibra.playback.AudioMicroFadeController.clampPlaybackFadeDurationMs(
+                    prefs[PlaybackFadeDurationKey]
+                        ?: app.vibra.playback.AudioMicroFadeController.PLAYBACK_FADE_DEFAULT_SECONDS,
+                ),
+            eqSettings = readEqSettingsFromPrefs(prefs),
+            smartTrimmerEnabled = prefs[SmartTrimmerKey] ?: false,
+            maxSongCacheSizeMb = prefs[MaxSongCacheSizeKey] ?: 1024,
+            lastFmShouldEnable = lastFmEnabled && hasSession && serviceConfig.initialized && !historyPaused,
+            lastFmUseNowPlaying = prefs[LastFMUseNowPlaying] ?: false,
+            scrobbleDelayPercent = prefs[ScrobbleDelayPercentKey] ?: LastFM.DEFAULT_SCROBBLE_DELAY_PERCENT,
+            scrobbleMinSongDuration = prefs[ScrobbleMinSongDurationKey] ?: LastFM.DEFAULT_SCROBBLE_MIN_SONG_DURATION,
+            scrobbleDelaySeconds = prefs[ScrobbleDelaySecondsKey] ?: LastFM.DEFAULT_SCROBBLE_DELAY_SECONDS,
+        )
+    }
 
     private data class Quadruple<A, B, C, D>(
         val first: A,
@@ -1665,43 +1752,6 @@ class MusicService :
                 blockedArtistIds = updatedBlockedArtistIds
                 removeBlockedArtistItems(updatedBlockedArtistIds)
             }
-        dataStore.data
-            .map { preferences -> preferences[AutoLoadMoreKey] ?: true }
-            .distinctUntilChanged()
-            .collect(scope) { autoLoadMoreCached = it }
-        dataStore.data
-            .map { preferences -> preferences[HideExplicitKey] ?: false }
-            .distinctUntilChanged()
-            .collect(scope) { hideExplicitCached = it }
-        dataStore.data
-            .map { preferences -> preferences[HideVideoKey] ?: false }
-            .distinctUntilChanged()
-            .collect(scope) { shouldHideMusicVideos ->
-                hideMusicVideos = shouldHideMusicVideos
-                hideVideoCached = shouldHideMusicVideos
-                if (shouldHideMusicVideos) {
-                    removeMusicVideoItems()
-                }
-            }
-        dataStore.data
-            .map { preferences -> preferences[PlayVideoAsOfficialAudioKey] ?: false }
-            .distinctUntilChanged()
-            .collect(scope) { enabled ->
-                playVideoAsOfficialAudio = enabled
-                requestOfficialAudioSubstitution()
-            }
-        dataStore.data
-            .map { preferences -> preferences[PlayerArtworkVideoEnabledKey] ?: true }
-            .distinctUntilChanged()
-            .collect(scope) { enabled ->
-                playerArtworkVideoEnabledCached = enabled
-            }
-        dataStore.data
-            .map { preferences -> preferences[PreferLocalFilesForPlaybackKey] ?: false }
-            .distinctUntilChanged()
-            .collect(scope) { enabled ->
-                preferLocalFilesCached = enabled
-            }
         // Vibra: pre-warm per-track local playback overrides and Auto DJ preferences off the Main Thread.
         ioScope.launch { localPlaybackOverrideStore.ensureLoaded() }
         ioScope.launch { djPreferenceStore.ensureLoaded() }
@@ -1910,18 +1960,11 @@ class MusicService :
             }
         }
 
-        scope.launch {
-            dataStore.data
-                .map { it[moe.rukamori.archivetune.constants.UpgradeDownloadedQualityOnWifiKey] ?: true }
-                .distinctUntilChanged()
-                .collect { enabled -> upgradeDownloadedQualityOnWifi = enabled }
-        }
-
         // Vibra: invalidate IP-bound InnerTube stream URLs when switching interfaces (e.g. Wi-Fi <-> 4G/5G).
         scope.launch {
             connectivityObserver.networkChanges.collect {
                 YTPlayerUtils.invalidateAllCachedStreamUrls()
-                nextStreamPreloader.cancel()
+                cancelNextStreamPreloadIfCreated()
                 scheduleNextStreamPreload()
                 // If a downloaded track is active and we just gained unmetered Wi-Fi, evaluate background upgrade safely.
                 if (player.isPlaying && isNetworkCurrentlyUnmetered()) {
@@ -1990,7 +2033,7 @@ class MusicService :
 
         combine(
             currentMediaMetadata.distinctUntilChangedBy { it?.id },
-            dataStore.data.map { it[ShowLyricsKey] ?: false }.distinctUntilChanged(),
+            showLyricsPref,
         ) { mediaMetadata, showLyrics ->
             mediaMetadata to showLyrics
         }.collectLatest(ioScope) { (mediaMetadata, showLyrics) ->
@@ -1999,7 +2042,7 @@ class MusicService :
                     .first()
                     .needsRemoteFetch()
             ) {
-                val fetched = lyricsHelper.getFetchedLyrics(mediaMetadata)
+                val fetched = lyricsHelper.get().getFetchedLyrics(mediaMetadata)
                 if (fetched.shouldPersist) {
                     database.query {
                         saveFetchedLyrics(
@@ -2011,137 +2054,12 @@ class MusicService :
             }
         }
 
-        dataStore.data
-            .map { it[SkipSilenceKey] ?: false }
-            .distinctUntilChanged()
-            .collectLatest(scope) {
-                userSkipSilenceEnabled = it
-                applyEffectiveSkipSilence()
-            }
-
-        dataStore.data
-            .map { it[PauseOnDeviceMuteKey] ?: false }
-            .distinctUntilChanged()
-            .collectLatest(scope) { enabled ->
-                pauseOnDeviceMuteEnabled = enabled
-                if (!enabled) {
-                    wasAutoPausedByDeviceMute = false
-                    unregisterMuteRecoveryObserver()
-                } else {
-                    handleDeviceMuteStateChanged()
-                }
-            }
-
-        dataStore.data
-            .map { (it[DeviceMutePlaybackRecoveryVolumeKey] ?: 0).coerceIn(0, 100) }
-            .distinctUntilChanged()
-            .collectLatest(scope) { percent ->
-                deviceMutePlaybackRecoveryVolumePercent = percent
-            }
-
-        dataStore.data
-            .map { it[AutoStartOnBluetoothKey] ?: false }
-            .distinctUntilChanged()
-            .collectLatest(scope) { enabled ->
-                autoStartOnBluetoothEnabled = enabled
-                if (enabled) {
-                    registerBluetoothReceiver()
-                } else {
-                    unregisterBluetoothReceiver()
-                }
-            }
-
-        dataStore.data.map { prefs ->
-            val enabled = prefs[CrossfadeEnabledKey] ?: false
-            val autoDj = prefs[AutoDjEnabledKey] ?: false
-            val djStyle = app.vibra.dj.AutoDjStyle.fromPreferenceKey(prefs[AutoDjStyleKey])
-            val durationSeconds = prefs[CrossfadeDurationKey] ?: 5f
-            val gapless = prefs[CrossfadeGaplessKey] ?: true
-            val sections = app.vibra.dj.TransitionSectionPolicy.fromPreferenceKeys(prefs[TransitionSectionsKey])
-            CrossfadeConfig(
-                enabled = enabled,
-                autoDj = autoDj,
-                autoDjStyle = djStyle,
-                durationSeconds = durationSeconds,
-                gapless = gapless,
-                enabledSections = sections,
-            )
-        }.distinctUntilChanged()
-            .collectLatest(scope) { config ->
-                autoDjEnabled = config.autoDj
-                autoDjStyle = config.autoDjStyle
-                crossfadeEnabled = config.enabled && !config.autoDj
-                enabledTransitionSections = config.enabledSections
-                updateAudioOffload(!transitionsEnabled)
-                if (!transitionsEnabled) {
-                    crossfadeSuppressedMediaId = null
-                }
-                crossfadeDurationMs =
-                    (config.durationSeconds.coerceIn(0f, 10f) * 1000f)
-                        .roundToLong()
-                        .coerceAtLeast(0L)
-                crossfadeGapless = config.gapless
-                if (::dualDeckPlayer.isInitialized) {
-                    dualDeckPlayer.refreshGaplessChaining()
-                }
-                if (autoDjEnabled || (crossfadeEnabled && crossfadeDurationMs > 0L)) {
-                    scheduleCrossfade()
-                } else {
-                    cancelCrossfade(resetVolume = true, resetPauseAtEnd = true)
-                }
-            }
-
-        dataStore.data
-            .map { prefs ->
-                val enabled = prefs[PlaybackFadeEnabledKey] ?: true
-                val durationMs =
-                    app.vibra.playback.AudioMicroFadeController.clampPlaybackFadeDurationMs(
-                        prefs[PlaybackFadeDurationKey] ?: app.vibra.playback.AudioMicroFadeController.PLAYBACK_FADE_DEFAULT_SECONDS,
-                    )
-                enabled to durationMs
-            }.distinctUntilChanged()
-            .collectLatest(scope) { (enabled, durationMs) ->
-                playbackFadeEnabled = enabled
-                playbackFadeDurationMs = durationMs
-                if (!enabled && microFadeController.isRunning) {
-                    val activePhase = microFadeController.phase
-                    microFadeController.cancel { applyEffectiveVolumeImmediately() }
-                    if (::player.isInitialized && !isServiceDestroyed) {
-                        when (activePhase) {
-                            app.vibra.playback.AudioFadePhase.FADING_OUT_TO_PAUSE -> {
-                                player.playWhenReady = false
-                            }
-                            app.vibra.playback.AudioFadePhase.FADING_OUT_TO_STOP -> {
-                                player.playWhenReady = false
-                                player.stop()
-                            }
-                            else -> Unit
-                        }
-                    }
-                }
-            }
-
-        dataStore.data
-            .map(::readEqSettingsFromPrefs)
-            .distinctUntilChanged()
-            .flowOn(Dispatchers.Default)
-            .collectLatest(scope) { settings ->
-                desiredEqSettings.value = settings
-                // Vibra: push settings lock-free to in-process 10-band EQ DSP processors.
-                vibraEqualizerEngine.applyLiveSettings(settings)
-                if (::dualDeckPlayer.isInitialized) {
-                    reconcileAudioEffectSession()
-                }
-            }
-
         combine(
             currentMediaMetadata
                 .map { it?.id }
                 .distinctUntilChanged(),
             currentFormat,
-            dataStore.data
-                .map { it[AudioNormalizationKey] ?: true }
-                .distinctUntilChanged(),
+            audioNormalizationPref,
         ) { mediaId, format, normalizeAudio ->
             normalizeAudio to resolveAudioNormalizationFactor(mediaId, format, normalizeAudio)
         }.distinctUntilChanged()
@@ -2151,75 +2069,228 @@ class MusicService :
                 normalizeFactor.value = factor
             }
 
-        dataStore.data
-            .map { prefs ->
-                (prefs[SmartTrimmerKey] ?: false) to (prefs[MaxSongCacheSizeKey] ?: 1024)
-            }.debounce(300)
-            .distinctUntilChanged()
-            .collectLatest(ioScope) { (enabled, maxSongCacheSizeMb) ->
-                if (!enabled) return@collectLatest
-                if (maxSongCacheSizeMb <= 0 || maxSongCacheSizeMb == -1) return@collectLatest
-                val bytesPerMb = 1024L * 1024L
-                val safeSizeMb = maxSongCacheSizeMb.toLong().coerceAtMost(Long.MAX_VALUE / bytesPerMb)
-                val limitBytes = safeSizeMb * bytesPerMb
-                trimPlayerCacheToBytes(limitBytes)
-            }
-
-        dataStore.data
-            .map { preferences ->
-                val serviceConfig = LastFmServiceConfig.fromPreferences(preferences)
-                val enabled = preferences[EnableLastFMScrobblingKey] ?: false
-                val hasSession = !preferences[LastFMSessionKey].isNullOrBlank()
-                val serviceConfigured = serviceConfig.initialized
-                val historyPaused = preferences[PauseListenHistoryKey] ?: false
-                enabled && hasSession && serviceConfigured && !historyPaused
-            }.debounce(300)
-            .distinctUntilChanged()
-            .flowOn(Dispatchers.Default)
-            .collect(scope) { shouldEnable ->
-                if (shouldEnable && scrobbleManager == null) {
-                    val delayPercent = dataStore.get(ScrobbleDelayPercentKey, LastFM.DEFAULT_SCROBBLE_DELAY_PERCENT)
-                    val minSongDuration = dataStore.get(ScrobbleMinSongDurationKey, LastFM.DEFAULT_SCROBBLE_MIN_SONG_DURATION)
-                    val delaySeconds = dataStore.get(ScrobbleDelaySecondsKey, LastFM.DEFAULT_SCROBBLE_DELAY_SECONDS)
-
-                    scrobbleManager =
-                        moe.rukamori.archivetune.utils.ScrobbleManager(
-                            ioScope,
-                            minSongDuration = minSongDuration,
-                            scrobbleDelayPercent = delayPercent,
-                            scrobbleDelaySeconds = delaySeconds,
-                        )
-                    scrobbleManager?.useNowPlaying = dataStore.get(LastFMUseNowPlaying, false)
-                } else if (!shouldEnable && scrobbleManager != null) {
-                    scrobbleManager?.destroy()
-                    scrobbleManager = null
-                }
-            }
-
-        dataStore.data
-            .map { it[LastFMUseNowPlaying] ?: false }
-            .distinctUntilChanged()
-            .flowOn(Dispatchers.Default)
-            .collectLatest(scope) {
-                scrobbleManager?.useNowPlaying = it
-            }
-
-        dataStore.data
-            .map { prefs ->
+        // Vibra: consolidate all independent DataStore preference collectors into a single shared
+        // subscription while preserving exact per-key distinctUntilChanged & debounce semantics.
+        scope.launch {
+            var prevAutoLoadMore: Boolean? = null
+            var prevHideExplicit: Boolean? = null
+            var prevHideVideo: Boolean? = null
+            var prevPlayVideoAsOfficialAudio: Boolean? = null
+            var prevPlayerArtworkVideoEnabled: Boolean? = null
+            var prevPreferLocalFiles: Boolean? = null
+            var prevUpgradeDownloadedQualityOnWifi: Boolean? = null
+            var prevSkipSilence: Boolean? = null
+            var prevPauseOnDeviceMute: Boolean? = null
+            var prevDeviceMuteRecoveryVolume: Int? = null
+            var prevAutoStartOnBluetooth: Boolean? = null
+            var prevCrossfade: CrossfadeConfig? = null
+            var prevPlaybackFade: Pair<Boolean, Long>? = null
+            var prevEqSettings: EqSettings? = null
+            var prevSmartTrimmer: Pair<Boolean, Int>? = null
+            var smartTrimmerJob: Job? = null
+            var prevLastFmShouldEnable: Boolean? = null
+            var lastFmEnableJob: Job? = null
+            var prevLastFmUseNowPlaying: Boolean? = null
+            var prevScrobbleDelays: Triple<Float, Int, Int>? = null
+            var latestUseNowPlaying = false
+            var latestScrobbleDelays =
                 Triple(
-                    prefs[ScrobbleDelayPercentKey] ?: LastFM.DEFAULT_SCROBBLE_DELAY_PERCENT,
-                    prefs[ScrobbleMinSongDurationKey] ?: LastFM.DEFAULT_SCROBBLE_MIN_SONG_DURATION,
-                    prefs[ScrobbleDelaySecondsKey] ?: LastFM.DEFAULT_SCROBBLE_DELAY_SECONDS,
+                    LastFM.DEFAULT_SCROBBLE_DELAY_PERCENT,
+                    LastFM.DEFAULT_SCROBBLE_MIN_SONG_DURATION,
+                    LastFM.DEFAULT_SCROBBLE_DELAY_SECONDS,
                 )
-            }.distinctUntilChanged()
-            .flowOn(Dispatchers.Default)
-            .collect(scope) { (delayPercent, minSongDuration, delaySeconds) ->
-                scrobbleManager?.let {
-                    it.scrobbleDelayPercent = delayPercent
-                    it.minSongDuration = minSongDuration
-                    it.scrobbleDelaySeconds = delaySeconds
+
+            dataStore.data
+                .map(::buildPreferencesSnapshot)
+                .flowOn(Dispatchers.Default)
+                .collect { snap ->
+                    if (snap.autoLoadMore != prevAutoLoadMore) {
+                        prevAutoLoadMore = snap.autoLoadMore
+                        autoLoadMoreCached = snap.autoLoadMore
+                    }
+                    if (snap.hideExplicit != prevHideExplicit) {
+                        prevHideExplicit = snap.hideExplicit
+                        hideExplicitCached = snap.hideExplicit
+                    }
+                    if (snap.hideVideo != prevHideVideo) {
+                        prevHideVideo = snap.hideVideo
+                        hideMusicVideos = snap.hideVideo
+                        hideVideoCached = snap.hideVideo
+                        if (snap.hideVideo) {
+                            removeMusicVideoItems()
+                        }
+                    }
+                    if (snap.playVideoAsOfficialAudio != prevPlayVideoAsOfficialAudio) {
+                        prevPlayVideoAsOfficialAudio = snap.playVideoAsOfficialAudio
+                        playVideoAsOfficialAudio = snap.playVideoAsOfficialAudio
+                        requestOfficialAudioSubstitution()
+                    }
+                    if (snap.playerArtworkVideoEnabled != prevPlayerArtworkVideoEnabled) {
+                        prevPlayerArtworkVideoEnabled = snap.playerArtworkVideoEnabled
+                        playerArtworkVideoEnabledCached = snap.playerArtworkVideoEnabled
+                    }
+                    if (snap.preferLocalFiles != prevPreferLocalFiles) {
+                        prevPreferLocalFiles = snap.preferLocalFiles
+                        preferLocalFilesCached = snap.preferLocalFiles
+                    }
+                    if (snap.upgradeDownloadedQualityOnWifi != prevUpgradeDownloadedQualityOnWifi) {
+                        prevUpgradeDownloadedQualityOnWifi = snap.upgradeDownloadedQualityOnWifi
+                        upgradeDownloadedQualityOnWifi = snap.upgradeDownloadedQualityOnWifi
+                    }
+                    if (showLyricsPref.value != snap.showLyrics) {
+                        showLyricsPref.value = snap.showLyrics
+                    }
+                    if (audioNormalizationPref.value != snap.audioNormalization) {
+                        audioNormalizationPref.value = snap.audioNormalization
+                    }
+                    if (snap.skipSilence != prevSkipSilence) {
+                        prevSkipSilence = snap.skipSilence
+                        userSkipSilenceEnabled = snap.skipSilence
+                        applyEffectiveSkipSilence()
+                    }
+                    if (snap.pauseOnDeviceMute != prevPauseOnDeviceMute) {
+                        prevPauseOnDeviceMute = snap.pauseOnDeviceMute
+                        pauseOnDeviceMuteEnabled = snap.pauseOnDeviceMute
+                        if (!snap.pauseOnDeviceMute) {
+                            wasAutoPausedByDeviceMute = false
+                            unregisterMuteRecoveryObserver()
+                        } else {
+                            handleDeviceMuteStateChanged()
+                        }
+                    }
+                    if (snap.deviceMutePlaybackRecoveryVolumePercent != prevDeviceMuteRecoveryVolume) {
+                        prevDeviceMuteRecoveryVolume = snap.deviceMutePlaybackRecoveryVolumePercent
+                        deviceMutePlaybackRecoveryVolumePercent = snap.deviceMutePlaybackRecoveryVolumePercent
+                    }
+                    if (snap.autoStartOnBluetooth != prevAutoStartOnBluetooth) {
+                        prevAutoStartOnBluetooth = snap.autoStartOnBluetooth
+                        autoStartOnBluetoothEnabled = snap.autoStartOnBluetooth
+                        if (snap.autoStartOnBluetooth) {
+                            registerBluetoothReceiver()
+                        } else {
+                            unregisterBluetoothReceiver()
+                        }
+                    }
+                    if (snap.crossfade != prevCrossfade) {
+                        prevCrossfade = snap.crossfade
+                        val config = snap.crossfade
+                        autoDjEnabled = config.autoDj
+                        autoDjStyle = config.autoDjStyle
+                        crossfadeEnabled = config.enabled && !config.autoDj
+                        enabledTransitionSections = config.enabledSections
+                        updateAudioOffload(!transitionsEnabled)
+                        if (!transitionsEnabled) {
+                            crossfadeSuppressedMediaId = null
+                        }
+                        crossfadeDurationMs =
+                            (config.durationSeconds.coerceIn(0f, 10f) * 1000f)
+                                .roundToLong()
+                                .coerceAtLeast(0L)
+                        crossfadeGapless = config.gapless
+                        if (::dualDeckPlayer.isInitialized) {
+                            dualDeckPlayer.refreshGaplessChaining()
+                        }
+                        if (autoDjEnabled || (crossfadeEnabled && crossfadeDurationMs > 0L)) {
+                            scheduleCrossfade()
+                        } else {
+                            cancelCrossfade(resetVolume = true, resetPauseAtEnd = true)
+                        }
+                    }
+                    val playbackFade = snap.playbackFadeEnabled to snap.playbackFadeDurationMs
+                    if (playbackFade != prevPlaybackFade) {
+                        prevPlaybackFade = playbackFade
+                        playbackFadeEnabled = snap.playbackFadeEnabled
+                        playbackFadeDurationMs = snap.playbackFadeDurationMs
+                        if (!snap.playbackFadeEnabled && microFadeController.isRunning) {
+                            val activePhase = microFadeController.phase
+                            microFadeController.cancel { applyEffectiveVolumeImmediately() }
+                            if (::player.isInitialized && !isServiceDestroyed) {
+                                when (activePhase) {
+                                    app.vibra.playback.AudioFadePhase.FADING_OUT_TO_PAUSE -> {
+                                        player.playWhenReady = false
+                                    }
+                                    app.vibra.playback.AudioFadePhase.FADING_OUT_TO_STOP -> {
+                                        player.playWhenReady = false
+                                        player.stop()
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                        }
+                    }
+                    if (snap.eqSettings != prevEqSettings) {
+                        prevEqSettings = snap.eqSettings
+                        desiredEqSettings.value = snap.eqSettings
+                        // Vibra: push settings lock-free to in-process 10-band EQ DSP processors.
+                        vibraEqualizerEngine.applyLiveSettings(snap.eqSettings)
+                        if (::dualDeckPlayer.isInitialized) {
+                            reconcileAudioEffectSession()
+                        }
+                    }
+                    val smartTrimmer = snap.smartTrimmerEnabled to snap.maxSongCacheSizeMb
+                    if (smartTrimmer != prevSmartTrimmer) {
+                        prevSmartTrimmer = smartTrimmer
+                        smartTrimmerJob?.cancel()
+                        if (snap.smartTrimmerEnabled &&
+                            snap.maxSongCacheSizeMb > 0 &&
+                            snap.maxSongCacheSizeMb != -1
+                        ) {
+                            val bytesPerMb = 1024L * 1024L
+                            val safeSizeMb =
+                                snap.maxSongCacheSizeMb.toLong().coerceAtMost(Long.MAX_VALUE / bytesPerMb)
+                            val limitBytes = safeSizeMb * bytesPerMb
+                            smartTrimmerJob =
+                                ioScope.launch {
+                                    delay(300)
+                                    trimPlayerCacheToBytes(limitBytes)
+                                }
+                        }
+                    }
+                    latestUseNowPlaying = snap.lastFmUseNowPlaying
+                    val scrobbleDelays =
+                        Triple(
+                            snap.scrobbleDelayPercent,
+                            snap.scrobbleMinSongDuration,
+                            snap.scrobbleDelaySeconds,
+                        )
+                    latestScrobbleDelays = scrobbleDelays
+                    if (snap.lastFmUseNowPlaying != prevLastFmUseNowPlaying) {
+                        prevLastFmUseNowPlaying = snap.lastFmUseNowPlaying
+                        scrobbleManager?.useNowPlaying = snap.lastFmUseNowPlaying
+                    }
+                    if (scrobbleDelays != prevScrobbleDelays) {
+                        prevScrobbleDelays = scrobbleDelays
+                        scrobbleManager?.let {
+                            it.scrobbleDelayPercent = scrobbleDelays.first
+                            it.minSongDuration = scrobbleDelays.second
+                            it.scrobbleDelaySeconds = scrobbleDelays.third
+                        }
+                    }
+                    if (snap.lastFmShouldEnable != prevLastFmShouldEnable) {
+                        prevLastFmShouldEnable = snap.lastFmShouldEnable
+                        val shouldEnable = snap.lastFmShouldEnable
+                        lastFmEnableJob?.cancel()
+                        lastFmEnableJob =
+                            scope.launch {
+                                delay(300)
+                                if (shouldEnable && scrobbleManager == null) {
+                                    val (delayPercent, minSongDuration, delaySeconds) = latestScrobbleDelays
+                                    scrobbleManager =
+                                        moe.rukamori.archivetune.utils.ScrobbleManager(
+                                            ioScope,
+                                            minSongDuration = minSongDuration,
+                                            scrobbleDelayPercent = delayPercent,
+                                            scrobbleDelaySeconds = delaySeconds,
+                                        )
+                                    scrobbleManager?.useNowPlaying = latestUseNowPlaying
+                                } else if (!shouldEnable && scrobbleManager != null) {
+                                    scrobbleManager?.destroy()
+                                    scrobbleManager = null
+                                }
+                            }
+                    }
                 }
-            }
+        }
 
         restorePersistedStateFromDisk()
 
@@ -2430,7 +2501,7 @@ class MusicService :
         if (uri == null || uri.shouldBypassYouTubeResolver()) return null
         if (withContext(Dispatchers.IO) { downloadCache.isFullyCached(video.mediaId) }) return null
         val song =
-            (officialAudioResolver.resolve(metadata) as? OfficialAudioResolver.Resolution.Available)?.song
+            (officialAudioResolver.get().resolve(metadata) as? OfficialAudioResolver.Resolution.Available)?.song
                 ?: return null
         if (!canSubstituteOfficialAudio()) return null
         val substitute = song.toMediaItem()
@@ -2456,7 +2527,7 @@ class MusicService :
         if (currentIndex !in 0 until player.mediaItemCount) return false
         val originalVideo = officialAudioSources.remove(current.mediaId) ?: return false
         if (originalVideo.mediaId == current.mediaId) return false
-        officialAudioResolver.markUnavailable(originalVideo.mediaId)
+        officialAudioResolver.get().markUnavailable(originalVideo.mediaId)
         Timber.tag("OfficialAudio").i("Falling back to %s after %s failed to play", originalVideo.mediaId, current.mediaId)
         player.replaceMediaItem(currentIndex, originalVideo)
         player.prepare()
@@ -5273,7 +5344,7 @@ class MusicService :
                         if (initialStatus.position > 0L) {
                             initialStatus.position
                         } else if (startMeta?.isPodcast == true) {
-                            podcastProgressStore.getResumablePositionMsSuspend(startMeta.id)
+                            podcastProgressStore.get().getResumablePositionMsSuspend(startMeta.id)
                         } else {
                             0L
                         }
@@ -5549,7 +5620,7 @@ class MusicService :
                         if (moe.rukamori.archivetune.spotify.Spotify.isAuthenticated()) {
                             moe.rukamori.archivetune.spotify.SpotifyRadioQueue(
                                 seed = currentMeta,
-                                spotifyLibrary = spotifyLibraryRepository,
+                                spotifyLibrary = spotifyLibraryRepository.get(),
                                 database = database,
                                 fallback = fallbackRadio,
                             )
@@ -5754,7 +5825,7 @@ class MusicService :
                 } else if (currentSeedMeta != null && moe.rukamori.archivetune.spotify.Spotify.isAuthenticated()) {
                     moe.rukamori.archivetune.spotify.SpotifyRadioQueue(
                         seed = currentSeedMeta,
-                        spotifyLibrary = spotifyLibraryRepository,
+                        spotifyLibrary = spotifyLibraryRepository.get(),
                         database = database,
                         fallback = fallbackRadio,
                     )
@@ -5852,7 +5923,7 @@ class MusicService :
     private fun toggleLibrary() {
         // Vibra: route through LibraryActions so removing a liked song updates YTM & Spotify atomically.
         currentSong.value?.let {
-            syncUtils.libraryActions.toggleSongLibrary(it.id)
+            syncUtils.get().libraryActions.toggleSongLibrary(it.id)
         }
     }
 
@@ -5863,7 +5934,7 @@ class MusicService :
                 // Guardrail: never persist an unresolved `hybridtrk:` ID into likes/library/downloads.
                 val mediaMetadata =
                     if (app.vibra.hybrid.HybridIds.isHybridTrackId(rawMetadata.id)) {
-                        val match = hybridTrackPlaybackResolver.resolve(rawMetadata)
+                        val match = hybridTrackPlaybackResolver.get().resolve(rawMetadata)
                         if (match == null || match.videoId.isBlank()) {
                             withContext(Dispatchers.Main) {
                                 Toast.makeText(this@MusicService, R.string.error_unknown, Toast.LENGTH_SHORT).show()
@@ -5878,7 +5949,7 @@ class MusicService :
                         rawMetadata
                     }
                 val result = toggleLikeMutex.withLock {
-                    syncUtils.libraryActions.changeSong(mediaMetadata.id, mediaMetadata) { it.toggleLike() }
+                    syncUtils.get().libraryActions.changeSong(mediaMetadata.id, mediaMetadata) { it.toggleLike() }
                 }
                 val song =
                     result.getOrElse { error ->
@@ -6081,7 +6152,7 @@ class MusicService :
         // Guardrail: never record an unresolved `hybridtrk:` ID into listening history/stats.
         val normalizedMediaId =
             if (app.vibra.hybrid.HybridIds.isHybridTrackId(rawMediaId)) {
-                rawMediaId?.let { hybridTrackPlaybackResolver.peekResolvedVideoId(it) }
+                rawMediaId?.let { hybridTrackPlaybackResolver.get().peekResolvedVideoId(it) }
             } else {
                 rawMediaId
             }
@@ -6394,9 +6465,9 @@ class MusicService :
                     previousMeta.duration.takeIf { it > 0 }?.times(1_000L) ?: 0L
                 }
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                podcastProgressStore.markCompleted(previousMeta.id, prevDurationMs)
+                podcastProgressStore.get().markCompleted(previousMeta.id, prevDurationMs)
             } else if (lastTrackedPodcastId == previousMeta.id) {
-                podcastProgressStore.recordProgress(previousMeta.id, lastTrackedPodcastPositionMs, prevDurationMs)
+                podcastProgressStore.get().recordProgress(previousMeta.id, lastTrackedPodcastPositionMs, prevDurationMs)
             }
         }
         val previousLocalUri = algoLastLocalUri
@@ -6458,7 +6529,9 @@ class MusicService :
             } else {
                 null
             }
-        hybridTrackPlaybackResolver.prefetchNext(nextMetadata)
+        if (nextMetadata != null && app.vibra.hybrid.HybridIds.isHybridTrackId(nextMetadata.id)) {
+            hybridTrackPlaybackResolver.get().prefetchNext(nextMetadata)
+        }
 
 
         val timelineEmpty = player.currentTimeline.isEmpty || player.mediaItemCount == 0 || player.currentMediaItem == null
@@ -6683,7 +6756,7 @@ class MusicService :
         nextStreamPreloadScheduleJob = null
         val configuration = playbackPreloadConfiguration
         if (configuration == null || !configuration.enabled || player.playbackState != Player.STATE_READY) {
-            nextStreamPreloader.cancel()
+            cancelNextStreamPreloadIfCreated()
             return
         }
         val delayMs =
@@ -6710,7 +6783,7 @@ class MusicService :
     private fun updateNextStreamPreload() {
         val configuration = playbackPreloadConfiguration
         if (configuration == null || !configuration.enabled || player.playbackState != Player.STATE_READY) {
-            nextStreamPreloader.cancel()
+            cancelNextStreamPreloadIfCreated()
             return
         }
 
@@ -6719,7 +6792,7 @@ class MusicService :
             nextMediaItemIndex == player.currentMediaItemIndex ||
             nextMediaItemIndex !in 0 until player.mediaItemCount
         ) {
-            nextStreamPreloader.cancel()
+            cancelNextStreamPreloadIfCreated()
             return
         }
 
@@ -6740,7 +6813,7 @@ class MusicService :
             nextUri == null ||
             nextUri.shouldBypassYouTubeResolver()
         ) {
-            nextStreamPreloader.cancel()
+            cancelNextStreamPreloadIfCreated()
             return
         }
 
@@ -6754,7 +6827,8 @@ class MusicService :
             nextExternalQuery != null &&
                 (!downloadCache.isFullyCached(nextMediaId) || (upgradeDownloadedQualityOnWifi && isNetworkCurrentlyUnmetered()))
 
-        nextStreamPreloader.updateTarget(
+        nextStreamPreloaderCreated = true
+        nextStreamPreloader.get().updateTarget(
             request =
                 AudioStreamRequest(
                     mediaId = nextMediaId,
@@ -6984,9 +7058,9 @@ class MusicService :
         if (oldMeta?.isPodcast == true && oldMeta.id != newPosition.mediaItem?.mediaId) {
             val durMs = oldMeta.duration.takeIf { it > 0 }?.times(1_000L) ?: lastTrackedPodcastDurationMs
             if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
-                podcastProgressStore.markCompleted(oldMeta.id, durMs)
+                podcastProgressStore.get().markCompleted(oldMeta.id, durMs)
             } else {
-                podcastProgressStore.recordProgress(oldMeta.id, oldPosition.positionMs, durMs)
+                podcastProgressStore.get().recordProgress(oldMeta.id, oldPosition.positionMs, durMs)
             }
         } else if (isSeekDiscontinuity) {
             persistCurrentPodcastProgress(forceCompleted = false)
@@ -7245,7 +7319,7 @@ class MusicService :
                 ) {
                     cacheBypassMediaIds.add(mediaId)
                 }
-                nextStreamPreloader.cancel()
+                cancelNextStreamPreloadIfCreated()
                 cancelCrossfade(resetVolume = true, resetPauseAtEnd = true)
                 resolveAudioStream.invalidate(mediaId, StreamPurpose.PLAYBACK)
                 YTPlayerUtils.invalidateCachedStreamUrls(mediaId)
@@ -7648,9 +7722,9 @@ class MusicService :
         val meta = currentMediaMetadata.value?.takeIf { it.isPodcast } ?: return
         syncTrackedPodcastSnapshot()
         if (forceCompleted) {
-            podcastProgressStore.markCompleted(meta.id, lastTrackedPodcastDurationMs)
+            podcastProgressStore.get().markCompleted(meta.id, lastTrackedPodcastDurationMs)
         } else {
-            podcastProgressStore.recordProgress(meta.id, lastTrackedPodcastPositionMs, lastTrackedPodcastDurationMs)
+            podcastProgressStore.get().recordProgress(meta.id, lastTrackedPodcastPositionMs, lastTrackedPodcastDurationMs)
         }
     }
 
@@ -7925,7 +7999,7 @@ class MusicService :
             },
             backgroundUpgradeScope = { mediaId -> externalUpgradeScopes.scopeFor(mediaId) },
             onLateExternalStreamReady = ::onLateExternalStreamReady,
-            hybridTrackResolver = hybridTrackPlaybackResolver,
+            hybridTrackResolver = hybridTrackPlaybackResolver.get(),
             onHybridTrackResolved = { hybridTrackId, resolvedVideoId ->
                 scope.launch(Dispatchers.Main) {
                     if (currentMediaMetadata.value?.id == hybridTrackId && currentHistoryMediaId == null) {
@@ -8490,7 +8564,7 @@ class MusicService :
         if (::castPlaybackRepository.isInitialized) {
             castPlaybackRepository.releasePlayer()
         }
-        nextStreamPreloader.cancel()
+        cancelNextStreamPreloadIfCreated()
         scopeJob.cancel()
     }
 

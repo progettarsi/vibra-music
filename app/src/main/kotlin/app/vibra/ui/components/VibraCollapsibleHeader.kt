@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -243,6 +244,21 @@ class VibraCollapsibleHeaderState internal constructor(
         }
 }
 
+/** Plain holder persisted via [Saver] only on saveInstanceState — zero per-frame snapshotFlow churn. */
+private class SavedProgressHolder(
+    var initial: Float,
+) {
+    var provider: (() -> Float)? = null
+
+    fun current(): Float = provider?.invoke() ?: initial
+}
+
+private val SavedProgressHolderSaver: Saver<SavedProgressHolder, Float> =
+    Saver(
+        save = { it.current() },
+        restore = { SavedProgressHolder(it) },
+    )
+
 @Composable
 fun rememberVibraCollapsibleHeaderState(
     listState: LazyListState,
@@ -253,15 +269,15 @@ fun rememberVibraCollapsibleHeaderState(
     val morphDistancePx = with(density) { morphDistance.toPx() }
     val scope = rememberCoroutineScope()
     val savedProgress =
-        rememberSaveable {
-            mutableFloatStateOf(
+        rememberSaveable(saver = SavedProgressHolderSaver) {
+            SavedProgressHolder(
                 if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) 1f else 0f,
             )
         }
     val state =
         remember(listState, morphDistancePx, scope) {
             VibraCollapsibleHeaderState(
-                initialProgress = savedProgress.floatValue,
+                initialProgress = savedProgress.current(),
                 isAtTop = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 },
                 scrollToTop = { listState.animateScrollToItem(0, 0) },
                 morphDistancePx = morphDistancePx,
@@ -269,12 +285,9 @@ fun rememberVibraCollapsibleHeaderState(
                 isScrollInProgress = { listState.isScrollInProgress },
             )
         }
+    savedProgress.provider = { state.progress }
     state.enabled = enabled
     state.reducedMotion = rememberReducedMotion()
-
-    LaunchedEffect(state) {
-        snapshotFlow { state.progress }.collect { savedProgress.floatValue = it }
-    }
 
     LaunchedEffect(listState, state) {
         snapshotFlow { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 }
@@ -320,15 +333,15 @@ fun rememberVibraCollapsibleHeaderState(
     val morphDistancePx = with(density) { morphDistance.toPx() }
     val scope = rememberCoroutineScope()
     val savedProgress =
-        rememberSaveable {
-            mutableFloatStateOf(
+        rememberSaveable(saver = SavedProgressHolderSaver) {
+            SavedProgressHolder(
                 if (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0) 1f else 0f,
             )
         }
     val state =
         remember(gridState, morphDistancePx, scope) {
             VibraCollapsibleHeaderState(
-                initialProgress = savedProgress.floatValue,
+                initialProgress = savedProgress.current(),
                 isAtTop = { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 },
                 scrollToTop = { gridState.animateScrollToItem(0, 0) },
                 morphDistancePx = morphDistancePx,
@@ -336,12 +349,9 @@ fun rememberVibraCollapsibleHeaderState(
                 isScrollInProgress = { gridState.isScrollInProgress },
             )
         }
+    savedProgress.provider = { state.progress }
     state.enabled = enabled
     state.reducedMotion = rememberReducedMotion()
-
-    LaunchedEffect(state) {
-        snapshotFlow { state.progress }.collect { savedProgress.floatValue = it }
-    }
 
     LaunchedEffect(gridState, state) {
         snapshotFlow { gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0 }
@@ -387,13 +397,13 @@ fun rememberVibraCollapsibleHeaderState(
     val morphDistancePx = with(density) { morphDistance.toPx() }
     val scope = rememberCoroutineScope()
     val savedProgress =
-        rememberSaveable {
-            mutableFloatStateOf(if (scrollState.value > 0) 1f else 0f)
+        rememberSaveable(saver = SavedProgressHolderSaver) {
+            SavedProgressHolder(if (scrollState.value > 0) 1f else 0f)
         }
     val state =
         remember(scrollState, morphDistancePx, scope) {
             VibraCollapsibleHeaderState(
-                initialProgress = savedProgress.floatValue,
+                initialProgress = savedProgress.current(),
                 isAtTop = { scrollState.value == 0 },
                 scrollToTop = { scrollState.animateScrollTo(0) },
                 morphDistancePx = morphDistancePx,
@@ -401,12 +411,9 @@ fun rememberVibraCollapsibleHeaderState(
                 isScrollInProgress = { scrollState.isScrollInProgress },
             )
         }
+    savedProgress.provider = { state.progress }
     state.enabled = enabled
     state.reducedMotion = rememberReducedMotion()
-
-    LaunchedEffect(state) {
-        snapshotFlow { state.progress }.collect { savedProgress.floatValue = it }
-    }
 
     LaunchedEffect(scrollState, state) {
         snapshotFlow { scrollState.value > 0 }

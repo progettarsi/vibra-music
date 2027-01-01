@@ -82,8 +82,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -173,8 +175,6 @@ import app.vibra.ui.theme.VibraTheme
 import app.vibra.ui.theme.resolveContentGlassColor
 import app.vibra.ui.theme.resolveContentGlassStroke
 import dev.chrisbanes.haze.hazeSource
-import java.text.Collator
-import java.time.LocalDateTime
 import java.util.Locale
 import kotlin.math.roundToInt
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
@@ -201,13 +201,6 @@ private val LocalCompactHeaderHeight = 70.dp
 private val LocalExpandedHeroHeight = 134.dp
 private val LocalHeroMorphDistance = LocalExpandedHeroHeight - LocalCompactHeaderHeight
 
-private enum class LocalSongSortType {
-    MODIFIED,
-    NAME,
-    ARTIST,
-    ALBUM,
-}
-
 @Composable
 fun VibraLocalSongsScreen(
     navController: NavController,
@@ -224,7 +217,6 @@ fun VibraLocalSongsScreen(
 
     val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
-    val songs by viewModel.songs.collectAsStateWithLifecycle()
     val scanState by viewModel.scanState.collectAsStateWithLifecycle()
 
     val listState = rememberLazyListState()
@@ -325,38 +317,16 @@ fun VibraLocalSongsScreen(
             )
         }
 
-    val collator =
-        remember {
-            Collator.getInstance(Locale.getDefault()).apply { strength = Collator.PRIMARY }
-        }
-
-    val visibleSongs by remember(songs, query, sortType, sortDescending, collator) {
-        derivedStateOf {
-            val normalizedQuery = query.trim()
-            val filtered =
-                if (normalizedQuery.isBlank()) {
-                    songs
-                } else {
-                    songs.filter { song ->
-                        song.song.title.contains(normalizedQuery, ignoreCase = true) ||
-                            song.song.albumName.orEmpty().contains(normalizedQuery, ignoreCase = true) ||
-                            song.artists.any { artist -> artist.name.contains(normalizedQuery, ignoreCase = true) }
-                    }
-                }
-            val sorted =
-                when (sortType) {
-                    LocalSongSortType.MODIFIED -> filtered.sortedBy { it.song.dateModified ?: LocalDateTime.MIN }
-                    LocalSongSortType.NAME -> filtered.sortedWith(compareBy(collator) { it.song.title })
-                    LocalSongSortType.ARTIST ->
-                        filtered.sortedWith(
-                            compareBy(collator) { s -> s.artists.joinToString(separator = "") { it.name } },
-                        )
-                    LocalSongSortType.ALBUM ->
-                        filtered.sortedWith(compareBy(collator) { it.song.albumName.orEmpty() })
-                }
-            if (sortDescending) sorted.asReversed() else sorted
-        }
-    }
+    val locale = Locale.getDefault()
+    val sortDescendingState = rememberUpdatedState(sortDescending)
+    val visibleSongs by remember(viewModel, sortType, locale) {
+        viewModel.songs.localSongResults(
+            query = snapshotFlow { query.trim() },
+            sortType = sortType,
+            descending = snapshotFlow { sortDescendingState.value },
+            locale = locale,
+        )
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     val queueItems = remember(visibleSongs) { visibleSongs.lazyMediaItems { metadataOf(it) } }
     val showSearchBar = isSearchActive || query.isNotBlank()
@@ -384,7 +354,7 @@ fun VibraLocalSongsScreen(
             onDismiss = { showScanSheet = false },
             onPrimaryAction = {
                 if (hasStoragePermission) {
-                    viewModel.scanDevice(scanConfig)
+                    viewModel.scanDevice(scanConfig.copy(forceFilesystemWalk = true))
                 } else {
                     val activity = context.findActivity()
                     val permanentlyDenied =
@@ -516,7 +486,10 @@ fun VibraLocalSongsScreen(
                                 onShuffle = {
                                     if (queueItems.isNotEmpty()) {
                                         playerConnection.playQueue(
-                                            ListQueue(title = queueTitle, items = queueItems.shuffled()),
+                                            ListQueue(
+                                                title = queueTitle,
+                                                items = visibleSongs.shuffled().lazyMediaItems { metadataOf(it) },
+                                            ),
                                         )
                                     }
                                 },

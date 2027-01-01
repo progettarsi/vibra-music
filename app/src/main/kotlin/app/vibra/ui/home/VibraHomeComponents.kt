@@ -682,19 +682,21 @@ fun HomeUpcomingReleasesCard(
 
             val rowInteraction = remember { MutableInteractionSource() }
             val rowPressed by rowInteraction.collectIsPressedAsState()
-            val rowScale by animateFloatAsState(
-                targetValue = if (rowPressed) 0.985f else 1f,
-                animationSpec = VibraMotion.press(),
-                label = "homeUpcomingRowScale_${release.id}",
-            )
+            val rowScaleState =
+                animateFloatAsState(
+                    targetValue = if (rowPressed) 0.985f else 1f,
+                    animationSpec = VibraMotion.press(),
+                    label = "homeUpcomingRowScale_${release.id}",
+                )
 
             Row(
                 modifier =
                     Modifier
                         .fillMaxWidth()
                         .graphicsLayer {
-                            scaleX = rowScale
-                            scaleY = rowScale
+                            val s = rowScaleState.value
+                            scaleX = s
+                            scaleY = s
                         }.clip(rowShape)
                         .clickable(
                             interactionSource = rowInteraction,

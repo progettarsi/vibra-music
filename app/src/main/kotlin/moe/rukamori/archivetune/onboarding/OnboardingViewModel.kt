@@ -9,6 +9,7 @@ package moe.rukamori.archivetune.onboarding
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.common.collect.ImmutableList
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -22,6 +23,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.R
+import moe.rukamori.archivetune.constants.LaunchCountKey
+import moe.rukamori.archivetune.constants.OnboardingCompletedKey
+import moe.rukamori.archivetune.utils.PreferenceStore
 import javax.inject.Inject
 
 @HiltViewModel
@@ -39,6 +43,33 @@ class OnboardingViewModel
 
         val events = mutableEvents.asSharedFlow()
 
+        // Vibra: seed returning users synchronously from the warmed PreferenceStore snapshot
+        // so MainActivity skips the Loading placeholder frame on cold/warm launch.
+        private val initialScreenState: OnboardingScreenState =
+            run {
+                val alreadyCompleted =
+                    PreferenceStore.get(OnboardingCompletedKey) == true ||
+                        (PreferenceStore.get(LaunchCountKey) ?: 0) > 0
+                if (alreadyCompleted) {
+                    val uiState =
+                        buildOnboardingUiStateUseCase(
+                            data =
+                                OnboardingData(
+                                    shouldShowOnboarding = false,
+                                    permissions = ImmutableList.of(),
+                                ),
+                            currentPage = 0,
+                        )
+                    if (uiState.pages.isEmpty()) {
+                        OnboardingScreenState.Empty
+                    } else {
+                        OnboardingScreenState.Success(uiState)
+                    }
+                } else {
+                    OnboardingScreenState.Loading
+                }
+            }
+
         val screenState: StateFlow<OnboardingScreenState> =
             observeOnboardingDataUseCase(refreshSignals)
                 .combine(currentPage) { data, page ->
@@ -52,7 +83,7 @@ class OnboardingViewModel
                 .stateIn(
                     scope = viewModelScope,
                     started = SharingStarted.WhileSubscribed(5_000),
-                    initialValue = OnboardingScreenState.Loading,
+                    initialValue = initialScreenState,
                 )
 
         fun onNext() {

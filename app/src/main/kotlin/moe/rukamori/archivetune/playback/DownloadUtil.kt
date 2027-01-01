@@ -118,7 +118,10 @@ class DownloadUtil
     ) {
         private val audioQuality by enumPreference(context, AudioQualityKey, AudioQuality.AUTO)
         private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        private val downloadExecutor = Executors.newFixedThreadPool(MAX_PARALLEL_DOWNLOADS)
+        // Vibra: defer thread pool, DownloadIndex, NotificationHelper, and DownloadManager creation
+        // until first download action/service access so MainActivity.onCreate() stays lock/thread free.
+        private val downloadExecutor by lazy { Executors.newFixedThreadPool(MAX_PARALLEL_DOWNLOADS) }
+        private val downloadIndex: DefaultDownloadIndex by lazy { DefaultDownloadIndex(databaseProvider) }
         private val artworkJobs = mutableMapOf<String, Job>()
         private val downloadPreloadLock = Any()
         private val progressPollerLock = Any()
@@ -198,7 +201,7 @@ class DownloadUtil
             withContext(Dispatchers.IO) {
                 val ids = database.playlistSongIdsForAutoDownload(playlistId)
                 val completed = ids.filter {
-                    downloadManager.downloadIndex.getDownload(it)?.state == Download.STATE_COMPLETED
+                    downloadIndex.getDownload(it)?.state == Download.STATE_COMPLETED
                 }.toSet()
                 PlaylistDownloadSnapshot(ids.toSet(), shouldAutoDownloadPlaylist(ids, completed))
             }
@@ -212,7 +215,7 @@ class DownloadUtil
                     songIds.distinct().filterNot { it in snapshot.existingIds || it.isLocalMediaId() }
                         .forEach { id ->
                             if (automaticDownloadsBlocked()) return@launch
-                            if (downloadManager.downloadIndex.getDownload(id)?.state != Download.STATE_COMPLETED) {
+                            if (downloadIndex.getDownload(id)?.state != Download.STATE_COMPLETED) {
                                 val song = database.getSongByIdBlocking(id) ?: return@forEach
                                 val request = DownloadRequest.Builder(id, id.toUri())
                                     .setCustomCacheKey(id).setData(song.title.toByteArray()).build()
@@ -233,10 +236,28 @@ class DownloadUtil
 
         val downloads = MutableStateFlow<Map<String, Download>>(emptyMap())
 
+        // Vibra: state-only map (songId -> Download.state), updated strictly on state transitions
+        // or additions/removals — never on byte progress ticks.
+        private val _downloadStates = MutableStateFlow<Map<String, Int>>(emptyMap())
+        val downloadStates: StateFlow<Map<String, Int>> = _downloadStates.asStateFlow()
+
         private val _completedDownloadIds = MutableStateFlow<Set<String>>(emptySet())
 
         /** O(1) lookup set of completed downloaded track IDs, maintained incrementally on state transitions. */
         val completedDownloadIds: StateFlow<Set<String>> = _completedDownloadIds.asStateFlow()
+
+        private fun updateDownloadStateEntry(
+            id: String,
+            state: Int?,
+        ) {
+            _downloadStates.update { current ->
+                if (state == null) {
+                    if (id !in current) current else current - id
+                } else {
+                    if (current[id] == state) current else current + (id to state)
+                }
+            }
+        }
 
         private fun updateCompletedDownloadId(
             id: String,
@@ -252,31 +273,34 @@ class DownloadUtil
             }
         }
 
-        private val resolvedNetworkDataSourceFactory =
+        private val resolvedNetworkDataSourceFactory by lazy {
             ResolvingDataSource.Factory(
                 OkHttpDataSource.Factory(PlaybackHttpClient(context, mediaOkHttpClient) {
                     ConnectionPool(MAX_IDLE_DOWNLOAD_CONNECTIONS, DOWNLOAD_CONNECTION_KEEP_ALIVE_MINUTES, TimeUnit.MINUTES)
                 }),
                 ::resolveDownloadDataSpec,
             )
+        }
 
-        private val invalidatingNetworkDataSourceFactory =
+        private val invalidatingNetworkDataSourceFactory by lazy {
             DataSource.Factory {
                 InvalidatingDataSource(
                     upstream = resolvedNetworkDataSourceFactory.createDataSource(),
                     onFailure = ::invalidateResolvedStream,
                 )
             }
+        }
 
-        private val playbackCacheDataSourceFactory =
+        private val playbackCacheDataSourceFactory by lazy {
             CacheDataSource
                 .Factory()
                 .setCache(playerCache)
                 .setUpstreamDataSourceFactory(invalidatingNetworkDataSourceFactory)
                 .setCacheWriteDataSinkFactory(null)
                 .setFlags(FLAG_IGNORE_CACHE_ON_ERROR)
+        }
 
-        private val downloadUpstreamDataSourceFactory =
+        private val downloadUpstreamDataSourceFactory by lazy {
             DataSource.Factory {
                 CompletePlaybackCacheDataSource(
                     downloadCache = downloadCache,
@@ -294,11 +318,13 @@ class DownloadUtil
                     },
                 )
             }
+        }
 
-        val downloadNotificationHelper =
+        val downloadNotificationHelper: DownloadNotificationHelper by lazy {
             DownloadNotificationHelper(context, ExoDownloadService.CHANNEL_ID)
+        }
 
-        private val downloaderFactory =
+        private val downloaderFactory by lazy {
             DefaultDownloaderFactory(
                 CacheDataSource
                     .Factory()
@@ -311,138 +337,146 @@ class DownloadUtil
                     ).setFlags(FLAG_IGNORE_CACHE_ON_ERROR),
                 downloadExecutor,
             )
+        }
 
-        val downloadManager: DownloadManager =
-            DownloadManager(
-                context,
-                DefaultDownloadIndex(databaseProvider),
-                DownloaderFactory { request ->
-                    val mediaKey = request.customCacheKey ?: request.id
-                    // Vibra: prefer active external audio modules before YouTube DIRECT and respect YouTube toggle.
-                    val plan =
-                        app.vibra.playback.DownloadRecoveryPlan(
-                            signedIn = YouTube.currentPlaybackAuthState().hasLoginCookie,
-                            preferExternal = externalSourceRouter.hasActiveAudioSources(),
-                            allowYouTubeFallback = externalSourceRouter.isYouTubeEnabled(),
-                        )
-                    recoveryPlans[mediaKey] = plan
-                    ResumingDownloader(request, downloaderFactory, ::resetDownloadContent) { failure ->
-                        var cause: Throwable? = failure
-                        var restricted = false
-                        while (cause != null) {
-                            if (cause is YTPlayerUtils.LoginRequiredForPlaybackException) restricted = true
-                            cause = cause.cause
-                        }
-                        if (restricted || !networkMonitor.isCurrentlyOnline()) {
-                            false
-                        } else {
-                            val advanceResult = plan.advanceWithFailure()
-                            advanceResult.failedExternalSourceId?.let { failedSourceId ->
-                                externalSourceRouter.reportExternalPlaybackFailure(failedSourceId)
+        private val downloadManagerLazy =
+            lazy {
+                DownloadManager(
+                    context,
+                    downloadIndex,
+                    DownloaderFactory { request ->
+                        val mediaKey = request.customCacheKey ?: request.id
+                        // Vibra: prefer active external audio modules before YouTube DIRECT and respect YouTube toggle.
+                        val plan =
+                            app.vibra.playback.DownloadRecoveryPlan(
+                                signedIn = YouTube.currentPlaybackAuthState().hasLoginCookie,
+                                preferExternal = externalSourceRouter.hasActiveAudioSources(),
+                                allowYouTubeFallback = externalSourceRouter.isYouTubeEnabled(),
+                            )
+                        recoveryPlans[mediaKey] = plan
+                        ResumingDownloader(request, downloaderFactory, ::resetDownloadContent) { failure ->
+                            var cause: Throwable? = failure
+                            var restricted = false
+                            while (cause != null) {
+                                if (cause is YTPlayerUtils.LoginRequiredForPlaybackException) restricted = true
+                                cause = cause.cause
                             }
-                            if (advanceResult.advanced) {
-                                invalidateResolvedStream(mediaKey)
-                                Timber.tag(TAG).i(
-                                    "Download recovery for %s: external=%s stage=%s",
-                                    mediaKey,
-                                    plan.shouldTryExternal,
-                                    plan.stage.name,
-                                )
-                            }
-                            advanceResult.advanced
-                        }
-                    }
-                },
-            ).apply {
-                maxParallelDownloads = MAX_PARALLEL_DOWNLOADS
-                minRetryCount = DOWNLOAD_MIN_RETRY_COUNT
-                addListener(
-                    object : DownloadManager.Listener {
-                        override fun onInitialized(downloadManager: DownloadManager) {
-                            refreshActiveDownloadSnapshots()
-                            ensureActiveProgressPoller()
-                            updateNextDownloadPreload(downloadManager)
-                        }
-
-                        override fun onDownloadChanged(
-                            downloadManager: DownloadManager,
-                            download: Download,
-                            finalException: Exception?,
-                        ) {
-                            val snapshot = download.toProgressSnapshot()
-                            val previous = liveDownloads.put(download.request.id, snapshot)
-                            updateCompletedDownloadId(download.request.id, download.state == Download.STATE_COMPLETED)
-                            ensureActiveProgressPoller()
-                            val wasBulkQuiet = previous == null && downloadManager.currentDownloads.size >= BULK_DOWNLOAD_THRESHOLD
-                            val immediate =
-                                !wasBulkQuiet &&
-                                    (
-                                        download.state == Download.STATE_COMPLETED ||
-                                            download.state == Download.STATE_FAILED ||
-                                            downloadManager.currentDownloads.size <= 1
-                                    )
-                            if (previous == null || previous.hasObservableChangeComparedTo(snapshot)) {
-                                scheduleDownloadsSnapshotFlush(immediate = immediate)
-                            }
-                            val mediaKey = download.request.customCacheKey ?: download.request.id
-                            if (download.state == Download.STATE_COMPLETED) {
-                                recoveryPlans.remove(mediaKey)
-                                scheduleDownloadedArtwork(download.request.id)
-                                playbackCacheReuseIds.remove(mediaKey)
-                                // Vibra: backfill FormatEntity.contentLength for external streams whose size is known only after transfer.
-                                val completedLength =
-                                    download.contentLength.takeIf { it > 0L }
-                                        ?: download.bytesDownloaded.takeIf { it > 0L }
-                                if (completedLength != null) {
-                                    downloadScope.launch {
-                                        runCatching {
-                                            database.withTransaction {
-                                                val existingFormat = getFormatByIdBlocking(download.request.id)
-                                                if (existingFormat != null && existingFormat.contentLength <= 0L) {
-                                                    upsert(existingFormat.copy(contentLength = completedLength))
-                                                }
-                                            }
-                                        }.onFailure { if (it is CancellationException) throw it }
-                                    }
+                            if (restricted || !networkMonitor.isCurrentlyOnline()) {
+                                false
+                            } else {
+                                val advanceResult = plan.advanceWithFailure()
+                                advanceResult.failedExternalSourceId?.let { failedSourceId ->
+                                    externalSourceRouter.reportExternalPlaybackFailure(failedSourceId)
                                 }
-                            } else if (download.state == Download.STATE_FAILED) {
-                                recoveryPlans.remove(mediaKey)
-                                playbackCacheReuseIds.remove(mediaKey)
-                                invalidateResolvedStream(mediaKey)
-                                Timber.tag(TAG).e(
-                                    "Download failed for %s (reason=%d, bytes=%d, contentLength=%d, cause=%s)",
-                                    download.request.id,
-                                    download.failureReason,
-                                    download.bytesDownloaded,
-                                    download.contentLength,
-                                    finalException.sanitizedCauseChain(),
-                                )
+                                if (advanceResult.advanced) {
+                                    invalidateResolvedStream(mediaKey)
+                                    Timber.tag(TAG).i(
+                                        "Download recovery for %s: external=%s stage=%s",
+                                        mediaKey,
+                                        plan.shouldTryExternal,
+                                        plan.stage.name,
+                                    )
+                                }
+                                advanceResult.advanced
                             }
-                            updateNextDownloadPreload(downloadManager)
-                        }
-
-                        override fun onDownloadRemoved(
-                            downloadManager: DownloadManager,
-                            download: Download,
-                        ) {
-                            val mediaKey = download.request.customCacheKey ?: download.request.id
-                            liveDownloads.remove(download.request.id)
-                            updateCompletedDownloadId(download.request.id, completed = false)
-                            ensureActiveProgressPoller()
-                            pendingMetadataWrites.remove(download.request.id)
-                            scheduleDownloadsSnapshotFlush(immediate = downloadManager.currentDownloads.isEmpty())
-                            recoveryPlans.remove(mediaKey)
-                            cancelDownloadedArtworkJob(download.request.id)
-                            playbackCacheReuseIds.remove(mediaKey)
-                            persistedMetadata.remove(download.request.id)
-                            downloadScope.launch {
-                                downloadedArtworkRepository.remove(download.request.id)
-                            }
-                            updateNextDownloadPreload(downloadManager)
                         }
                     },
-                )
+                ).apply {
+                    maxParallelDownloads = MAX_PARALLEL_DOWNLOADS
+                    minRetryCount = DOWNLOAD_MIN_RETRY_COUNT
+                    addListener(
+                        object : DownloadManager.Listener {
+                            override fun onInitialized(downloadManager: DownloadManager) {
+                                refreshActiveDownloadSnapshots(downloadManager)
+                                ensureActiveProgressPoller()
+                                updateNextDownloadPreload(downloadManager)
+                            }
+
+                            override fun onDownloadChanged(
+                                downloadManager: DownloadManager,
+                                download: Download,
+                                finalException: Exception?,
+                            ) {
+                                val snapshot = download.toProgressSnapshot()
+                                val previous = liveDownloads.put(download.request.id, snapshot)
+                                updateDownloadStateEntry(download.request.id, download.state)
+                                updateCompletedDownloadId(download.request.id, download.state == Download.STATE_COMPLETED)
+                                ensureActiveProgressPoller()
+                                val wasBulkQuiet = previous == null && downloadManager.currentDownloads.size >= BULK_DOWNLOAD_THRESHOLD
+                                val immediate =
+                                    !wasBulkQuiet &&
+                                        (
+                                            download.state == Download.STATE_COMPLETED ||
+                                                download.state == Download.STATE_FAILED ||
+                                                downloadManager.currentDownloads.size <= 1
+                                        )
+                                if (previous == null || previous.hasObservableChangeComparedTo(snapshot)) {
+                                    scheduleDownloadsSnapshotFlush(immediate = immediate)
+                                }
+                                val mediaKey = download.request.customCacheKey ?: download.request.id
+                                if (download.state == Download.STATE_COMPLETED) {
+                                    recoveryPlans.remove(mediaKey)
+                                    scheduleDownloadedArtwork(download.request.id)
+                                    playbackCacheReuseIds.remove(mediaKey)
+                                    // Vibra: backfill FormatEntity.contentLength for external streams whose size is known only after transfer.
+                                    val completedLength =
+                                        download.contentLength.takeIf { it > 0L }
+                                            ?: download.bytesDownloaded.takeIf { it > 0L }
+                                    if (completedLength != null) {
+                                        downloadScope.launch {
+                                            runCatching {
+                                                database.withTransaction {
+                                                    val existingFormat = getFormatByIdBlocking(download.request.id)
+                                                    if (existingFormat != null && existingFormat.contentLength <= 0L) {
+                                                        upsert(existingFormat.copy(contentLength = completedLength))
+                                                    }
+                                                }
+                                            }.onFailure { if (it is CancellationException) throw it }
+                                        }
+                                    }
+                                } else if (download.state == Download.STATE_FAILED) {
+                                    recoveryPlans.remove(mediaKey)
+                                    playbackCacheReuseIds.remove(mediaKey)
+                                    invalidateResolvedStream(mediaKey)
+                                    Timber.tag(TAG).e(
+                                        "Download failed for %s (reason=%d, bytes=%d, contentLength=%d, cause=%s)",
+                                        download.request.id,
+                                        download.failureReason,
+                                        download.bytesDownloaded,
+                                        download.contentLength,
+                                        finalException.sanitizedCauseChain(),
+                                    )
+                                }
+                                updateNextDownloadPreload(downloadManager)
+                            }
+
+                            override fun onDownloadRemoved(
+                                downloadManager: DownloadManager,
+                                download: Download,
+                            ) {
+                                val mediaKey = download.request.customCacheKey ?: download.request.id
+                                liveDownloads.remove(download.request.id)
+                                updateDownloadStateEntry(download.request.id, state = null)
+                                updateCompletedDownloadId(download.request.id, completed = false)
+                                ensureActiveProgressPoller()
+                                pendingMetadataWrites.remove(download.request.id)
+                                scheduleDownloadsSnapshotFlush(immediate = downloadManager.currentDownloads.isEmpty())
+                                recoveryPlans.remove(mediaKey)
+                                cancelDownloadedArtworkJob(download.request.id)
+                                playbackCacheReuseIds.remove(mediaKey)
+                                persistedMetadata.remove(download.request.id)
+                                downloadScope.launch {
+                                    downloadedArtworkRepository.remove(download.request.id)
+                                }
+                                updateNextDownloadPreload(downloadManager)
+                            }
+                        },
+                    )
+                }
             }
+
+        val downloadManager: DownloadManager
+            get() = downloadManagerLazy.value
 
         init {
             // Single throttled StateFlow publisher: coalesces bursts of STATE_QUEUED / progress ticks
@@ -472,12 +506,18 @@ class DownloadUtil
             }
             downloadScope.launch {
                 val result = mutableMapOf<String, Download>()
-                downloadManager.downloadIndex.getDownloads().use { cursor ->
+                // Vibra: read directly from DefaultDownloadIndex on IO without instantiating DownloadManager.
+                downloadIndex.getDownloads().use { cursor ->
                     while (cursor.moveToNext()) {
                         result[cursor.download.request.id] = cursor.download.toProgressSnapshot()
                     }
                 }
                 result.forEach { (id, dl) -> liveDownloads.putIfAbsent(id, dl) }
+                _downloadStates.update { current ->
+                    val loaded = HashMap<String, Int>(liveDownloads.size * 4 / 3 + 1)
+                    liveDownloads.forEach { (id, dl) -> loaded[id] = dl.state }
+                    if (current.isEmpty()) loaded else loaded + current
+                }
                 _completedDownloadIds.update { current ->
                     val completed =
                         liveDownloads.entries
@@ -490,6 +530,18 @@ class DownloadUtil
                 lastSnapshotEmitAtMs = android.os.SystemClock.elapsedRealtime()
                 downloadsSnapshotDirty = false
                 downloads.value = HashMap(liveDownloads)
+                // Vibra: if unfinished downloads survived a process kill/reboot, instantiate
+                // DownloadManager off-Main so Media3 resets STATE_DOWNLOADING -> STATE_QUEUED and resumes them.
+                val hasPendingDownloads =
+                    liveDownloads.values.any { dl ->
+                        dl.state == Download.STATE_QUEUED ||
+                            dl.state == Download.STATE_DOWNLOADING ||
+                            dl.state == Download.STATE_REMOVING ||
+                            dl.state == Download.STATE_RESTARTING
+                    }
+                if (hasPendingDownloads) {
+                    downloadManager
+                }
                 ensureActiveProgressPoller()
                 downloadedArtworkRepository.retainForDownloads(liveDownloads.keys)
                 for (download in result.values) {
@@ -503,10 +555,11 @@ class DownloadUtil
         }
 
         private fun hasActiveDownloads(): Boolean =
-            liveDownloads.values.any { download ->
-                download.state == Download.STATE_DOWNLOADING ||
-                    download.state == Download.STATE_RESTARTING
-            }
+            downloadManagerLazy.isInitialized() &&
+                liveDownloads.values.any { download ->
+                    download.state == Download.STATE_DOWNLOADING ||
+                        download.state == Download.STATE_RESTARTING
+                }
 
         private fun ensureActiveProgressPoller() {
             val shouldRun = hasActiveDownloads()
@@ -566,13 +619,17 @@ class DownloadUtil
                 percentDownloaded != other.percentDownloaded ||
                 contentLength != other.contentLength
 
-        private fun refreshActiveDownloadSnapshots() {
-            val activeDownloads = downloadManager.currentDownloads
+        private fun refreshActiveDownloadSnapshots(activeManager: DownloadManager? = null) {
+            val manager =
+                activeManager
+                    ?: if (downloadManagerLazy.isInitialized()) downloadManagerLazy.value else return
+            val activeDownloads = manager.currentDownloads
             if (activeDownloads.isEmpty()) return
             var changed = false
             activeDownloads.forEach { download ->
                 val snapshot = download.toProgressSnapshot()
                 val previous = liveDownloads.put(download.request.id, snapshot)
+                updateDownloadStateEntry(download.request.id, download.state)
                 updateCompletedDownloadId(download.request.id, download.state == Download.STATE_COMPLETED)
                 if (previous == null || previous.hasObservableChangeComparedTo(snapshot)) {
                     changed = true
@@ -723,7 +780,12 @@ class DownloadUtil
             )
         }
 
-        fun getDownload(songId: String): Flow<Download?> = downloads.map { it[songId] }
+        fun getDownload(songId: String): Flow<Download?> =
+            downloads
+                .map { it[songId] }
+                .distinctUntilChanged { old, new ->
+                    old === new || (old != null && new != null && !old.hasObservableChangeComparedTo(new))
+                }
 
         private fun resolveDownloadAudioQuality(lowDataModeActive: Boolean): AudioQuality =
             if (lowDataModeActive) AudioQuality.LOW else audioQuality
@@ -971,7 +1033,7 @@ class DownloadUtil
                         try {
                             artworkSemaphore.withPermit {
                                 // Yield briefly during active bulk downloads so audio transfers & UI stay smooth.
-                                if (downloadManager.currentDownloads.size >= BULK_DOWNLOAD_THRESHOLD) {
+                                if (downloadManagerLazy.isInitialized() && downloadManager.currentDownloads.size >= BULK_DOWNLOAD_THRESHOLD) {
                                     delay(BULK_ARTWORK_PACING_MS)
                                 }
                                 val databaseThumbnailUrl = database.getSongById(mediaId)?.song?.thumbnailUrl

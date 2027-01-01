@@ -40,6 +40,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -66,6 +67,43 @@ class SearchBatch2Test {
         )
 
     private fun newUnconfinedScope() = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
+    @Test
+    fun coldSearchSharesOneAffinityReadAcrossConcurrentRankedFilters() {
+        val scope = newUnconfinedScope()
+        val release = CompletableDeferred<Unit>()
+        var loads = 0
+        val requested = mutableSetOf<YouTube.SearchFilter>()
+        try {
+            val vm = OnlineSearchViewModel(
+                initialQuery = "",
+                gateway = OnlineSearchGateway(
+                    searchSummary = { Result.success(SearchSummaryPage(emptyList())) },
+                    search = { _, filter ->
+                        requested.add(filter)
+                        Result.success(SearchResult(listOf(song("track")), null))
+                    },
+                    loadLocalAffinity = {
+                        loads++
+                        release.await()
+                        SearchLocalAffinity.EMPTY
+                    },
+                    logFailure = { _, _ -> },
+                    logLoadMoreFailure = { _, _ -> },
+                ),
+                externalScope = scope,
+            )
+            vm.submitQuery("first")
+            assertTrue(requested.size >= 3)
+            assertEquals(1, loads)
+            release.complete(Unit)
+            assertEquals("track", vm.viewStateMap[FILTER_SONG.value]?.items?.single()?.id)
+            vm.submitQuery("next")
+            assertEquals(1, loads)
+        } finally {
+            scope.cancel()
+        }
+    }
 
     // ── S-10: Shared whitespace normalization ─────────────────────────────────────
 
@@ -202,6 +240,9 @@ class SearchBatch2Test {
             vm.submitQuery("indie")
             vm.filter.value = combinedFilter
             assertEquals(listOf("feat_1", "comm_1"), vm.combinedPlaylistItems().map { it.id })
+            assertTrue(vm.isCombinedPlaylistsLoaded())
+            assertNull(vm.failureOf(combinedFilter))
+            assertSame(vm.combinedPlaylistItems(), vm.combinedPlaylistItems())
 
             vm.loadMore()
             assertEquals(listOf("tok_comm_2"), continuationTokens)

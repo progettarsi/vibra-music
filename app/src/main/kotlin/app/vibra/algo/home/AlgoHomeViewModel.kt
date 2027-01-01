@@ -66,6 +66,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.ArtistSortType
 import moe.rukamori.archivetune.constants.HomeStyle
@@ -158,6 +159,7 @@ class AlgoHomeViewModel
         private var composeJob: Job? = null
 
         @Volatile private var initialized = false
+        @Volatile private var lastPlanBuiltWithCachedFallback = false
         @Volatile private var feedId: String? = null
         @Volatile private var rankedFirstPageKeys = emptySet<String>()
         @Volatile private var rankedSimilarKeys = emptySet<String>()
@@ -256,6 +258,7 @@ class AlgoHomeViewModel
                                     selectedChip = it.homeUi?.selectedChip,
                                     similarSize = it.homeUi?.similarRecommendations?.size ?: 0,
                                     forgottenEmpty = it.homeUi?.forgottenFavorites?.isEmpty(),
+                                    showingCachedHome = it.showingCachedHome,
                                 )
                             }
                         }.distinctUntilChanged()
@@ -282,6 +285,7 @@ class AlgoHomeViewModel
                         spotifyFeed = spFeed,
                         visibleShelfPrefix = visibleShelfPrefixReader(),
                         spotifyNewReleases = spNewReleases,
+                        showingCachedHome = trigger.showingCachedHome,
                     )
                 }
             }
@@ -647,6 +651,7 @@ class AlgoHomeViewModel
             job?.cancel()
             job = null
             initialized = false
+            lastPlanBuiltWithCachedFallback = false
             appliedSpotifySignature = null
             committedHadSpotify = false
             committedWasCached = false
@@ -1059,6 +1064,7 @@ class AlgoHomeViewModel
             spotifyFeed: SpotifyHomeFeed?,
             visibleShelfPrefix: Int = 0,
             spotifyNewReleases: List<SpotifyAlbum> = spotifyHome.newReleases.value,
+            showingCachedHome: Boolean = false,
         ) {
             if (homeUi.isRefreshing) return
             if (HomeLayoutComposer.isPodcastKeyword(homeUi.selectedChip?.title)) return
@@ -1084,6 +1090,7 @@ class AlgoHomeViewModel
                         showRotation = showRotation,
                         visibleShelfPrefix = visibleShelfPrefix,
                         spotifyNewReleases = spotifyNewReleases,
+                        showingCachedHome = showingCachedHome,
                     )
                 }
         }
@@ -1130,6 +1137,7 @@ class AlgoHomeViewModel
             showRotation: Boolean,
             visibleShelfPrefix: Int = 0,
             spotifyNewReleases: List<SpotifyAlbum> = spotifyHome.newReleases.value,
+            showingCachedHome: Boolean = false,
         ) {
             val targetPlanGen = planGeneration.incrementAndGet()
             job?.cancel()
@@ -1145,6 +1153,7 @@ class AlgoHomeViewModel
                         showRotation = showRotation,
                         visibleShelfPrefix = visibleShelfPrefix,
                         spotifyNewReleases = spotifyNewReleases,
+                        showingCachedHome = showingCachedHome,
                     )
                 }
         }
@@ -1159,15 +1168,45 @@ class AlgoHomeViewModel
             showRotation: Boolean,
             visibleShelfPrefix: Int = 0,
             spotifyNewReleases: List<SpotifyAlbum> = spotifyHome.newReleases.value,
+            showingCachedHome: Boolean = false,
         ) {
             planMutex.withLock {
                 currentCoroutineContext().ensureActive()
                 if (planGeneration.get() != targetPlanGen) return@withLock
                 val spSig = spotifySignature(spotifyFeed, spotifyNewReleases)
-                val fresh = !initialized || feedId != this.feedId
+                val freshBeforeAlgo =
+                    !initialized ||
+                        feedId != this.feedId ||
+                        (lastPlanBuiltWithCachedFallback && !showingCachedHome)
                 val spotifyChanged = spSig != appliedSpotifySignature
                 val newSimilar = similar.filter { it.key !in rankedSimilarKeys }
 
+                if (!freshBeforeAlgo && !spotifyChanged && newSimilar.isEmpty() && !lastPlanBuiltWithCachedFallback) return@withLock
+
+                val active = algo.active
+                val configHash = currentAlgoConfigHash()
+                val algoReady =
+                    if (active) {
+                        val ready =
+                            if (showingCachedHome) {
+                                // Vibra: bound AlgoEngine warm-up wait on cached Home so cold TTFD
+                                // never stalls behind all 7 Room warm-up queries; upgrades once ready.
+                                withTimeoutOrNull(CACHED_HOME_ALGO_READY_TIMEOUT_MS) {
+                                    algo.awaitReady()
+                                    true
+                                } == true
+                            } else {
+                                algo.awaitReady()
+                                true
+                            }
+                        if (ready) {
+                            loadPersistentImpressionsIfNeeded()
+                        }
+                        ready
+                    } else {
+                        false
+                    }
+                val fresh = freshBeforeAlgo || (lastPlanBuiltWithCachedFallback && algoReady)
                 if (!fresh && !spotifyChanged && newSimilar.isEmpty()) return@withLock
 
                 initialized = true
@@ -1184,19 +1223,14 @@ class AlgoHomeViewModel
                     (similar + firstPage.filter { it.key in rankedFirstPageKeys })
                         .distinctBy { it.key }
 
-                val active = algo.active
-                val configHash = currentAlgoConfigHash()
-                if (active) {
-                    algo.awaitReady()
-                    loadPersistentImpressionsIfNeeded()
-                }
+                lastPlanBuiltWithCachedFallback = showingCachedHome && active && !algoReady
                 currentCoroutineContext().ensureActive()
                 if (planGeneration.get() != targetPlanGen) return@withLock
 
                 val now = System.currentTimeMillis()
                 val bucket = bucketOf(now)
                 val previous = if (fresh) AlgoHomePlan.EMPTY else _plan.value
-                val profile = if (active) algo.profile else null
+                val profile = if (active && algoReady) algo.profile else null
                 val ytmSignedIn =
                     hasYouTubeLoginCookie(
                         context.dataStore.data.first()[InnerTubeCookieKey].orEmpty(),
@@ -1220,10 +1254,10 @@ class AlgoHomeViewModel
                     buildFreshnessContext(
                         nowMs = now,
                         refreshSeed = composedSessionNonce.get().toLong(),
-                        algoActive = active,
+                        algoActive = active && algoReady,
                     )
                 val relevanceThreshold =
-                    if (active && profile != null && algo.profile.size > 0) {
+                    if (active && algoReady && profile != null && profile.size > 0) {
                         HomeFeedBlender.DEFAULT_RELEVANCE_THRESHOLD
                     } else {
                         0.0
@@ -1288,7 +1322,7 @@ class AlgoHomeViewModel
                         shelf.key to shelf.items.mapNotNull { (it as? app.vibra.home.HomeShelfItem.YouTube)?.item }
                     }
                 val scores =
-                    if (active) {
+                    if (active && algoReady) {
                         val computed = scoreShelves(ytScorePairs, algo.profile, bucket, now)
                         if (computed.values.any { it != 0.0 }) computed else emptyMap()
                     } else {
@@ -1296,7 +1330,7 @@ class AlgoHomeViewModel
                     }
                 val sections =
                     when {
-                        !active -> emptyList()
+                        !active || !algoReady -> emptyList()
                         fresh -> sections(bucket, now, showRotation)
                         else -> previous.sections
                     }
@@ -1463,6 +1497,7 @@ class AlgoHomeViewModel
             val selectedChip: HomePage.Chip?,
             val similarSize: Int,
             val forgottenEmpty: Boolean?,
+            val showingCachedHome: Boolean,
         )
 
         private data class ComposeSourcesSnapshot(
@@ -1482,6 +1517,7 @@ class AlgoHomeViewModel
             const val IMPRESSION_FLUSH_DEBOUNCE_MS = 1_500L
             const val RECENT_CLICK_GRACE_MS = HomeImpressionLedger.DEFAULT_RECENT_CLICK_GRACE_MS
             const val MAX_IGNORED_COUNT = HomeImpressionLedger.DEFAULT_MAX_IGNORED_COUNT
+            const val CACHED_HOME_ALGO_READY_TIMEOUT_MS = 150L
         }
     }
 

@@ -8,7 +8,9 @@
 package moe.rukamori.archivetune.playback
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.mutableStateOf
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -43,6 +45,7 @@ import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.extensions.currentMetadata
 import moe.rukamori.archivetune.extensions.getCurrentQueueIndex
 import moe.rukamori.archivetune.extensions.getQueueWindows
+import moe.rukamori.archivetune.extensions.metadata
 import moe.rukamori.archivetune.extensions.togglePlayPause
 import moe.rukamori.archivetune.extensions.toggleRepeatMode
 import moe.rukamori.archivetune.models.MediaMetadata
@@ -52,6 +55,12 @@ import moe.rukamori.archivetune.playback.queues.isUserQueued
 import moe.rukamori.archivetune.playback.queues.userQueueRegionSize
 import moe.rukamori.archivetune.utils.isLocalMediaId
 
+
+@Immutable
+data class NeighbourMedia(
+    val previous: MediaMetadata? = null,
+    val next: MediaMetadata? = null,
+)
 
 /**
  * Vibra: owns the attached [Player.Listener] and coroutine [Job]s for a [PlayerConnection],
@@ -193,6 +202,9 @@ class PlayerConnection(
 
     val queueTitle = MutableStateFlow<String?>(null)
     val queueRows = MutableStateFlow<List<app.vibra.playback.QueueEntry>>(emptyList())
+    // Vibra: O(1) prev/next track snapshot so player chrome never subscribes to full queueRows.
+    private val _neighbourMedia = MutableStateFlow(NeighbourMedia())
+    val neighbourMedia: StateFlow<NeighbourMedia> = _neighbourMedia.asStateFlow()
     fun seekToEntry(uid: Long) {
         session.runIfActive {
             val logical = player as? app.vibra.playback.ProgressivePlayer ?: return
@@ -378,6 +390,7 @@ class PlayerConnection(
         currentMediaItemIndex.value = player.currentMediaItemIndex
         shuffleModeEnabled.value = player.shuffleModeEnabled
         repeatMode.value = player.repeatMode
+        updateNeighbourMedia()
         updateUserQueueCount()
         if (player.mediaItemCount > 0 && service.currentMediaMetadata.value == null) {
             service.currentMediaMetadata.value = player.currentMetadata
@@ -658,6 +671,7 @@ class PlayerConnection(
     ) {
         currentMediaItemIndex.value = player.currentMediaItemIndex
         currentWindowIndex.value = player.getCurrentQueueIndex()
+        updateNeighbourMedia()
         updateCanSkipPreviousAndNext()
     }
 
@@ -669,6 +683,7 @@ class PlayerConnection(
         queueTitle.value = service.queueTitle
         currentMediaItemIndex.value = player.currentMediaItemIndex
         currentWindowIndex.value = player.getCurrentQueueIndex()
+        updateNeighbourMedia()
         updateCanSkipPreviousAndNext()
     }
 
@@ -676,12 +691,39 @@ class PlayerConnection(
         shuffleModeEnabled.value = enabled
         queueRows.value = (player as? app.vibra.playback.ProgressivePlayer)?.queue?.rows.orEmpty()
         currentWindowIndex.value = player.getCurrentQueueIndex()
+        updateNeighbourMedia()
         updateCanSkipPreviousAndNext()
     }
 
     override fun onRepeatModeChanged(mode: Int) {
         repeatMode.value = mode
+        updateNeighbourMedia()
         updateCanSkipPreviousAndNext()
+    }
+
+    // Vibra: resolve immediate previous/next track metadata in O(1) without touching full queueRows.
+    private fun metadataAtIndex(index: Int): MediaMetadata? {
+        if (index == C.INDEX_UNSET) return null
+        val logical = player as? app.vibra.playback.ProgressivePlayer
+        if (logical != null) {
+            return logical.queue.rows.getOrNull(index)?.metadata
+        }
+        return if (index in 0 until player.mediaItemCount) {
+            player.getMediaItemAt(index).metadata
+        } else {
+            null
+        }
+    }
+
+    private fun updateNeighbourMedia() {
+        val updated =
+            NeighbourMedia(
+                previous = metadataAtIndex(player.previousMediaItemIndex),
+                next = metadataAtIndex(player.nextMediaItemIndex),
+            )
+        if (_neighbourMedia.value != updated) {
+            _neighbourMedia.value = updated
+        }
     }
 
     // Vibra: Media3 raggruppa timeline, transizione e shuffle nello stesso callback.

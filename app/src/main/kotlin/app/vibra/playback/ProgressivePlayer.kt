@@ -56,19 +56,21 @@ class ProgressivePlayer(
                 val expected = expectedBackendUid
                 if (expected != null && explicitUid(backend.currentMediaItem) != expected)
                     return
-                val actual =
-                    List(backend.mediaItemCount) { index ->
-                        explicitUid(backend.getMediaItemAt(index))
-                    }
-                if (reason == Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE && actual == window)
-                    return
+                val count = backend.mediaItemCount
+                if (reason == Player.TIMELINE_CHANGE_REASON_SOURCE_UPDATE &&
+                    count == window.size &&
+                    window.indices.all { explicitUid(backend.getMediaItemAt(it)) == window[it] }
+                ) return
                 expectedBackendUid = null
-                if (
-                    actual.isNotEmpty() && actual.all { it != null && queue.indexOf(it) >= 0 }
-                ) {
-                    window = actual.filterNotNull()
-                    scheduleBackendUpdate()
+                if (count == 0) return
+                val actual = ArrayList<Long>(count)
+                for (i in 0 until count) {
+                    val id = explicitUid(backend.getMediaItemAt(i)) ?: return
+                    if (queue.indexOf(id) < 0) return
+                    actual.add(id)
                 }
+                window = actual
+                scheduleBackendUpdate()
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -405,13 +407,13 @@ class ProgressivePlayer(
         }
     }
 
-    private fun edit(change: suspend () -> Unit) {
+    private fun edit(change: suspend () -> Boolean) {
         val generation = sourceGeneration
         scope.launch {
             edits.withLock {
                 while (isPreparingSource && generation == sourceGeneration) delay(5)
                 if (generation != sourceGeneration) return@withLock
-                change()
+                if (!change()) return@withLock
                 source = null
                 publish()
             }
@@ -434,22 +436,29 @@ class ProgressivePlayer(
         val metadata = editMetadata(items)
         val uids = queue.insertUser(metadata, next)
         withContext(Dispatchers.Main.immediate) { onInserted(uids) }
+        true
     }
 
     override fun addMediaItems(index: Int, items: List<MediaItem>) = edit {
         val metadata = editMetadata(items)
         queue.insert(metadata, index)
+        true
     }
 
-    override fun addMediaItems(items: List<MediaItem>) = addMediaItems(queue.size, items)
+    override fun addMediaItems(items: List<MediaItem>) = edit {
+        val metadata = editMetadata(items)
+        queue.insert(metadata, queue.size)
+        true
+    }
 
     fun mergeShuffledUpcoming(
         items: List<MediaItem>,
         random: kotlin.random.Random = kotlin.random.Random.Default,
     ) = edit {
-        if (items.isEmpty()) return@edit
+        if (items.isEmpty()) return@edit false
         val metadata = editMetadata(items)
         queue.mergeShuffledUpcoming(metadata, random)
+        true
     }
 
     override fun addMediaItem(item: MediaItem) = addMediaItems(listOf(item))
@@ -471,10 +480,22 @@ class ProgressivePlayer(
     override fun replaceMediaItem(index: Int, item: MediaItem) =
         replaceMediaItems(index, index + 1, listOf(item))
 
-    override fun replaceMediaItems(fromIndex: Int, toIndex: Int, items: List<MediaItem>) = edit {
-        val metadata = editMetadata(items)
-        queue.replace(fromIndex, toIndex, metadata)
-        cache.evictAll()
+    override fun replaceMediaItems(fromIndex: Int, toIndex: Int, items: List<MediaItem>) {
+        val order = queue.content.order
+        if (fromIndex < 0 || toIndex < fromIndex || toIndex > order.size) return
+        val targetUids = order.subList(fromIndex, toIndex).toList()
+        val expectedRevision = queue.content.revision
+        edit {
+            val metadata = editMetadata(items)
+            if (targetUids.isEmpty()) {
+                if (queue.content.revision != expectedRevision || fromIndex > queue.size) return@edit false
+                queue.replace(fromIndex, fromIndex, metadata)
+            } else {
+                if (!queue.replaceOccurrences(targetUids, metadata)) return@edit false
+            }
+            cache.evictAll()
+            true
+        }
     }
 
     /**
@@ -908,6 +929,7 @@ class ProgressivePlayer(
             }
 
             override fun replaceMediaItems(fromIndex: Int, toIndex: Int, items: List<MediaItem>) {
+                if (fromIndex < 0 || toIndex < fromIndex || toIndex > window.size) return
                 val from = window.getOrNull(fromIndex)?.let(queue::indexOf) ?: queue.size
                 val selected = window.subList(fromIndex, toIndex)
                 // A repeat-all window can cross the end of the logical source.

@@ -64,6 +64,7 @@ import app.vibra.ui.components.VibraLikedSongsCoverUri
 import app.vibra.ui.components.VibraLoadingIndicator
 import app.vibra.ui.components.isLikedSongsArtworkUrl
 import app.vibra.ui.components.isLikedSongsPlaylistId
+import app.vibra.ui.components.rememberHeaderDownloadState
 import app.vibra.ui.components.vibraGlassItems
 import app.vibra.ui.detail.DetailTrackLeading
 import app.vibra.ui.detail.MediaDetailHeroAction
@@ -106,7 +107,6 @@ import moe.rukamori.archivetune.ui.utils.HeaderDownloadItem
 import moe.rukamori.archivetune.ui.utils.HeaderDownloadState
 import moe.rukamori.archivetune.ui.utils.ItemWrapper
 import moe.rukamori.archivetune.ui.utils.backToMain
-import moe.rukamori.archivetune.ui.utils.headerDownloadState
 import moe.rukamori.archivetune.ui.utils.navigateToArtist
 import moe.rukamori.archivetune.ui.utils.sendAddMissingDownloads
 import moe.rukamori.archivetune.ui.utils.sendRemoveDownloads
@@ -124,7 +124,6 @@ fun OnlinePlaylistScreen(
     val menuState = LocalMenuState.current
     val libraryActions = LocalSyncUtils.current.libraryActions
     val downloadUtil = LocalDownloadUtil.current
-    val downloads by downloadUtil.downloads.collectAsStateWithLifecycle()
     val playerConnection = LocalPlayerConnection.current ?: return
     val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
@@ -243,9 +242,10 @@ fun OnlinePlaylistScreen(
     val isBookmarked = dbPlaylist?.playlist?.bookmarkedAt != null
     val playlistSongIds = remember(songs) { songs.map { it.id } }
     val downloadState =
-        remember(playlistSongIds, downloads) {
-            headerDownloadState(songIds = playlistSongIds, downloads = downloads)
-        }
+        rememberHeaderDownloadState(
+            downloadUtil = downloadUtil,
+            songIds = playlistSongIds,
+        )
     val saveLabel = stringResource(R.string.save)
     val trailingAction =
         headerPlaylist?.let { loaded ->
@@ -306,7 +306,7 @@ fun OnlinePlaylistScreen(
                                 sendRemoveDownloads(
                                     context = context,
                                     songIds = playlistSongIds,
-                                    downloads = downloads,
+                                    downloads = downloadUtil.downloads.value,
                                 )
                             }
 
@@ -314,7 +314,7 @@ fun OnlinePlaylistScreen(
                                 sendAddMissingDownloads(
                                     context = context,
                                     songs = songs.map { HeaderDownloadItem(id = it.id, title = it.title) },
-                                    downloads = downloads,
+                                    downloads = downloadUtil.downloads.value,
                                 )
                             }
                         }

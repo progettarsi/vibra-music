@@ -53,7 +53,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.NavController
 import app.vibra.modules.ui.ExternalCatalogTrackRow
-import app.vibra.search.mergeCombinedPlaylists
 import app.vibra.search.searchArtworkEntityKey
 import app.vibra.ui.components.GroupedItemPosition
 import app.vibra.ui.components.SmallArtworkPx
@@ -105,28 +104,33 @@ fun VibraOnlineSearchResultScreen(
     viewModel: OnlineSearchViewModel = hiltViewModel(),
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
-    val isPlaying by playerConnection.isPlaying.collectAsStateWithLifecycle()
-    val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
+    val isPlayingState = playerConnection.isPlaying.collectAsStateWithLifecycle()
+    val mediaMetadataState = playerConnection.mediaMetadata.collectAsStateWithLifecycle()
+    val isPlayingProvider: () -> Boolean = remember(isPlayingState) { { isPlayingState.value } }
+    val activeSongIdProvider: () -> String? = remember(mediaMetadataState) { { mediaMetadataState.value?.id } }
+    val activeAlbumIdProvider: () -> String? = remember(mediaMetadataState) { { mediaMetadataState.value?.album?.id } }
     val actions = rememberVibraItemActions(navController, scope = viewModel.viewModelScope)
 
     val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
     val searchFilter by viewModel.filter.collectAsStateWithLifecycle()
-    val searchSummary = viewModel.summaryPage
     val isCombinedPlaylistsFilter =
         searchFilter?.value == OnlineSearchViewModel.COMBINED_PLAYLISTS_FILTER_VALUE
-    val itemsPage by remember(searchFilter) {
+    val itemsPage by remember(searchFilter, viewModel) {
         derivedStateOf {
             searchFilter?.value?.let { viewModel.viewStateMap[it] }
         }
     }
-    val filteredItems: List<YTItem> =
-        if (isCombinedPlaylistsFilter) {
-            viewModel.combinedPlaylistItems()
-        } else {
-            itemsPage?.items.orEmpty().distinctBy { it.id }
+    val filteredItems: List<YTItem> by remember(searchFilter, isCombinedPlaylistsFilter, viewModel) {
+        derivedStateOf {
+            if (isCombinedPlaylistsFilter) {
+                viewModel.combinedPlaylistItems()
+            } else {
+                itemsPage?.items.orEmpty().distinctBy { it.id }
+            }
         }
+    }
     val isFilteredLoaded =
         if (isCombinedPlaylistsFilter) {
             viewModel.isCombinedPlaylistsLoaded()
@@ -187,50 +191,80 @@ fun VibraOnlineSearchResultScreen(
             }
         }
 
-    val allModeSections =
-        buildList<SearchSummary> {
-            searchSummary
-                ?.summaries
-                ?.firstOrNull()
-                ?.takeIf { it.items.isNotEmpty() }
-                ?.let(::add)
+    val allModeSections: List<SearchSummary> by remember(
+        searchFilter,
+        songsLabel,
+        artistsLabel,
+        albumsLabel,
+        videosLabel,
+        podcastLabel,
+        playlistsLabel,
+        viewModel,
+    ) {
+        derivedStateOf {
+            if (searchFilter != null) {
+                emptyList()
+            } else {
+                buildList {
+                    viewModel.summaryPage
+                        ?.summaries
+                        ?.firstOrNull()
+                        ?.takeIf { it.items.isNotEmpty() }
+                        ?.let(::add)
 
-            listOf(
-                FILTER_SONG to songsLabel,
-                FILTER_ARTIST to artistsLabel,
-                FILTER_ALBUM to albumsLabel,
-                FILTER_VIDEO to videosLabel,
-                FILTER_PODCAST to podcastLabel,
-            ).forEach { (sectionFilter, sectionTitle) ->
-                viewModel.viewStateMap[sectionFilter.value]
-                    ?.items
-                    ?.takeIf { it.isNotEmpty() }
-                    ?.let { items ->
-                        add(SearchSummary(title = sectionTitle, items = items))
+                    listOf(
+                        FILTER_SONG to songsLabel,
+                        FILTER_ARTIST to artistsLabel,
+                        FILTER_ALBUM to albumsLabel,
+                        FILTER_VIDEO to videosLabel,
+                        FILTER_PODCAST to podcastLabel,
+                    ).forEach { (sectionFilter, sectionTitle) ->
+                        viewModel.viewStateMap[sectionFilter.value]
+                            ?.items
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.let { items ->
+                                add(SearchSummary(title = sectionTitle, items = items))
+                            }
                     }
-            }
 
-            val combinedPlaylists =
-                mergeCombinedPlaylists(
-                    featured = viewModel.viewStateMap[FILTER_FEATURED_PLAYLIST.value]?.items.orEmpty(),
-                    community = viewModel.viewStateMap[FILTER_COMMUNITY_PLAYLIST.value]?.items.orEmpty(),
-                )
-            if (combinedPlaylists.isNotEmpty()) {
-                add(SearchSummary(title = playlistsLabel, items = combinedPlaylists))
+                    val combinedPlaylists = viewModel.combinedPlaylistItems()
+                    if (combinedPlaylists.isNotEmpty()) {
+                        add(SearchSummary(title = playlistsLabel, items = combinedPlaylists))
+                    }
+                }
+            }
+        }
+    }
+
+    val sortedAllModeSections =
+        remember(allModeSections, searchSort, viewModel) {
+            allModeSections.map { summary ->
+                summary to viewModel.sortedItems(summary.items, searchSort)
             }
         }
 
-    val isAllModeLoaded =
-        searchSummary != null ||
-            listOf(
-                FILTER_SONG,
-                FILTER_VIDEO,
-                FILTER_ALBUM,
-                FILTER_ARTIST,
-                FILTER_PODCAST,
-                FILTER_COMMUNITY_PLAYLIST,
-                FILTER_FEATURED_PLAYLIST,
-            ).all { viewModel.viewStateMap.containsKey(it.value) }
+    val sortedFilteredItems =
+        remember(filteredItems, searchSort, viewModel) {
+            viewModel.sortedItems(filteredItems, searchSort)
+        }
+
+    val isAllModeLoaded by remember(searchFilter, viewModel) {
+        derivedStateOf {
+            searchFilter == null &&
+                (
+                    viewModel.summaryPage != null ||
+                        listOf(
+                            FILTER_SONG,
+                            FILTER_VIDEO,
+                            FILTER_ALBUM,
+                            FILTER_ARTIST,
+                            FILTER_PODCAST,
+                            FILTER_COMMUNITY_PLAYLIST,
+                            FILTER_FEATURED_PLAYLIST,
+                        ).all { viewModel.viewStateMap.containsKey(it.value) }
+                )
+        }
+    }
 
     val artworkUrls =
         remember(searchFilter, allModeSections, filteredItems) {
@@ -349,7 +383,7 @@ fun VibraOnlineSearchResultScreen(
             }
 
             searchFilter == null -> {
-                allModeSections.forEachIndexed { sectionIndex, summary ->
+                sortedAllModeSections.forEachIndexed { sectionIndex, (summary, sorted) ->
                     item(
                         key = "section_header_${summary.title}_$sectionIndex",
                         contentType = "section_header",
@@ -360,7 +394,6 @@ fun VibraOnlineSearchResultScreen(
                         )
                     }
 
-                    val sorted = viewModel.sortedItems(summary.items, searchSort)
                     itemsIndexed(
                         items = sorted,
                         key = { itemIndex, item -> "${summary.title}/${item.id}/$itemIndex" },
@@ -376,9 +409,9 @@ fun VibraOnlineSearchResultScreen(
                         OnlineSearchResultItemRow(
                             item = item,
                             position = position,
-                            activeSongId = mediaMetadata?.id,
-                            activeAlbumId = mediaMetadata?.album?.id,
-                            isPlaying = isPlaying,
+                            activeSongIdProvider = activeSongIdProvider,
+                            activeAlbumIdProvider = activeAlbumIdProvider,
+                            isPlayingProvider = isPlayingProvider,
                             onClick = { onItemClick(item) },
                             onLongClick = buildLongClick(item),
                         )
@@ -404,25 +437,24 @@ fun VibraOnlineSearchResultScreen(
             }
 
             else -> {
-                val sorted = viewModel.sortedItems(filteredItems, searchSort)
                 itemsIndexed(
-                    items = sorted,
+                    items = sortedFilteredItems,
                     key = { _, item -> "filtered_${item.id}" },
                     contentType = { _, item -> item::class },
                 ) { index, item ->
                     val position =
                         when {
-                            sorted.size == 1 -> GroupedItemPosition.Single
+                            sortedFilteredItems.size == 1 -> GroupedItemPosition.Single
                             index == 0 -> GroupedItemPosition.First
-                            index == sorted.lastIndex -> GroupedItemPosition.Last
+                            index == sortedFilteredItems.lastIndex -> GroupedItemPosition.Last
                             else -> GroupedItemPosition.Middle
                         }
                     OnlineSearchResultItemRow(
                         item = item,
                         position = position,
-                        activeSongId = mediaMetadata?.id,
-                        activeAlbumId = mediaMetadata?.album?.id,
-                        isPlaying = isPlaying,
+                        activeSongIdProvider = activeSongIdProvider,
+                        activeAlbumIdProvider = activeAlbumIdProvider,
+                        isPlayingProvider = isPlayingProvider,
                         onClick = { onItemClick(item) },
                         onLongClick = buildLongClick(item),
                     )
@@ -468,9 +500,9 @@ fun VibraOnlineSearchResultScreen(
 private fun LazyItemScope.OnlineSearchResultItemRow(
     item: YTItem,
     position: GroupedItemPosition,
-    activeSongId: String?,
-    activeAlbumId: String?,
-    isPlaying: Boolean,
+    activeSongIdProvider: () -> String?,
+    activeAlbumIdProvider: () -> String?,
+    isPlayingProvider: () -> Boolean,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?,
 ) {
@@ -593,11 +625,19 @@ private fun LazyItemScope.OnlineSearchResultItemRow(
         return
     }
 
-    val isActive =
-        when (item) {
-            is SongItem -> activeSongId == item.id
-            is AlbumItem -> activeAlbumId == item.id
-            else -> false
+    val isActive by
+        remember(item, activeSongIdProvider, activeAlbumIdProvider) {
+            derivedStateOf {
+                when (item) {
+                    is SongItem -> activeSongIdProvider() == item.id
+                    is AlbumItem -> activeAlbumIdProvider() == item.id
+                    else -> false
+                }
+            }
+        }
+    val isPlaying by
+        remember(isActive, isPlayingProvider) {
+            derivedStateOf { isActive && isPlayingProvider() }
         }
     val kindLabel =
         when (item) {

@@ -5,7 +5,6 @@
 
 package app.vibra.ui.onboarding
 
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
@@ -68,11 +67,11 @@ internal fun OnboardingBackgroundLayer(
     val resolvedPlaceholder =
         placeholderColor ?: if (backColor == Color.Black) Color.Black else DefaultCinematicPlaceholderColor
 
-    val blurRadiusState =
-        animateDpAsState(
-            targetValue = if (isWelcomeStep) 0.dp else stepsBlurRadius,
+    val blurAlphaState =
+        animateFloatAsState(
+            targetValue = if (isWelcomeStep) 0f else 1f,
             animationSpec = VibraMotion.screen(),
-            label = "onboardingBackdropBlurRadius",
+            label = "onboardingBackdropBlurAlpha",
         )
     val dimAlphaState =
         animateFloatAsState(
@@ -81,8 +80,8 @@ internal fun OnboardingBackgroundLayer(
             label = "onboardingBackdropDimAlpha",
         )
 
-    // Pause video decoding once the step-1 -> step-2 transition finishes; resume immediately
-    // on returning to Welcome so the handoff is instantaneous with zero black flash.
+    // Pause video decoding right after the frozen 1/4-res blur layer captures Frame 0;
+    // resume immediately on returning to Welcome for an instant, flash-free handoff.
     var isVideoPlaying by remember { mutableStateOf(isWelcomeStep) }
     LaunchedEffect(isWelcomeStep, reducedMotion) {
         if (isWelcomeStep) {
@@ -99,7 +98,8 @@ internal fun OnboardingBackgroundLayer(
         videoResId = R.raw.onboarding_bg_loop,
         modifier = modifier,
         isPlaying = isVideoPlaying,
-        blurRadius = { blurRadiusState.value },
+        blurRadius = { if (isWelcomeStep && blurAlphaState.value <= 0.005f) 0.dp else stepsBlurRadius },
+        blurAlpha = { blurAlphaState.value },
         dimAlpha = { dimAlphaState.value },
         dimColor = backColor,
         placeholderColor = resolvedPlaceholder,

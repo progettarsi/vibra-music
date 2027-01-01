@@ -41,12 +41,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastSumBy
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.media3.exoplayer.offline.Download
 import androidx.navigation.NavController
 import app.vibra.playback.lazyMediaItems
 import app.vibra.playback.metadataOf
 import app.vibra.ui.components.VibraDialogButton
 import app.vibra.ui.components.VibraLikedSongsCoverUri
+import app.vibra.ui.components.rememberHeaderDownloadState
 import app.vibra.ui.components.vibraGlassItems
 import app.vibra.ui.detail.DetailOptionItem
 import app.vibra.ui.detail.DetailTrackLeading
@@ -83,7 +83,6 @@ import moe.rukamori.archivetune.ui.utils.HeaderDownloadItem
 import moe.rukamori.archivetune.ui.utils.HeaderDownloadState
 import moe.rukamori.archivetune.ui.utils.ItemWrapper
 import moe.rukamori.archivetune.ui.utils.backToMain
-import moe.rukamori.archivetune.ui.utils.headerDownloadState
 import moe.rukamori.archivetune.ui.utils.sendAddMissingDownloads
 import moe.rukamori.archivetune.ui.utils.sendRemoveDownloads
 import moe.rukamori.archivetune.utils.rememberEnumPreference
@@ -168,20 +167,16 @@ fun AutoPlaylistScreen(
     val (sortDescending, onSortDescendingChange) = rememberPreference(AutoPlaylistSongSortDescendingKey, true)
 
     val downloadUtil = LocalDownloadUtil.current
-    var downloads by remember { mutableStateOf<Map<String, Download>>(emptyMap()) }
-    var downloadState by remember { mutableStateOf<HeaderDownloadState>(HeaderDownloadState.None) }
+    val songIds = remember(songs) { songs.map { it.song.id } }
+    val downloadState =
+        rememberHeaderDownloadState(
+            downloadUtil = downloadUtil,
+            songIds = songIds,
+        )
 
     LaunchedEffect(ytmSync, playlistType) {
         if (ytmSync && playlistType == PlaylistType.LIKE) {
             viewModel.syncLikedSongs()
-        }
-    }
-
-    LaunchedEffect(songs) {
-        val songIds = songs.map { it.song.id }
-        downloadUtil.downloads.collect { currentDownloads ->
-            downloads = currentDownloads
-            downloadState = headerDownloadState(songIds, currentDownloads)
         }
     }
 
@@ -278,14 +273,14 @@ fun AutoPlaylistScreen(
                                         is HeaderDownloadState.Partial ->
                                             sendRemoveDownloads(
                                                 context = context,
-                                                songIds = songs.map { it.song.id },
-                                                downloads = downloads,
+                                                songIds = songIds,
+                                                downloads = downloadUtil.downloads.value,
                                             )
                                         HeaderDownloadState.None ->
                                             sendAddMissingDownloads(
                                                 context = context,
                                                 songs = songs.map { HeaderDownloadItem(id = it.song.id, title = it.song.title) },
-                                                downloads = downloads,
+                                                downloads = downloadUtil.downloads.value,
                                             )
                                     }
                                 },
@@ -428,14 +423,14 @@ fun AutoPlaylistScreen(
                             is HeaderDownloadState.Partial ->
                                 sendRemoveDownloads(
                                     context = context,
-                                    songIds = songs.map { it.song.id },
-                                    downloads = downloads,
+                                    songIds = songIds,
+                                    downloads = downloadUtil.downloads.value,
                                 )
                             HeaderDownloadState.None ->
                                 sendAddMissingDownloads(
                                     context = context,
                                     songs = songs.map { HeaderDownloadItem(id = it.song.id, title = it.song.title) },
-                                    downloads = downloads,
+                                    downloads = downloadUtil.downloads.value,
                                 )
                         }
                     },

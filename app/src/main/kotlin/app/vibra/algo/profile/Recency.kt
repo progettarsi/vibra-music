@@ -8,6 +8,7 @@ import app.vibra.algo.AlgoTuning
 import app.vibra.algo.signal.Outcome
 import app.vibra.algo.signal.SignalSource
 import java.util.Random
+import java.util.TreeSet
 import kotlin.math.ln
 import kotlin.math.pow
 
@@ -27,24 +28,98 @@ internal data class Play(
  */
 internal class PlayLog {
     private val plays = ArrayDeque<Play>()
+    private val bySong = HashMap<String, ArrayDeque<Play>>()
+    // Positions are absolute within the FIFO, even when imports arrive out of timestamp order.
+    private val heardByArtist = HashMap<String, ArrayDeque<Long>>()
+    private var firstPosition = 0L
+
+    private fun append(play: Play) {
+        val position = firstPosition + plays.size
+        plays.addLast(play)
+        bySong.getOrPut(play.songId) { ArrayDeque(1) }.addLast(play)
+        if (play.heard) {
+            for (id in play.artistIds) {
+                val positions = heardByArtist.getOrPut(id) { ArrayDeque(1) }
+                if (positions.lastOrNull() != position) positions.addLast(position)
+            }
+        }
+    }
+
+    private fun evictFirst() {
+        val play = plays.removeFirst()
+        val song = bySong.getValue(play.songId)
+        song.removeFirst()
+        if (song.isEmpty()) bySong.remove(play.songId)
+        if (play.heard) {
+            for (id in play.artistIds) {
+                val positions = heardByArtist[id] ?: continue
+                if (positions.first() == firstPosition) positions.removeFirst()
+                if (positions.isEmpty()) heardByArtist.remove(id)
+            }
+        }
+        firstPosition++
+    }
+
+    // A collaboration counts once. Preserve insertion order (including equal timestamps)
+    // so the floating-point sum and tie-breaking are identical to a scan of the log.
+    private inline fun forArtistPlays(artistIds: List<String>, visit: (Play) -> Unit) {
+        var first: ArrayDeque<Long>? = null
+        var second: ArrayDeque<Long>? = null
+        var union: TreeSet<Long>? = null
+        for (id in artistIds) {
+            val positions = heardByArtist[id] ?: continue
+            when {
+                positions === first || positions === second -> continue
+                first == null -> first = positions
+                second == null -> second = positions
+                else -> {
+                    if (union == null) union = TreeSet(first).apply { addAll(second) }
+                    union.addAll(positions)
+                }
+            }
+        }
+        val left = first ?: return
+        val right = second
+        if (right == null || union != null) {
+            for (position in union ?: left) visit(plays[(position - firstPosition).toInt()])
+            return
+        }
+        // Most collaborations have two credited artists. Both positions lists are already sorted.
+        var a = 0
+        var b = 0
+        while (a < left.size || b < right.size) {
+            val x = if (a < left.size) left[a] else Long.MAX_VALUE
+            val y = if (b < right.size) right[b] else Long.MAX_VALUE
+            if (x <= y) a++
+            if (y <= x) b++
+            visit(plays[(minOf(x, y) - firstPosition).toInt()])
+        }
+    }
 
     fun add(play: Play) {
         synchronized(plays) {
-            plays.addLast(play)
-            while (plays.isNotEmpty() && play.at - plays.first().at > AlgoTuning.PLAY_LOG_MS) plays.removeFirst()
+            append(play)
+            while (plays.isNotEmpty() && play.at - plays.first().at > AlgoTuning.PLAY_LOG_MS) evictFirst()
         }
     }
 
     fun replace(all: List<Play>) {
         synchronized(plays) {
-            plays.clear()
-            all.sortedBy { it.at }.forEach { plays.addLast(it) }
+            reset()
+            all.sortedBy { it.at }.forEach(::append)
         }
     }
 
-    fun clear() = synchronized(plays) { plays.clear() }
+    private fun reset() {
+        plays.clear()
+        bySong.clear()
+        heardByArtist.clear()
+        firstPosition = 0L
+    }
 
-    fun lastPlayed(songId: String): Long? = synchronized(plays) { plays.lastOrNull { it.songId == songId }?.at }
+    fun clear() = synchronized(plays) { reset() }
+
+    fun lastPlayed(songId: String): Long? = synchronized(plays) { bySong[songId]?.lastOrNull()?.at }
 
     /** 1 inside the rest window, then fading; 0 for a song not heard in the last hours. */
     fun rest(songId: String, now: Long): Double = restFor(lastPlayed(songId), now)
@@ -53,8 +128,8 @@ internal class PlayLog {
     fun fatigue(songId: String, now: Long): Double {
         var total = 0.0
         synchronized(plays) {
-            plays.forEach {
-                if (it.songId == songId && it.heard) total += decay(now - it.at, AlgoTuning.FATIGUE_HALF_LIFE_MS)
+            bySong[songId]?.forEach {
+                if (it.heard) total += decay(now - it.at, AlgoTuning.FATIGUE_HALF_LIFE_MS)
             }
         }
         return (AlgoTuning.FATIGUE_PER_PLAY * total).coerceIn(0.0, 1.0)
@@ -65,10 +140,8 @@ internal class PlayLog {
         if (artistIds.isEmpty()) return 0.0
         var total = 0.0
         synchronized(plays) {
-            plays.forEach { play ->
-                if (play.heard && play.artistIds.any { it in artistIds }) {
-                    total += decay(now - play.at, AlgoTuning.ARTIST_FATIGUE_HALF_LIFE_MS)
-                }
+            forArtistPlays(artistIds) { play ->
+                total += decay(now - play.at, AlgoTuning.ARTIST_FATIGUE_HALF_LIFE_MS)
             }
         }
         return (AlgoTuning.ARTIST_FATIGUE_PER_PLAY * total).coerceIn(0.0, 1.0)
@@ -84,8 +157,8 @@ internal class PlayLog {
     fun songMomentum(songId: String, now: Long): Double {
         var weighted = 0.0
         synchronized(plays) {
-            plays.forEach { play ->
-                if (play.songId == songId && play.heard && now - play.at in 0L..AlgoTuning.PLAY_LOG_MS) {
+            bySong[songId]?.forEach { play ->
+                if (play.heard && now - play.at in 0L..AlgoTuning.PLAY_LOG_MS) {
                     val w = if (play.voluntary) AlgoTuning.VOLUNTARY_PLAY_WEIGHT else 1.0
                     weighted += w * decay(now - play.at, AlgoTuning.MOMENTUM_HALF_LIFE_MS)
                 }
@@ -101,8 +174,8 @@ internal class PlayLog {
         if (artistIds.isEmpty()) return 0.0
         var weighted = 0.0
         synchronized(plays) {
-            plays.forEach { play ->
-                if (play.heard && now - play.at in 0L..AlgoTuning.PLAY_LOG_MS && play.artistIds.any { it in artistIds }) {
+            forArtistPlays(artistIds) { play ->
+                if (now - play.at in 0L..AlgoTuning.PLAY_LOG_MS) {
                     val w = if (play.voluntary) AlgoTuning.VOLUNTARY_PLAY_WEIGHT else 1.0
                     weighted += w * decay(now - play.at, AlgoTuning.MOMENTUM_HALF_LIFE_MS)
                 }
@@ -121,8 +194,8 @@ internal class PlayLog {
     fun voluntaryLoopRelief(songId: String, now: Long): Double {
         var score = 0.0
         synchronized(plays) {
-            plays.forEach { play ->
-                if (play.songId == songId && play.heard && now - play.at in 0L..AlgoTuning.PLAY_LOG_MS) {
+            bySong[songId]?.forEach { play ->
+                if (play.heard && now - play.at in 0L..AlgoTuning.PLAY_LOG_MS) {
                     val w = if (play.voluntary) 1.0 else AlgoTuning.VOLUNTARY_LOOP_NON_VOLUNTARY_WEIGHT
                     score += w * decay(now - play.at, AlgoTuning.MOMENTUM_HALF_LIFE_MS)
                 }

@@ -101,6 +101,8 @@ object BotGuardTokenGenerator {
     private val preWarmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val backgroundPreWarmInFlight = AtomicBoolean(false)
 
+    private val initLock = Any()
+
     @Volatile
     private var appContext: Context? = null
 
@@ -115,26 +117,32 @@ object BotGuardTokenGenerator {
 
     // ── public API ───────────────────────────────────────────────────
 
-    /** Call once from `Application.onCreate()`. */
+    /** Call once from `Application.onCreate()`. Heavy HTTP/coordinator setup runs lazily on first use. */
     fun initialize(context: Context) {
-        val appCtx = context.applicationContext
-        appContext = appCtx
-        val httpClient =
-            PlaybackHttpClient(
-                appCtx,
-                OkHttpClient
-                    .Builder()
-                    .connectTimeout(8, TimeUnit.SECONDS)
-                    .readTimeout(10, TimeUnit.SECONDS)
-                    .writeTimeout(8, TimeUnit.SECONDS)
-                    .callTimeout(12, TimeUnit.SECONDS)
-                    .followRedirects(false)
-                    .followSslRedirects(false)
-                    .build(),
-            )
-        playbackHttpClient = httpClient
-        botGuardHttp = BotGuardHttp(httpClient, { clientUserAgent })
-        coordinator =
+        appContext = context.applicationContext
+        Timber.tag(TAG).d("Initialized (lazy)")
+    }
+
+    private fun ensureCoordinator(): BotGuardMintCoordinator<YoutubeiNetworkConfiguration>? {
+        coordinator?.let { return it }
+        val appCtx = appContext ?: return null
+        return synchronized(initLock) {
+            coordinator?.let { return it }
+            val httpClient =
+                PlaybackHttpClient(
+                    appCtx,
+                    OkHttpClient
+                        .Builder()
+                        .connectTimeout(8, TimeUnit.SECONDS)
+                        .readTimeout(10, TimeUnit.SECONDS)
+                        .writeTimeout(8, TimeUnit.SECONDS)
+                        .callTimeout(12, TimeUnit.SECONDS)
+                        .followRedirects(false)
+                        .followSslRedirects(false)
+                        .build(),
+                )
+            playbackHttpClient = httpClient
+            botGuardHttp = BotGuardHttp(httpClient, { clientUserAgent })
             BotGuardMintCoordinator(
                 coldStartTimeoutMs = COLD_START_TIMEOUT_MS,
                 warmTimeoutMs = WARM_TIMEOUT_MS,
@@ -150,8 +158,8 @@ object BotGuardTokenGenerator {
                 createEngine = { createTrustedEngine(appCtx) },
                 logWarn = { message -> Timber.tag(TAG).w(message) },
                 logDebug = { message -> Timber.tag(TAG).d(message) },
-            )
-        Timber.tag(TAG).d("Initialized")
+            ).also { coordinator = it }
+        }
     }
 
     /** True while BotGuard is temporarily bypassed after a recent timeout or renderer death. */
@@ -170,7 +178,7 @@ object BotGuardTokenGenerator {
         sessionId: String,
     ): PoTokenResult? {
         val activeCoordinator =
-            coordinator ?: run {
+            ensureCoordinator() ?: run {
                 Timber.tag(TAG).w("initialize() not called")
                 return null
             }
@@ -184,7 +192,7 @@ object BotGuardTokenGenerator {
         videoId: String,
         sessionId: String,
     ): PoTokenResult {
-        val activeCoordinator = coordinator ?: throw PoTokenException("Token generator is not initialized")
+        val activeCoordinator = ensureCoordinator() ?: throw PoTokenException("Token generator is not initialized")
         return activeCoordinator.mintRequired(
             videoId = videoId,
             sessionId = sessionId,
@@ -198,7 +206,7 @@ object BotGuardTokenGenerator {
     ): PoTokenResult? {
         if (maximumWaitMillis <= 0L) return null
         val activeCoordinator =
-            coordinator ?: run {
+            ensureCoordinator() ?: run {
                 Timber.tag(TAG).w("initialize() not called")
                 return null
             }
@@ -221,12 +229,13 @@ object BotGuardTokenGenerator {
      * evicts stale BotGuard OkHttp sockets and resets any potentially frozen WebView engine.
      */
     suspend fun onForegroundResume(elapsedBackgroundMs: Long) {
+        val activeCoordinator = coordinator ?: return
         Timber.tag(TAG).w(
             "Foreground resume after %dms — evicting BotGuard HTTP connections and resetting stale engine",
             elapsedBackgroundMs,
         )
         runCatching { playbackHttpClient?.evictAll() }
-        coordinator?.onAppBackgrounded()
+        activeCoordinator.onAppBackgrounded()
     }
 
     /**
@@ -241,7 +250,7 @@ object BotGuardTokenGenerator {
      * playback only needs to mint session/video tokens (~15 ms).
      */
     suspend fun preWarm(): Boolean {
-        val activeCoordinator = coordinator ?: return false
+        val activeCoordinator = ensureCoordinator() ?: return false
         return activeCoordinator.preWarmEngine()
     }
 
@@ -250,11 +259,17 @@ object BotGuardTokenGenerator {
      * primary bootstrap, preventing consecutive tracks from repeatedly spawning and killing WebViews.
      */
     fun scheduleBackgroundPreWarm() {
-        val activeCoordinator = coordinator ?: return
-        if (activeCoordinator.isEngineWarm() || activeCoordinator.isInCooldown() || activeCoordinator.permanentlyBroken) return
+        if (appContext == null) return
+        coordinator?.let { existing ->
+            if (existing.isEngineWarm() || existing.isInCooldown() || existing.permanentlyBroken) return
+        }
         if (!backgroundPreWarmInFlight.compareAndSet(false, true)) return
         preWarmScope.launch {
             try {
+                val activeCoordinator = ensureCoordinator() ?: return@launch
+                if (activeCoordinator.isEngineWarm() || activeCoordinator.isInCooldown() || activeCoordinator.permanentlyBroken) {
+                    return@launch
+                }
                 activeCoordinator.preWarmEngine()
             } finally {
                 backgroundPreWarmInFlight.set(false)

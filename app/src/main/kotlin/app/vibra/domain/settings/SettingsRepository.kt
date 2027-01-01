@@ -59,12 +59,12 @@ class DataStoreSettingsRepository
             key: Preferences.Key<T>,
             defaultValue: T,
         ): Flow<T> =
-            context.dataStore.data
+            PreferenceStore.snapshots(context.dataStore)
                 .map { it[key] ?: defaultValue }
                 .distinctUntilChanged()
 
         override fun observeStringsByPrefix(prefix: String): Flow<Map<String, String>> =
-            context.dataStore.data
+            PreferenceStore.snapshots(context.dataStore)
                 .map { preferences ->
                     preferences.asMap().entries.mapNotNull { (key, value) ->
                         if (key.name.startsWith(prefix) && value is String) {

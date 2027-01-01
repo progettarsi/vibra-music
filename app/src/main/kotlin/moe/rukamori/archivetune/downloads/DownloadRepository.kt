@@ -12,10 +12,16 @@ import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadService
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
+import moe.rukamori.archivetune.db.DatabaseDao
 import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.db.entities.Album
 import moe.rukamori.archivetune.db.entities.Playlist
@@ -32,6 +38,7 @@ data class DownloadRepositorySnapshot(
     val playlists: List<Playlist>,
     val playlistSongMaps: List<PlaylistSongMap>,
     val downloads: Map<String, Download>,
+    val songAlbumPairs: List<DatabaseDao.SongAlbumIdRow> = emptyList(),
 )
 
 interface DownloadRepository {
@@ -52,23 +59,39 @@ class Media3DownloadRepository
         private val database: MusicDatabase,
         private val downloadUtil: DownloadUtil,
     ) : DownloadRepository {
-        override fun observeDownloads(): Flow<DownloadRepositorySnapshot> =
-            combine(
-                database.allSongs().onStart { emit(emptyList()) },
-                database.allAlbumsForDownloads().onStart { emit(emptyList()) },
-                database.allPlaylistsForDownloads().onStart { emit(emptyList()) },
-                database.allPlaylistSongMapsForDownloads().onStart { emit(emptyList()) },
-            ) { songs, albums, playlists, playlistSongMaps ->
-                DownloadRepositorySnapshot(
-                    songs = songs,
-                    albums = albums,
-                    playlists = playlists,
-                    playlistSongMaps = playlistSongMaps,
-                    downloads = emptyMap(),
-                )
-            }.combine(downloadUtil.downloads) { snapshot, downloads ->
+        @OptIn(ExperimentalCoroutinesApi::class)
+        override fun observeDownloads(): Flow<DownloadRepositorySnapshot> {
+            // Vibra: hydrate only tracked download IDs + lightweight 2-column songAlbumPairs instead of database.allSongs().
+            val trackedSongsFlow =
+                downloadUtil.downloads
+                    .map { downloads -> downloads.keys.toSet() }
+                    .distinctUntilChanged()
+                    .flatMapLatest { ids ->
+                        if (ids.isEmpty()) flowOf(emptyList()) else database.songsByIdsHydrated(ids.toList())
+                    }.onStart { emit(emptyList()) }
+
+            val dbMetadataFlow =
+                combine(
+                    trackedSongsFlow,
+                    database.songAlbumPairs().onStart { emit(emptyList()) },
+                    database.allAlbumsForDownloads().onStart { emit(emptyList()) },
+                    database.allPlaylistsForDownloads().onStart { emit(emptyList()) },
+                    database.allPlaylistSongMapsForDownloads().onStart { emit(emptyList()) },
+                ) { songs, songAlbumPairs, albums, playlists, playlistSongMaps ->
+                    DownloadRepositorySnapshot(
+                        songs = songs,
+                        albums = albums,
+                        playlists = playlists,
+                        playlistSongMaps = playlistSongMaps,
+                        downloads = emptyMap(),
+                        songAlbumPairs = songAlbumPairs,
+                    )
+                }
+
+            return combine(dbMetadataFlow, downloadUtil.downloads) { snapshot, downloads ->
                 snapshot.copy(downloads = downloads)
             }.flowOn(Dispatchers.IO)
+        }
 
         override fun pause(songIds: Collection<String>) {
             songIds.distinct().forEach { songId ->

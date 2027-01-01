@@ -11,8 +11,8 @@ import app.vibra.ui.theme.VibraIcons
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable as foundationCombinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,7 +28,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,7 +44,8 @@ import androidx.compose.ui.unit.sp
 import app.vibra.ui.components.SmallArtworkPx
 import app.vibra.ui.components.VibraArtwork
 import app.vibra.ui.haptics.rememberVibraHaptics
-import app.vibra.ui.motion.combinedClickable
+import app.vibra.ui.motion.sharedTapBounce
+import app.vibra.ui.motion.vibraPressBackground
 import app.vibra.ui.theme.VibraDimens
 import app.vibra.ui.theme.VibraNoir
 import app.vibra.ui.theme.VibraShapes
@@ -112,7 +112,6 @@ private fun HomeTrackRow(
     val colors = VibraTheme.colors
     val haptics = rememberVibraHaptics()
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
     val nowPlayingTrack = app.vibra.ui.components.LocalNowPlayingTrack.current
     val trackMediaId = track.target.songMediaIdOrNull()
     val isCurrentTrack = nowPlayingTrack.isCurrentTrack(trackMediaId)
@@ -132,7 +131,8 @@ private fun HomeTrackRow(
             Modifier
                 .fillMaxWidth()
                 .height(60.dp)
-                .combinedClickable(
+                .sharedTapBounce(true)
+                .foundationCombinedClickable(
                     interactionSource = interactionSource,
                     indication = null,
                     hapticFeedbackEnabled = false,
@@ -150,8 +150,11 @@ private fun HomeTrackRow(
                     } else {
                         Modifier
                     },
-                ).background(if (pressed) colors.tappedSurface else Color.Transparent, rowPressShape)
-                .padding(horizontal = 8.dp),
+                ).vibraPressBackground(
+                    interactionSource = interactionSource,
+                    pressedColor = colors.tappedSurface,
+                    shape = rowPressShape,
+                ).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(

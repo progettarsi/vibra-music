@@ -4,6 +4,7 @@
  */
 package app.vibra.home
 
+import app.vibra.algo.home.bestFourAverage
 import app.vibra.algo.profile.AffinityKind
 import app.vibra.algo.profile.ProfileView
 import kotlinx.coroutines.runBlocking
@@ -35,12 +36,46 @@ class HomeFeedBlenderTest {
     private class FakeProfile(
         private val artistAffinities: Map<String, Double> = emptyMap(),
     ) : ProfileView {
-        override fun affinity(kind: AffinityKind, ref: String, bucket: Int, now: Long): Double =
-            if (kind == AffinityKind.ARTIST) artistAffinities[ref] ?: 0.0 else 0.0
+        var calls = 0
+
+        override fun affinity(kind: AffinityKind, ref: String, bucket: Int, now: Long): Double {
+            calls++
+            return if (kind == AffinityKind.ARTIST) artistAffinities[ref] ?: 0.0 else 0.0
+        }
 
         override fun known(songId: String): Boolean = false
 
         override fun fatigue(songId: String, now: Long): Double = 0.0
+    }
+
+    @Test
+    fun bestFourMatchesDescendingOrderIncludingTiesAndShortShelves() {
+        val random = kotlin.random.Random(723)
+        repeat(96) { size ->
+            val values = List(size) { random.nextInt(-8, 9) / 7.0 }
+            val expected = if (values.isEmpty()) 0.0 else values.sortedDescending().take(4).average()
+            assertEquals(expected, values.bestFourAverage { it }, 0.0)
+        }
+    }
+
+    @Test
+    fun blendEvaluatesEachItemOncePerRefreshAndKeepsTiesStable() {
+        val items = List(8) { ytArtist("id$it", "Band $it") }
+        val profile = FakeProfile(items.indices.associate { "id$it" to 0.65 })
+        val shelf = HomeShelf("mix", "Artist mix", HomeShelfSource.YOUTUBE, items)
+        val freshness = HomeFeedFreshnessContext(
+            shownItemKeys = setOfNotNull(HomeFeedBlender.canonicalIdentityKey(items[0])),
+            ignoredItemCounts = mapOf(requireNotNull(HomeFeedBlender.canonicalIdentityKey(items[1])) to 1),
+        )
+        repeat(2) { refresh ->
+            val feed = HomeFeedBlender.blendHomeShelves(
+                listOf(shelf), emptyList(), profile, 2, refresh.toLong(),
+                freshness = freshness,
+                minRelevanceThreshold = 0.2,
+            )
+            assertEquals(items.drop(2) + items.take(2), feed.single().items)
+            assertEquals((refresh + 1) * items.size, profile.calls)
+        }
     }
 
     private fun ytAlbum(id: String, title: String, artist: String, artistId: String? = null): HomeShelfItem.YouTube =

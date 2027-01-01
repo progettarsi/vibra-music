@@ -7,7 +7,6 @@ package app.vibra.ui.mood
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -19,6 +18,24 @@ import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.graphics.shapes.RoundedPolygon
 import androidx.graphics.shapes.toPath
+import java.util.concurrent.ConcurrentHashMap
+
+private class CachedPolygonGeometry(
+    val unitPath: Path,
+    val bounds: FloatArray,
+)
+
+// Static mood preset polygons are reused across Search opens and Mood screens; caching their
+// normalized Path + bounds eliminates 10+ cubic-bezier conversions on Search Frame 0.
+private val PolygonGeometryCache = ConcurrentHashMap<RoundedPolygon, CachedPolygonGeometry>(16)
+
+private fun cachedPolygonGeometry(polygon: RoundedPolygon): CachedPolygonGeometry =
+    PolygonGeometryCache.computeIfAbsent(polygon) {
+        CachedPolygonGeometry(
+            unitPath = it.toPath().asComposePath(),
+            bounds = it.calculateBounds(),
+        )
+    }
 
 /**
  * Single reusable Material 3 Expressive organic shape for Mood surfaces:
@@ -36,8 +53,9 @@ fun MoodOrganicShape(
     modifier: Modifier = Modifier,
     alphaProvider: () -> Float = { 1f },
 ) {
-    val unitPath = remember(polygon) { polygon.toPath().asComposePath() }
-    val bounds = remember(polygon) { polygon.calculateBounds() }
+    val geometry = cachedPolygonGeometry(polygon)
+    val unitPath = geometry.unitPath
+    val bounds = geometry.bounds
 
     Box(
         modifier =

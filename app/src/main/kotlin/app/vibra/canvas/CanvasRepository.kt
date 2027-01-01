@@ -474,8 +474,18 @@ class CanvasRepository(
         private const val SHARED_HIT_TTL_MS = 7L * 24 * 60 * 60 * 1000
         private const val SHARED_NEGATIVE_TTL_MS = 48L * 60 * 60 * 1000
 
+        @Volatile
+        private var pendingCacheDir: File? = null
+
+        @Volatile
+        private var sharedInitialized: Boolean = false
+
         /** The app's shared repository, with persistent disk cache attached lazily from App/UI context. */
         val shared: CanvasRepository by lazy {
+            val initialStore =
+                pendingCacheDir?.let { dir ->
+                    FileCanvasPersistentStore(File(dir, "vibra_canvas_index_v2.json"))
+                }
             CanvasRepository(
                 providers = CanvasConfig.providers(),
                 providerTimeoutMs = DEFAULT_PROVIDER_TIMEOUT_MS,
@@ -483,12 +493,23 @@ class CanvasRepository(
                 maxEntries = 256,
                 hitTtlMs = SHARED_HIT_TTL_MS,
                 missTtlMs = SHARED_NEGATIVE_TTL_MS,
+                persistentStore = initialStore,
                 extraProviders = CanvasConfig::externalProviders,
-            )
+            ).also { repo ->
+                sharedInitialized = true
+                if (initialStore == null) {
+                    pendingCacheDir?.let { dir ->
+                        repo.attachPersistentStore(FileCanvasPersistentStore(File(dir, "vibra_canvas_index_v2.json")))
+                    }
+                }
+            }
         }
 
         fun ensureDiskCache(cacheDir: File) {
-            shared.attachPersistentStore(FileCanvasPersistentStore(File(cacheDir, "vibra_canvas_index_v2.json")))
+            pendingCacheDir = cacheDir
+            if (sharedInitialized) {
+                shared.attachPersistentStore(FileCanvasPersistentStore(File(cacheDir, "vibra_canvas_index_v2.json")))
+            }
         }
     }
 }

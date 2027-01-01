@@ -12,15 +12,21 @@ import androidx.media3.common.Player
 import app.vibra.playback.PlaybackAttempt
 import app.vibra.playback.QueueEntry
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import moe.rukamori.archivetune.db.entities.Song
 import moe.rukamori.archivetune.models.MediaMetadata
+import moe.rukamori.archivetune.playback.NeighbourMedia
 import moe.rukamori.archivetune.playback.PlayerConnection
 import moe.rukamori.archivetune.playback.QueueRemoval
 import moe.rukamori.archivetune.playback.SleepTimer
 import moe.rukamori.archivetune.playback.queues.Queue
 import moe.rukamori.archivetune.ui.player.QueueDragInfo
 import moe.rukamori.archivetune.ui.player.commitLogicalDrag
+
+private val EmptyNeighbourMediaFlow: StateFlow<NeighbourMedia> =
+    MutableStateFlow(NeighbourMedia()).asStateFlow()
 
 /**
  * Domain contract that decouples the Vibra UI from the concrete engine [PlayerConnection]
@@ -47,6 +53,8 @@ interface PlaybackFacade {
     val canSkipNext: StateFlow<Boolean>
     val queueTitle: StateFlow<String?>
     val queueRows: StateFlow<List<QueueEntry>>
+    val neighbourMedia: StateFlow<NeighbourMedia>
+        get() = EmptyNeighbourMediaFlow
     val currentWindowIndex: StateFlow<Int>
     val currentSong: Flow<Song?>
     val error: StateFlow<PlaybackException?>
@@ -138,6 +146,9 @@ class PlayerConnectionPlaybackFacade(
 
     override val queueRows: StateFlow<List<QueueEntry>>
         get() = connection.queueRows
+
+    override val neighbourMedia: StateFlow<NeighbourMedia>
+        get() = connection.neighbourMedia
 
     override val currentWindowIndex: StateFlow<Int>
         get() = connection.currentWindowIndex

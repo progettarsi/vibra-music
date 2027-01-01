@@ -48,6 +48,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -243,7 +244,9 @@ fun VibraHomeHeaderGrid(
                                                 .allowHardware(false)
                                                 .build()
                                         val res = loader.execute(req) as? SuccessResult ?: return@async null
-                                        res.image.toBitmap().copy(Bitmap.Config.ARGB_8888, false)
+                                        // These are read-only sources. Coil may retain the decoded bitmap in its cache.
+                                        val source = res.image.toBitmap()
+                                        if (source.config == Bitmap.Config.ARGB_8888) source else source.copy(Bitmap.Config.ARGB_8888, false)
                                     } catch (ce: CancellationException) {
                                         throw ce
                                     } catch (_: Throwable) {
@@ -295,7 +298,6 @@ fun VibraHomeHeaderGrid(
                             if (showLegacyEdgeGlows) extractVibrantAmbient(bitmaps[bitmaps.size / 2], fallback = DefaultAmbientRight) else DefaultAmbientRight
                         val ambientLower =
                             if (showLegacyEdgeGlows) extractVibrantAmbient(bitmaps.last(), fallback = DefaultAmbientLower) else DefaultAmbientLower
-                        bitmaps.forEach { it.recycle() }
 
                         val sharpImage = sharp.asImageBitmap()
                         val restImage: ImageBitmap
@@ -455,7 +457,6 @@ fun VibraHomeHeaderGrid(
                             scaleX = s
                             scaleY = s
                             translationY = (scrollOffsetPx() * 0.20f).coerceAtMost(0f)
-                            alpha = (baseMaxAlpha * (1f - p * 0.92f)).coerceIn(0f, baseMaxAlpha)
                         },
             ) {
                 if (useAgslHeader && agslHolder != null && cur != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -475,6 +476,9 @@ fun VibraHomeHeaderGrid(
                                     val wPx = size.width.roundToInt()
                                     val hPx = size.height.roundToInt()
                                     if (wPx <= 0 || hPx <= 0) return@drawBehind
+                                    val p = scrollProgress().coerceIn(0f, 1f)
+                                    val headerAlpha = (baseMaxAlpha * (1f - p * 0.92f)).coerceIn(0f, baseMaxAlpha)
+                                    if (headerAlpha <= 0.002f) return@drawBehind
                                     val frame = shuffleEngine.frame
                                     if (frame.active) {
                                         agslHolder.drawShuffledHeader(
@@ -485,8 +489,9 @@ fun VibraHomeHeaderGrid(
                                             resolveTile = tileResolver,
                                             fallbackBitmap = cur.restBitmap.asAndroidBitmap(),
                                             rotationDegrees = rotationDegrees,
-                                            scrollProgress = scrollProgress(),
+                                            scrollProgress = p,
                                             backdropArgb = backdropColor.toArgb(),
+                                            layerAlpha = headerAlpha,
                                         )
                                     } else {
                                         agslHolder.drawBlurredHeader(
@@ -498,8 +503,9 @@ fun VibraHomeHeaderGrid(
                                             crossfadeAlpha = crossfade.value,
                                             fallbackBitmap = cur.restBitmap.asAndroidBitmap(),
                                             rotationDegrees = rotationDegrees,
-                                            scrollProgress = scrollProgress(),
+                                            scrollProgress = p,
                                             backdropArgb = backdropColor.toArgb(),
+                                            layerAlpha = headerAlpha,
                                         )
                                     }
                                 },
@@ -515,7 +521,10 @@ fun VibraHomeHeaderGrid(
                                     .requiredSize(overscanSize)
                                     .offset(y = overscanOffsetY)
                                     .graphicsLayer {
+                                        val p = scrollProgress().coerceIn(0f, 1f)
                                         rotationZ = rotationDegrees
+                                        compositingStrategy = CompositingStrategy.ModulateAlpha
+                                        alpha = (baseMaxAlpha * (1f - p * 0.92f)).coerceIn(0f, baseMaxAlpha)
                                     }
                                     .drawBehind {
                                         @Suppress("UNUSED_VARIABLE")
@@ -548,7 +557,17 @@ fun VibraHomeHeaderGrid(
                                                 0.96f to backdropColor,
                                                 1.00f to backdropColor,
                                             )
-                                        onDrawBehind { drawRect(brush = fallbackFade) }
+                                        onDrawBehind {
+                                            if (showLegacyEdgeGlows) {
+                                                val p = scrollProgress().coerceIn(0f, 1f)
+                                                val headerAlpha = (baseMaxAlpha * (1f - p * 0.92f)).coerceIn(0f, baseMaxAlpha)
+                                                if (headerAlpha > 0.002f) {
+                                                    drawRect(brush = fallbackFade, alpha = headerAlpha)
+                                                }
+                                            } else {
+                                                drawRect(brush = fallbackFade)
+                                            }
+                                        }
                                     },
                         )
                     } else {
@@ -563,8 +582,11 @@ fun VibraHomeHeaderGrid(
                                         .requiredSize(overscanSize)
                                         .offset(y = overscanOffsetY)
                                         .graphicsLayer {
+                                            val p = scrollProgress().coerceIn(0f, 1f)
+                                            val headerAlpha = (baseMaxAlpha * (1f - p * 0.92f)).coerceIn(0f, baseMaxAlpha)
                                             rotationZ = rotationDegrees
-                                            alpha = 1f - crossfade.value
+                                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                                            alpha = (1f - crossfade.value) * headerAlpha
                                         },
                             )
                         }
@@ -580,12 +602,14 @@ fun VibraHomeHeaderGrid(
                                         .offset(y = overscanOffsetY)
                                         .graphicsLayer {
                                             val p = scrollProgress().coerceIn(0f, 1f)
+                                            val headerAlpha = (baseMaxAlpha * (1f - p * 0.92f)).coerceIn(0f, baseMaxAlpha)
                                             rotationZ = rotationDegrees
+                                            compositingStrategy = CompositingStrategy.ModulateAlpha
                                             alpha =
                                                 if (useDualStackBlur) {
-                                                    crossfade.value * (1f - p * 0.72f)
+                                                    crossfade.value * (1f - p * 0.72f) * headerAlpha
                                                 } else {
-                                                    crossfade.value
+                                                    crossfade.value * headerAlpha
                                                 }
                                         },
                             )
@@ -601,8 +625,10 @@ fun VibraHomeHeaderGrid(
                                             .offset(y = overscanOffsetY)
                                             .graphicsLayer {
                                                 val p = scrollProgress().coerceIn(0f, 1f)
+                                                val headerAlpha = (baseMaxAlpha * (1f - p * 0.92f)).coerceIn(0f, baseMaxAlpha)
                                                 rotationZ = rotationDegrees
-                                                alpha = crossfade.value * (p * 0.85f).coerceIn(0f, 0.85f)
+                                                compositingStrategy = CompositingStrategy.ModulateAlpha
+                                                alpha = crossfade.value * (p * 0.85f).coerceIn(0f, 0.85f) * headerAlpha
                                             },
                                 )
                             }
@@ -637,7 +663,17 @@ fun VibraHomeHeaderGrid(
                                             1.00f to backdropColor,
                                         )
                                     }
-                                onDrawBehind { drawRect(brush = dissolve) }
+                                onDrawBehind {
+                                    if (showLegacyEdgeGlows) {
+                                        val p = scrollProgress().coerceIn(0f, 1f)
+                                        val headerAlpha = (baseMaxAlpha * (1f - p * 0.92f)).coerceIn(0f, baseMaxAlpha)
+                                        if (headerAlpha > 0.002f) {
+                                            drawRect(brush = dissolve, alpha = headerAlpha)
+                                        }
+                                    } else {
+                                        drawRect(brush = dissolve)
+                                    }
+                                }
                             },
                 )
             }
@@ -898,12 +934,20 @@ private class AgslHeaderBlurNodeHolder : DiscardableBlurResource {
     private var shuffleBlurCachedNode: RenderNode? = null
     private var shuffleVarBlurNode: RenderNode? = null
     private var shuffleNodesLive: Boolean = false
+    private var shuffleBlurWidth = 0
+    private var shuffleBlurHeight = 0
+    private var shuffleBlurProgress = Float.NaN
 
     private val restShaderH = RuntimeShader(HEADER_VAR_BLUR_H_AGSL)
     private val restShaderV = RuntimeShader(HEADER_VAR_BLUR_V_AGSL)
     private val scrolledShaderH = RuntimeShader(HEADER_VAR_BLUR_H_AGSL)
     private val scrolledShaderV = RuntimeShader(HEADER_VAR_BLUR_V_AGSL)
-    private val shuffleMotionShader by lazy { RuntimeShader(HEADER_SHUFFLE_MOTION_BLUR_AGSL) }
+    private val shuffleMotionShader by lazy {
+        RuntimeShader(HEADER_SHUFFLE_MOTION_BLUR_AGSL).apply {
+            val side = gridMetrics480.gridSize.toFloat()
+            setFloatUniform("uSize", side, side)
+        }
+    }
     private val shuffleVarShaderH by lazy { RuntimeShader(HEADER_VAR_BLUR_H_AGSL) }
     private val shuffleVarShaderV by lazy { RuntimeShader(HEADER_VAR_BLUR_V_AGSL) }
 
@@ -923,13 +967,16 @@ private class AgslHeaderBlurNodeHolder : DiscardableBlurResource {
         rotationDegrees: Float,
         scrollProgress: Float,
         backdropArgb: Int,
+        layerAlpha: Float = 1f,
     ) {
         if (sharpBitmap.isRecycled) return
+        val a = layerAlpha.coerceIn(0f, 1f)
+        if (a <= 0.002f) return
         if (shuffleNodesLive) {
             discardShuffleNodes()
         }
         if (!targetCanvas.isHardwareAccelerated) {
-            drawSoftwareFallback(targetCanvas, widthPx, heightPx, fallbackBitmap, rotationDegrees)
+            drawSoftwareFallback(targetCanvas, widthPx, heightPx, fallbackBitmap, rotationDegrees, a)
             return
         }
         val smallW = (widthPx / 2).coerceAtLeast(32)
@@ -971,12 +1018,12 @@ private class AgslHeaderBlurNodeHolder : DiscardableBlurResource {
 
         if (showCrossfade) {
             val prevSlot = prev!!
-            val prevWeight = (1f - crossfadeAlpha).coerceIn(0f, 1f)
-            val curWeight = crossfadeAlpha.coerceIn(0f, 1f)
+            val prevWeight = (1f - crossfadeAlpha).coerceIn(0f, 1f) * a
+            val curWeight = crossfadeAlpha.coerceIn(0f, 1f) * a
             drawSlot(targetCanvas, prevSlot, restWeight * prevWeight, p * prevWeight)
             drawSlot(targetCanvas, activeSlot, restWeight * curWeight, p * curWeight)
         } else {
-            drawSlot(targetCanvas, activeSlot, restWeight, p)
+            drawSlot(targetCanvas, activeSlot, restWeight * a, p * a)
         }
         targetCanvas.restoreToCount(saved)
     }
@@ -991,9 +1038,12 @@ private class AgslHeaderBlurNodeHolder : DiscardableBlurResource {
         rotationDegrees: Float,
         scrollProgress: Float,
         backdropArgb: Int,
+        layerAlpha: Float = 1f,
     ) {
+        val a = layerAlpha.coerceIn(0f, 1f)
+        if (a <= 0.002f) return
         if (!targetCanvas.isHardwareAccelerated) {
-            drawSoftwareFallback(targetCanvas, widthPx, heightPx, fallbackBitmap, rotationDegrees)
+            drawSoftwareFallback(targetCanvas, widthPx, heightPx, fallbackBitmap, rotationDegrees, a)
             return
         }
         val smallW = (widthPx / 2).coerceAtLeast(32)
@@ -1039,7 +1089,6 @@ private class AgslHeaderBlurNodeHolder : DiscardableBlurResource {
         val hasMotionBlur = b0 >= 0.35f || b1 >= 0.35f || b2 >= 0.35f
         val rotatedInputNode: RenderNode
         if (hasMotionBlur) {
-            shuffleMotionShader.setFloatUniform("uSize", shuffleGridPx.toFloat(), shuffleGridPx.toFloat())
             shuffleMotionShader.setFloatUniform("uAxis", if (shuffleFrame.axis == HeaderShuffleAxis.ROWS) 1f else 0f)
             shuffleMotionShader.setFloatUniform("uLaneBlur", b0, b1, b2)
             blurNode.setPosition(0, 0, shuffleGridPx, shuffleGridPx)
@@ -1092,24 +1141,30 @@ private class AgslHeaderBlurNodeHolder : DiscardableBlurResource {
         }
 
         val p = scrollProgress.coerceIn(0f, 1f)
-        val minSigma = 0.4f + (5.4f - 0.4f) * p
-        val maxSigma = 14.5f + (22.0f - 14.5f) * p
-        val wFloat = smallW.toFloat()
-        val hFloat = smallH.toFloat()
-        shuffleVarShaderH.setFloatUniform("uSize", wFloat, hFloat)
-        shuffleVarShaderH.setFloatUniform("uMinSigma", minSigma)
-        shuffleVarShaderH.setFloatUniform("uMaxSigma", maxSigma)
-        shuffleVarShaderV.setFloatUniform("uSize", wFloat, hFloat)
-        shuffleVarShaderV.setFloatUniform("uMinSigma", minSigma)
-        shuffleVarShaderV.setFloatUniform("uMaxSigma", maxSigma)
-        val varChain =
-            AndroidRenderEffect.createChainEffect(
-                AndroidRenderEffect.createRuntimeShaderEffect(shuffleVarShaderV, "contents"),
-                AndroidRenderEffect.createRuntimeShaderEffect(shuffleVarShaderH, "contents"),
-            )
-        varBlurNode.setPosition(0, 0, smallW, smallH)
-        varBlurNode.setClipToBounds(true)
-        varBlurNode.setRenderEffect(varChain)
+        // The lane motion changes the input every frame, but not the vertical blur kernel.
+        if (p != shuffleBlurProgress || smallW != shuffleBlurWidth || smallH != shuffleBlurHeight) {
+            val minSigma = 0.4f + (5.4f - 0.4f) * p
+            val maxSigma = 14.5f + (22.0f - 14.5f) * p
+            val wFloat = smallW.toFloat()
+            val hFloat = smallH.toFloat()
+            shuffleVarShaderH.setFloatUniform("uSize", wFloat, hFloat)
+            shuffleVarShaderH.setFloatUniform("uMinSigma", minSigma)
+            shuffleVarShaderH.setFloatUniform("uMaxSigma", maxSigma)
+            shuffleVarShaderV.setFloatUniform("uSize", wFloat, hFloat)
+            shuffleVarShaderV.setFloatUniform("uMinSigma", minSigma)
+            shuffleVarShaderV.setFloatUniform("uMaxSigma", maxSigma)
+            val varChain =
+                AndroidRenderEffect.createChainEffect(
+                    AndroidRenderEffect.createRuntimeShaderEffect(shuffleVarShaderV, "contents"),
+                    AndroidRenderEffect.createRuntimeShaderEffect(shuffleVarShaderH, "contents"),
+                )
+            varBlurNode.setPosition(0, 0, smallW, smallH)
+            varBlurNode.setClipToBounds(true)
+            varBlurNode.setRenderEffect(varChain)
+            shuffleBlurWidth = smallW
+            shuffleBlurHeight = smallH
+            shuffleBlurProgress = p
+        }
         val varCanvas = varBlurNode.beginRecording()
         try {
             varCanvas.drawRenderNode(sourceNode)
@@ -1118,6 +1173,7 @@ private class AgslHeaderBlurNodeHolder : DiscardableBlurResource {
         }
 
         shuffleNodesLive = true
+        varBlurNode.alpha = a
         val saved = targetCanvas.save()
         targetCanvas.scale(widthPx.toFloat() / smallW.toFloat(), heightPx.toFloat() / smallH.toFloat())
         targetCanvas.drawRenderNode(varBlurNode)
@@ -1130,11 +1186,11 @@ private class AgslHeaderBlurNodeHolder : DiscardableBlurResource {
         restAlpha: Float,
         scrolledAlpha: Float,
     ) {
-        if (restAlpha > 0.005f && slot.restCachedNode.hasDisplayList()) {
+        if (restAlpha > 0.002f && slot.restCachedNode.hasDisplayList()) {
             slot.restCachedNode.alpha = restAlpha
             targetCanvas.drawRenderNode(slot.restCachedNode)
         }
-        if (scrolledAlpha > 0.005f && slot.scrolledCachedNode.hasDisplayList()) {
+        if (scrolledAlpha > 0.002f && slot.scrolledCachedNode.hasDisplayList()) {
             slot.scrolledCachedNode.alpha = scrolledAlpha
             targetCanvas.drawRenderNode(slot.scrolledCachedNode)
         }
@@ -1146,20 +1202,26 @@ private class AgslHeaderBlurNodeHolder : DiscardableBlurResource {
         heightPx: Int,
         fallbackBitmap: Bitmap,
         rotationDegrees: Float,
+        layerAlpha: Float,
     ) {
         if (fallbackBitmap.isRecycled) return
         val diag = maxOf(widthPx, heightPx) * 1.48f
         val cx = widthPx * 0.5f
         val cy = heightPx * 0.44f
         val saved = targetCanvas.save()
-        targetCanvas.rotate(rotationDegrees, cx, cy)
-        targetCanvas.drawBitmap(
-            fallbackBitmap,
-            null,
-            RectF(cx - diag * 0.5f, cy - diag * 0.5f, cx + diag * 0.5f, cy + diag * 0.5f),
-            drawPaint,
-        )
-        targetCanvas.restoreToCount(saved)
+        drawPaint.alpha = (layerAlpha * 255f).roundToInt().coerceIn(0, 255)
+        try {
+            targetCanvas.rotate(rotationDegrees, cx, cy)
+            targetCanvas.drawBitmap(
+                fallbackBitmap,
+                null,
+                RectF(cx - diag * 0.5f, cy - diag * 0.5f, cx + diag * 0.5f, cy + diag * 0.5f),
+                drawPaint,
+            )
+        } finally {
+            drawPaint.alpha = 255
+            targetCanvas.restoreToCount(saved)
+        }
     }
 
     private fun rebuildSlot(
@@ -1170,6 +1232,7 @@ private class AgslHeaderBlurNodeHolder : DiscardableBlurResource {
         rotationDegrees: Float,
         backdropArgb: Int,
     ) {
+        drawPaint.alpha = 255
         sourceNode.setPosition(0, 0, smallW, smallH)
         sourceNode.setClipToBounds(true)
         val srcCanvas = sourceNode.beginRecording()
@@ -1244,6 +1307,7 @@ private class AgslHeaderBlurNodeHolder : DiscardableBlurResource {
 
     private fun discardShuffleNodes() {
         shuffleNodesLive = false
+        shuffleBlurProgress = Float.NaN
         shuffleBlurNode?.setRenderEffect(null)
         shuffleVarBlurNode?.setRenderEffect(null)
         shuffleGridNode?.discardDisplayList()
@@ -1380,11 +1444,11 @@ private fun bakeVerticalAlphaDissolve(
 ): Bitmap {
     val w = topBmp.width
     val h = topBmp.height
-    val topPixels = IntArray(w * h)
-    val botPixels = IntArray(w * h)
     val outPixels = IntArray(w * h)
-    topBmp.getPixels(topPixels, 0, w, 0, 0, w, h)
-    bottomBmp.getPixels(botPixels, 0, w, 0, 0, w, h)
+    topBmp.getPixels(outPixels, 0, w, 0, 0, w, h)
+    val botPixels =
+        if (topBmp === bottomBmp) outPixels
+        else IntArray(w * h).also { bottomBmp.getPixels(it, 0, w, 0, 0, w, h) }
 
     val startY = (h * 0.14f).toInt()
     val endY = (h * 0.78f).toInt().coerceAtLeast(startY + 1)
@@ -1410,7 +1474,7 @@ private fun bakeVerticalAlphaDissolve(
         val rowOffset = y * w
         for (x in 0 until w) {
             val i = rowOffset + x
-            val c1 = topPixels[i]
+            val c1 = outPixels[i]
             val c2 = botPixels[i]
             val r = (((c1 shr 16) and 0xFF) * inv + ((c2 shr 16) and 0xFF) * t).toInt()
             val g = (((c1 shr 8) and 0xFF) * inv + ((c2 shr 8) and 0xFF) * t).toInt()

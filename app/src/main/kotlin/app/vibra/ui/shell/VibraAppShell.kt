@@ -615,6 +615,7 @@ fun VibraAppShell(
                         onDismiss = dock::closeSearch,
                         bottomDockPadding = VibraDimens.DockHeight + VibraDimens.DockBottomMargin,
                         isActive = dock.mode == DockMode.Search,
+                        isTransitioning = { transition.isRunning },
                         searchFeedHaze = searchFeedHaze,
                         searchBackdropBlur = searchBackdropBlur,
                         searchFeedSharedBlur = searchFeedSharedBlur,

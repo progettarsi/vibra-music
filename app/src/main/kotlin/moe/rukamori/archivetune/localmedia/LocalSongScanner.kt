@@ -56,6 +56,7 @@ data class LocalSongScanConfig(
     val minimumDurationSeconds: Int = 0,
     val includedFolders: Set<String> = emptySet(),
     val excludedFolders: Set<String> = emptySet(),
+    val forceFilesystemWalk: Boolean = false,
 ) {
     val sanitizedMinimumDurationSeconds: Int
         get() = minimumDurationSeconds.coerceAtLeast(0)
@@ -109,18 +110,42 @@ class LocalSongScanner @Inject constructor(
     suspend fun scanDevice(scanConfig: LocalSongScanConfig = LocalSongScanConfig()): LocalSongScanSummary =
         withContext(Dispatchers.IO) {
             scanMutex.withLock {
-                mediaIndexer.indexMissingAudio()
-                val scanned = queryTracks(scanConfig)
+                mediaIndexer.indexMissingAudio(forceFullWalk = scanConfig.forceFilesystemWalk)
+                val preloadedById = database.localSongPreloadRows().associateBy { it.id }
+                val scanned = queryTracks(scanConfig, preloadedById)
                 val ids = scanned.map(LocalTrackRecord::id)
-                val enriched = enrichTracks(scanned, loadSongs(ids), loadFormats(ids))
+                val preloadedSongs = loadSongs(ids)
+                val preloadedFormats = loadFormats(ids)
+                val restoredScanned =
+                    scanned.map { track ->
+                        if (!track.skippedMediaRead) {
+                            track
+                        } else {
+                            val previous = preloadedSongs[track.id]
+                            if (previous != null) {
+                                track.copy(
+                                    artists = previous.artists.map { it.name }.ifEmpty { track.artists },
+                                    remoteAlbumId = previous.album?.takeUnless { it.isLocal }?.id,
+                                )
+                            } else {
+                                track
+                            }
+                        }
+                    }
+                val enriched = enrichTracks(restoredScanned, preloadedSongs, preloadedFormats)
+                var shouldPruneArtwork = false
                 val summary = database.withTransaction {
                     val scannedIds = enriched.tracks.map(LocalTrackRecord::id)
                     val scannedIdSet = scannedIds.toSet()
                     val removedIds = localSongIds().filterNot(scannedIdSet::contains)
                     removedIds.chunked(SqlBatchSize).forEach(::deleteSongsByIds)
-                    val existingSongs = loadSongs(scannedIds)
-                    val existingLyrics = loadLyrics(scannedIds)
-                    val existingFormats = loadFormats(scannedIds)
+                    // Vibra: when enrichTracks suspended on network lookups, re-read current songs/formats
+                    // inside the transaction so concurrent user likes, play times, title overrides, or
+                    // probed format metadata are never overwritten by stale preloaded rows.
+                    val txSongs = if (enriched.performedNetworkLookup) loadSongs(scannedIds) else preloadedSongs
+                    val txFormats = if (enriched.performedNetworkLookup) loadFormats(scannedIds) else preloadedFormats
+                    val lyricCheckIds = enriched.tracks.filterNot { it.skippedMediaRead }.map(LocalTrackRecord::id)
+                    val existingLyrics = if (lyricCheckIds.isEmpty()) emptyMap() else loadLyrics(lyricCheckIds)
                     val resolver = CatalogResolver()
                     val artistCredits = enriched.tracks.flatMap { track ->
                         (track.artists + albumArtistNames(track)).distinct().map { name -> name to track }
@@ -140,60 +165,90 @@ class LocalSongScanner @Inject constructor(
                         val albumArtistIds = albumArtistNames(tracks.first()).map { name ->
                             artistIds.getValue(LocalMusicIdentity.normalize(name))
                         }.distinct()
-                        val previousIds = tracks.mapNotNull { existingSongs[it.id]?.song?.albumId }.toSet()
+                        val previousIds = tracks.mapNotNull { txSongs[it.id]?.song?.albumId }.toSet()
                         albumIds[key] = resolver.resolveAlbum(tracks, albumArtistIds, previousIds)
                     }
+                    var anyTrackWritten = false
                     enriched.tracks.forEach { track ->
                         currentCoroutineContext().ensureActive()
-                        val existing = existingSongs[track.id]?.song
-                        val oldFormat = existingFormats[track.id]
+                        val existingSong = txSongs[track.id]
+                        val existing = existingSong?.song
+                        val oldFormat = txFormats[track.id]
                         val albumId = track.albumName?.let { albumIds[albumKey(track)] }
                         val base = existing ?: SongEntity(id = track.id, title = track.title, dateDownload = null)
-                        upsert(base.copy(
-                            title = if (base.titleOverride) base.title else track.title,
-                            duration = track.durationSeconds,
-                            thumbnailUrl = track.thumbnailUrl ?: albumId?.let { resolver.albumArtwork(it) } ?: track.mediaStoreThumbnailUrl,
-                            albumId = albumId,
-                            albumName = track.albumName,
-                            albumArtist = track.albumArtist,
-                            trackNumber = track.trackNumber,
-                            discNumber = track.discNumber,
-                            year = track.year,
-                            dateModified = track.dateModified,
-                            isLocal = true,
-                        ))
+                        val newSong =
+                            base.copy(
+                                title = if (base.titleOverride) base.title else track.title,
+                                duration = track.durationSeconds,
+                                thumbnailUrl = track.thumbnailUrl ?: albumId?.let { resolver.albumArtwork(it) } ?: track.mediaStoreThumbnailUrl,
+                                albumId = albumId,
+                                albumName = track.albumName,
+                                albumArtist = track.albumArtist,
+                                trackNumber = track.trackNumber,
+                                discNumber = track.discNumber,
+                                year = track.year,
+                                dateModified = track.dateModified,
+                                isLocal = true,
+                            )
                         val unchanged = isUnchanged(track, existing, oldFormat)
-                        upsert(FormatEntity(
-                            id = track.id,
-                            itag = -1,
-                            mimeType = track.mimeType,
-                            codecs = if (unchanged) oldFormat!!.codecs else "",
-                            bitrate = if (unchanged) oldFormat!!.bitrate else 0,
-                            sampleRate = if (unchanged) oldFormat!!.sampleRate else null,
-                            contentLength = track.sizeBytes,
-                            loudnessDb = if (unchanged) oldFormat!!.loudnessDb else null,
-                            perceptualLoudnessDb = if (unchanged) oldFormat!!.perceptualLoudnessDb else null,
-                            playbackUrl = null,
-                        ))
-                        deleteSongArtistMaps(track.id)
-                        track.artists.map { artistIds.getValue(LocalMusicIdentity.normalize(it)) }.distinct().forEachIndexed { index, artistId ->
-                            insert(SongArtistMap(songId = track.id, artistId = artistId, position = index))
+                        val newFormat =
+                            FormatEntity(
+                                id = track.id,
+                                itag = -1,
+                                mimeType = track.mimeType,
+                                codecs = if (unchanged) oldFormat!!.codecs else "",
+                                bitrate = if (unchanged) oldFormat!!.bitrate else 0,
+                                sampleRate = if (unchanged) oldFormat!!.sampleRate else null,
+                                contentLength = track.sizeBytes,
+                                loudnessDb = if (unchanged) oldFormat!!.loudnessDb else null,
+                                perceptualLoudnessDb = if (unchanged) oldFormat!!.perceptualLoudnessDb else null,
+                                playbackUrl = null,
+                            )
+                        val targetArtistIds = track.artists.map { artistIds.getValue(LocalMusicIdentity.normalize(it)) }.distinct()
+                        val existingArtistIds = existingSong?.artists?.map { it.id }
+                        val existingAlbumId = existingSong?.album?.id
+
+                        if (newSong != existing) {
+                            upsert(newSong)
+                            anyTrackWritten = true
                         }
-                        deleteSongAlbumMaps(track.id)
-                        if (albumId != null) {
-                            insert(SongAlbumMap(songId = track.id, albumId = albumId, index = track.trackNumber?.minus(1) ?: (Int.MAX_VALUE - 1)))
+                        if (newFormat != oldFormat) {
+                            upsert(newFormat)
+                            anyTrackWritten = true
                         }
-                        updateEmbeddedLyrics(track, existingLyrics[track.id])
+                        if (existing == null || targetArtistIds != existingArtistIds) {
+                            deleteSongArtistMaps(track.id)
+                            targetArtistIds.forEachIndexed { index, artistId ->
+                                insert(SongArtistMap(songId = track.id, artistId = artistId, position = index))
+                            }
+                            anyTrackWritten = true
+                        }
+                        if (existing == null || albumId != existingAlbumId || existing.trackNumber != newSong.trackNumber) {
+                            deleteSongAlbumMaps(track.id)
+                            if (albumId != null) {
+                                insert(SongAlbumMap(songId = track.id, albumId = albumId, index = track.trackNumber?.minus(1) ?: (Int.MAX_VALUE - 1)))
+                            }
+                            anyTrackWritten = true
+                        }
+                        if (!track.skippedMediaRead) {
+                            updateEmbeddedLyrics(track, existingLyrics[track.id])
+                        }
                     }
-                    refreshLocalAlbumCounts()
-                    pruneLocalAlbums()
-                    pruneLocalArtists()
-                    pruneFormats()
-                    prunePlayCounts()
+                    val anyDbChanged = removedIds.isNotEmpty() || anyTrackWritten || resolver.hasChanges
+                    if (anyDbChanged) {
+                        refreshLocalAlbumCounts()
+                        pruneLocalAlbums()
+                        pruneLocalArtists()
+                        pruneFormats()
+                        prunePlayCounts()
+                    }
+                    shouldPruneArtwork = anyDbChanged
                     LocalSongScanSummary(enriched.tracks.size, removedIds.size, enriched.lookupFailed)
                 }
-                val retained = database.localArtworkUrls().mapNotNull { Uri.parse(it).lastPathSegment }.toSet()
-                pruneUnusedArtworkFiles(retained)
+                if (shouldPruneArtwork) {
+                    val retained = database.localArtworkUrls().mapNotNull { Uri.parse(it).lastPathSegment }.toSet()
+                    pruneUnusedArtworkFiles(retained)
+                }
                 summary
             }
         }
@@ -279,7 +334,7 @@ class LocalSongScanner @Inject constructor(
             }
             track
         }
-        return EnrichedTracks(enriched, lookupFailed.get())
+        return EnrichedTracks(enriched, lookupFailed.get(), performedNetworkLookup = queries.isNotEmpty())
     }
 
     private suspend fun <T, R> List<T>.mapConcurrently(parallelism: Int, transform: suspend (T) -> R): List<R> {
@@ -299,30 +354,90 @@ class LocalSongScanner @Inject constructor(
 
     private inner class CatalogResolver {
         private val artists = database.catalogArtistEntities().associateByTo(linkedMapOf()) { it.id }
+        private val artistsByNormalizedName =
+            HashMap<String, MutableList<ArtistEntity>>((artists.size * 4) / 3 + 1).apply {
+                artists.values.forEach { artist ->
+                    getOrPut(LocalMusicIdentity.normalize(artist.name)) { ArrayList(2) }.add(artist)
+                }
+            }
         private val albums = database.catalogAlbumEntities().associateByTo(linkedMapOf()) { it.id }
-        private val albumArtists = database.catalogAlbumArtistMaps().groupBy { it.albumId }
-            .mapValuesTo(mutableMapOf()) { (_, links) ->
+        private val albumsByNormalizedTitle =
+            HashMap<String, MutableList<AlbumEntity>>((albums.size * 4) / 3 + 1).apply {
+                albums.values.forEach { album ->
+                    getOrPut(LocalMusicIdentity.normalize(album.title)) { ArrayList(2) }.add(album)
+                }
+            }
+        private val albumArtistMapsByAlbum = database.catalogAlbumArtistMaps().groupBy { it.albumId }
+        private val albumArtistIdLists =
+            albumArtistMapsByAlbum.mapValuesTo(mutableMapOf()) { (_, links) ->
+                links.sortedBy { it.order }.map { it.artistId }
+            }
+        private val albumArtists =
+            albumArtistMapsByAlbum.mapValuesTo(mutableMapOf()) { (_, links) ->
                 links.mapNotNull { artists[it.artistId]?.name?.let(LocalMusicIdentity::normalize) }.toSet()
             }
 
+        var hasChanges: Boolean = false
+            private set
+
         fun albumArtwork(id: String): String? = albums[id]?.thumbnailUrl
 
+        private fun putArtist(previous: ArtistEntity?, updated: ArtistEntity) {
+            if (previous != null && previous.name != updated.name) {
+                artistsByNormalizedName[LocalMusicIdentity.normalize(previous.name)]?.removeAll { it.id == previous.id }
+            }
+            artists[updated.id] = updated
+            val key = LocalMusicIdentity.normalize(updated.name)
+            val list = artistsByNormalizedName.getOrPut(key) { ArrayList(2) }
+            val idx = list.indexOfFirst { it.id == updated.id }
+            if (idx >= 0) list[idx] = updated else list.add(updated)
+        }
+
+        private fun removeArtist(artist: ArtistEntity) {
+            artists.remove(artist.id)
+            artistsByNormalizedName[LocalMusicIdentity.normalize(artist.name)]?.removeAll { it.id == artist.id }
+        }
+
+        private fun putAlbum(previous: AlbumEntity?, updated: AlbumEntity) {
+            if (previous != null && previous.title != updated.title) {
+                albumsByNormalizedTitle[LocalMusicIdentity.normalize(previous.title)]?.removeAll { it.id == previous.id }
+            }
+            albums[updated.id] = updated
+            val key = LocalMusicIdentity.normalize(updated.title)
+            val list = albumsByNormalizedTitle.getOrPut(key) { ArrayList(2) }
+            val idx = list.indexOfFirst { it.id == updated.id }
+            if (idx >= 0) list[idx] = updated else list.add(updated)
+        }
+
+        private fun removeAlbum(album: AlbumEntity) {
+            albums.remove(album.id)
+            albumsByNormalizedTitle[LocalMusicIdentity.normalize(album.title)]?.removeAll { it.id == album.id }
+            albumArtists.remove(album.id)
+            albumArtistIdLists.remove(album.id)
+        }
+
         fun resolveArtist(name: String, remoteId: String?, thumbnailUrl: String?): String {
-            val candidates = artists.values.filter { sameName(it.name, name) }
+            val normalizedName = LocalMusicIdentity.normalize(name)
+            val candidates = artistsByNormalizedName[normalizedName]?.toList().orEmpty()
             val remote = candidates.filter { !it.isLocal && it.isYouTubeArtist }.singleOrNull()
             val id = remoteId ?: remote?.id ?: candidates.firstOrNull { it.isLocal }?.id
-                ?: "LOCAL_ARTIST_${stableHash(LocalMusicIdentity.normalize(name))}"
+                ?: "LOCAL_ARTIST_${stableHash(normalizedName)}"
             val existing = artists[id]
             val entity = existing?.copy(thumbnailUrl = existing.thumbnailUrl ?: thumbnailUrl)
                 ?: ArtistEntity(id = id, name = name, thumbnailUrl = thumbnailUrl, isLocal = remoteId == null && remote == null)
-            database.deleteLocalMusicAlias(id, "artist")
-            database.upsert(entity)
-            artists[id] = entity
-            candidates.filter { it.isLocal && it.id != id }.forEach { obsolete ->
-                database.mergeLocalArtist(obsolete.id, id)
-                artists.remove(obsolete.id)
+            val obsoleteLocals = candidates.filter { it.isLocal && it.id != id }
+            if (existing != entity || obsoleteLocals.isNotEmpty()) {
+                database.deleteLocalMusicAlias(id, "artist")
+                database.upsert(entity)
+                putArtist(existing, entity)
+                obsoleteLocals.forEach { obsolete ->
+                    database.mergeLocalArtist(obsolete.id, id)
+                    removeArtist(obsolete)
+                }
+                val refreshed = database.getArtistById(id) ?: entity
+                putArtist(entity, refreshed)
+                hasChanges = true
             }
-            artists[id] = database.getArtistById(id) ?: entity
             return id
         }
 
@@ -331,14 +446,17 @@ class LocalSongScanner @Inject constructor(
             val title = requireNotNull(first.albumName)
             val names = albumArtistNames(first).map(LocalMusicIdentity::normalize).toSet()
             val year = tracks.mapNotNull(LocalTrackRecord::year).firstOrNull()
-            val candidates = albums.values.filter { album ->
-                sameName(album.title, title) && (year == null || album.year == null || year == album.year) && albumArtists[album.id] == names
-            }
+            val normalizedTitle = LocalMusicIdentity.normalize(title)
+            val candidates =
+                albumsByNormalizedTitle[normalizedTitle]
+                    ?.filter { album ->
+                        (year == null || album.year == null || year == album.year) && albumArtists[album.id] == names
+                    }.orEmpty()
             val remote = candidates.filter { !it.isLocal }.singleOrNull()
             val remoteId = tracks.mapNotNull(LocalTrackRecord::remoteAlbumId).distinct().singleOrNull()
             val local = candidates.firstOrNull { it.isLocal && it.id in previousIds } ?: candidates.firstOrNull { it.isLocal }
             val id = remoteId ?: remote?.id ?: local?.id ?: "LOCAL_ALBUM_${stableHash(albumKey(first))}"
-            val existing = database.albumEntity(id)
+            val existing = albums[id] ?: database.albumEntity(id)
             val localAlbum = existing?.isLocal ?: (remoteId == null && remote == null)
             val thumbnail = tracks.firstNotNullOfOrNull { it.thumbnailUrl }
                 ?: tracks.firstNotNullOfOrNull { it.mediaStoreThumbnailUrl }
@@ -360,19 +478,38 @@ class LocalSongScanner @Inject constructor(
                 duration = duration,
                 isLocal = localAlbum,
             )
-            database.deleteLocalMusicAlias(id, "album")
-            database.upsert(entity)
-            if (localAlbum || existing == null || database.albumArtistEntities(id).isEmpty()) {
-                if (localAlbum) database.deleteAlbumArtistMapsByAlbumIds(listOf(id))
-                artistIds.forEachIndexed { index, artistId -> database.insert(AlbumArtistMap(albumId = id, artistId = artistId, order = index)) }
+            val obsoleteLocals = candidates.filter { it.isLocal && it.id != id }
+            val existingArtistIds = albumArtistIdLists[id]
+            val needsArtistMaps =
+                if (localAlbum) {
+                    existingArtistIds != artistIds
+                } else {
+                    existing == null || existingArtistIds.isNullOrEmpty()
+                }
+            if (existing != entity || needsArtistMaps || obsoleteLocals.isNotEmpty()) {
+                database.deleteLocalMusicAlias(id, "album")
+                database.upsert(entity)
+                if (needsArtistMaps) {
+                    if (localAlbum) database.deleteAlbumArtistMapsByAlbumIds(listOf(id))
+                    artistIds.forEachIndexed { index, artistId ->
+                        database.insert(AlbumArtistMap(albumId = id, artistId = artistId, order = index))
+                    }
+                    albumArtistIdLists[id] = artistIds
+                }
+                obsoleteLocals.forEach { obsolete ->
+                    database.mergeLocalAlbum(obsolete.id, id)
+                    removeAlbum(obsolete)
+                }
+                val refreshed = database.albumEntity(id) ?: entity
+                putAlbum(existing, refreshed)
+                albumArtists[id] =
+                    if (needsArtistMaps || obsoleteLocals.isNotEmpty()) {
+                        database.albumArtistEntities(id).map { LocalMusicIdentity.normalize(it.name) }.toSet()
+                    } else {
+                        albumArtists[id] ?: emptySet()
+                    }
+                hasChanges = true
             }
-            candidates.filter { it.isLocal && it.id != id }.forEach { obsolete ->
-                database.mergeLocalAlbum(obsolete.id, id)
-                albums.remove(obsolete.id)
-                albumArtists.remove(obsolete.id)
-            }
-            albums[id] = database.albumEntity(id) ?: entity
-            albumArtists[id] = database.albumArtistEntities(id).map { LocalMusicIdentity.normalize(it.name) }.toSet()
             return id
         }
     }
@@ -391,7 +528,10 @@ class LocalSongScanner @Inject constructor(
             song.dateModified == track.dateModified && format.contentLength == track.sizeBytes
 
     @Suppress("DEPRECATION")
-    private suspend fun queryTracks(scanConfig: LocalSongScanConfig): List<LocalTrackRecord> {
+    private suspend fun queryTracks(
+        scanConfig: LocalSongScanConfig,
+        preloadedById: Map<String, moe.rukamori.archivetune.db.DatabaseDao.LocalSongPreloadRow>,
+    ): List<LocalTrackRecord> {
         val included = scanConfig.sanitizedIncludedFolders.map { it.lowercase(Locale.ROOT) }.toSet()
         val excluded = scanConfig.sanitizedExcludedFolders.map { it.lowercase(Locale.ROOT) }.toSet()
         val projection = buildList {
@@ -472,7 +612,7 @@ class LocalSongScanner @Inject constructor(
             }
         }
         return candidates.mapConcurrently(FileScanParallelism) { candidate ->
-            readMediaStoreTrack(candidate, minimumDuration, unknownTitle, unknownArtist, lyricsExtractor)
+            readMediaStoreTrack(candidate, minimumDuration, unknownTitle, unknownArtist, lyricsExtractor, preloadedById[candidate.id])
         }.filterNotNull()
     }
 
@@ -482,7 +622,43 @@ class LocalSongScanner @Inject constructor(
         unknownTitle: String,
         unknownArtist: String,
         lyricsExtractor: EmbeddedLyricsExtractor,
+        preloaded: moe.rukamori.archivetune.db.DatabaseDao.LocalSongPreloadRow?,
     ): LocalTrackRecord? {
+        val candidateDateModified =
+            candidate.dateModifiedSeconds.takeIf { it > 0L }
+                ?.let { LocalDateTime.ofInstant(Instant.ofEpochSecond(it), ZoneId.systemDefault()) }
+        if (
+            preloaded != null &&
+            candidateDateModified != null &&
+            preloaded.dateModified == candidateDateModified &&
+            preloaded.contentLength == candidate.sizeBytes
+        ) {
+            val duration = preloaded.duration.takeIf { it > 0 } ?: candidate.durationSeconds
+            if (duration < minimumDuration) return null
+            val album = preloaded.albumName ?: candidate.album
+            val encodedTrack = candidate.encodedTrack
+            return LocalTrackRecord(
+                id = candidate.id,
+                title = preloaded.title.ifBlank {
+                    candidate.title ?: candidate.displayName?.substringBeforeLast('.')?.takeIf(String::isNotBlank) ?: unknownTitle
+                },
+                artists = candidate.artist?.let(::splitArtistNames).orEmpty().ifEmpty { listOf(unknownArtist) },
+                albumName = album,
+                albumArtist = preloaded.albumArtist ?: candidate.albumArtist,
+                trackNumber = preloaded.trackNumber ?: encodedTrack?.rem(1000)?.takeIf { it > 0 },
+                discNumber = preloaded.discNumber ?: encodedTrack?.div(1000)?.takeIf { it > 0 },
+                durationSeconds = duration,
+                year = preloaded.year ?: candidate.year,
+                dateModified = candidateDateModified,
+                sizeBytes = candidate.sizeBytes,
+                mimeType = candidate.mimeType,
+                thumbnailUrl = preloaded.thumbnailUrl?.takeUnless { it.startsWith("content://media/") },
+                mediaStoreThumbnailUrl = candidate.albumId?.takeIf { album != null }
+                    ?.let { ContentUris.withAppendedId(AlbumArtUri, it).toString() },
+                embeddedLyrics = null,
+                skippedMediaRead = true,
+            )
+        }
         val metadata = metadataReader.read(candidate.uri, candidate.dateModifiedSeconds, candidate.sizeBytes)
         val duration = metadata.durationSeconds ?: candidate.durationSeconds
         if (duration < minimumDuration) return null
@@ -500,8 +676,7 @@ class LocalSongScanner @Inject constructor(
             discNumber = metadata.discNumber ?: encodedTrack?.div(1000)?.takeIf { it > 0 },
             durationSeconds = duration,
             year = metadata.year ?: candidate.year,
-            dateModified = candidate.dateModifiedSeconds.takeIf { it > 0L }
-                ?.let { LocalDateTime.ofInstant(Instant.ofEpochSecond(it), ZoneId.systemDefault()) },
+            dateModified = candidateDateModified,
             sizeBytes = candidate.sizeBytes,
             mimeType = candidate.mimeType,
             thumbnailUrl = metadata.thumbnailUrl,
@@ -620,7 +795,11 @@ class LocalSongScanner @Inject constructor(
     private fun android.database.Cursor.getStringOrNull(columnIndex: Int): String? =
         if (columnIndex >= 0 && !isNull(columnIndex)) getString(columnIndex) else null
 
-    private data class EnrichedTracks(val tracks: List<LocalTrackRecord>, val lookupFailed: Boolean)
+    private data class EnrichedTracks(
+        val tracks: List<LocalTrackRecord>,
+        val lookupFailed: Boolean,
+        val performedNetworkLookup: Boolean = false,
+    )
 
     private data class EnrichmentPlan(
         val track: LocalTrackRecord,
@@ -667,6 +846,7 @@ class LocalSongScanner @Inject constructor(
         val matchedArtistName: String? = null,
         val artistThumbnailUrl: String? = null,
         val remoteAlbumId: String? = null,
+        val skippedMediaRead: Boolean = false,
     )
 
     private companion object {

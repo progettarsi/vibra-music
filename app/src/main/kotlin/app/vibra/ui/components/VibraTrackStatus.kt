@@ -29,28 +29,90 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.offline.Download
 import app.vibra.ui.theme.VibraIcons
 import app.vibra.ui.theme.VibraNoir
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import moe.rukamori.archivetune.R
+import moe.rukamori.archivetune.playback.DownloadUtil
+import moe.rukamori.archivetune.ui.utils.HeaderDownloadState
+import moe.rukamori.archivetune.ui.utils.headerDownloadState
+import moe.rukamori.archivetune.utils.isLocalMediaId
 
 /**
  * Root-collected reactive store of liked track IDs and ExoPlayer download states.
  *
+ * Accepts either `State<Map<String, Int>>` (from `DownloadUtil.downloadStates`, preferred so
+ * byte progress ticks never invalidate rows) or `State<Map<String, Download>>`.
  * Rows read status through `derivedStateOf` keyed by `songId`, so only the specific row whose
  * liked or download state actually flipped recomposes.
  */
 @Stable
 class VibraTrackStatusStore(
     private val likedSongIdsState: State<Set<String>>,
-    private val downloadsState: State<Map<String, Download>>,
+    private val downloadsState: State<Map<String, Any>>,
 ) {
     fun isLiked(songId: String): Boolean = songId in likedSongIdsState.value
 
-    fun downloadState(songId: String): Int? = downloadsState.value[songId]?.state
+    fun downloadState(songId: String): Int? =
+        when (val entry = downloadsState.value[songId]) {
+            is Int -> entry
+            is Download -> entry.state
+            else -> null
+        }
 }
 
 val LocalVibraTrackStatus = staticCompositionLocalOf<VibraTrackStatusStore?> { null }
+
+/**
+ * Observes [HeaderDownloadState] for [songIds] off the Main Thread, pre-computing distinct
+ * non-local track IDs once per list change and suppressing recompositions whenever unrelated
+ * downloads emit progress ticks.
+ */
+@Composable
+fun rememberHeaderDownloadState(
+    downloadUtil: DownloadUtil,
+    songIds: List<String>,
+): HeaderDownloadState {
+    val distinctNonLocalIds =
+        remember(songIds) {
+            songIds.asSequence().filterNot { it.isLocalMediaId() }.distinct().toList()
+        }
+    val initial =
+        remember(downloadUtil, distinctNonLocalIds) {
+            val currentDownloads = downloadUtil.downloads.value
+            if (distinctNonLocalIds.isEmpty() || currentDownloads.isEmpty()) {
+                HeaderDownloadState.None
+            } else {
+                headerDownloadState(distinctNonLocalIds, currentDownloads)
+            }
+        }
+    val stateFlow =
+        remember(downloadUtil, distinctNonLocalIds) {
+            if (distinctNonLocalIds.isEmpty()) {
+                null
+            } else {
+                downloadUtil.downloads
+                    .map { downloads ->
+                        if (downloads.isEmpty()) {
+                            HeaderDownloadState.None
+                        } else {
+                            headerDownloadState(distinctNonLocalIds, downloads)
+                        }
+                    }.flowOn(Dispatchers.Default)
+                    .distinctUntilChanged()
+            }
+        }
+    return if (stateFlow != null) {
+        stateFlow.collectAsStateWithLifecycle(initialValue = initial).value
+    } else {
+        HeaderDownloadState.None
+    }
+}
 
 /**
  * Track subtitle line displaying an optional tightly grouped cluster of status badges

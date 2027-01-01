@@ -9,6 +9,7 @@ package moe.rukamori.archivetune.localmedia
 
 import android.content.Context
 import android.media.MediaScannerConnection
+import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -29,16 +30,49 @@ import timber.log.Timber
 class LocalMediaIndexer @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
-    suspend fun indexMissingAudio() {
+    private val prefs by lazy {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    @Volatile
+    private var lastWalkedVersion: String? = null
+
+    // Vibra: skip synchronous full external-storage walk on automatic screen-open scans unless
+    // explicitly requested or MediaStore version/generation changed since the last walk.
+    suspend fun indexMissingAudio(forceFullWalk: Boolean = false) {
         withContext(Dispatchers.IO) {
+            val currentVersion = currentMediaStoreVersion()
+            val knownVersion = lastWalkedVersion ?: prefs.getString(KEY_LAST_VERSION, null).also { lastWalkedVersion = it }
+            if (!forceFullWalk && currentVersion != null && currentVersion == knownVersion) {
+                return@withContext
+            }
             val indexed = indexedPaths()
             val missing = findAudioFiles().filter { it.absolutePath !in indexed }.map(File::getAbsolutePath)
-            if (missing.isEmpty()) return@withContext
-            currentCoroutineContext().ensureActive()
-            val failed = scan(missing)
-            if (failed > 0) Timber.tag(LogTag).w("MediaStore did not index %d of %d audio files", failed, missing.size)
+            if (missing.isNotEmpty()) {
+                currentCoroutineContext().ensureActive()
+                val failed = scan(missing)
+                if (failed > 0) Timber.tag(LogTag).w("MediaStore did not index %d of %d audio files", failed, missing.size)
+            }
+            val updatedVersion = currentMediaStoreVersion() ?: currentVersion
+            if (updatedVersion != null) {
+                lastWalkedVersion = updatedVersion
+                prefs.edit().putString(KEY_LAST_VERSION, updatedVersion).apply()
+            }
         }
     }
+
+    @Suppress("DEPRECATION")
+    private fun currentMediaStoreVersion(): String? =
+        runCatching {
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
+                    "${MediaStore.getVersion(context, MediaStore.VOLUME_EXTERNAL)}:${MediaStore.getGeneration(context, MediaStore.VOLUME_EXTERNAL)}"
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                    MediaStore.getVersion(context, MediaStore.VOLUME_EXTERNAL)
+                else ->
+                    MediaStore.getVersion(context)
+            }
+        }.getOrNull()
 
     @Suppress("DEPRECATION")
     private suspend fun indexedPaths(): Set<String> {
@@ -94,6 +128,8 @@ class LocalMediaIndexer @Inject constructor(
     private companion object {
         const val LogTag = "LocalMediaIndexer"
         const val NoMediaFileName = ".nomedia"
+        const val PREFS_NAME = "local_media_indexer"
+        const val KEY_LAST_VERSION = "last_walked_mediastore_version"
         val IndexableExtensions = setOf("aac", "amr", "flac", "m4a", "m4b", "mp3", "oga", "ogg", "opus", "wav", "3ga")
     }
 }

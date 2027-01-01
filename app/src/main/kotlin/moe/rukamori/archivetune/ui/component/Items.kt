@@ -110,8 +110,10 @@ import coil3.request.allowHardware
 import coil3.toBitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.LocalDatabase
@@ -593,24 +595,25 @@ fun AlbumListItem(
         }
 
         LaunchedEffect(songs) {
-            if (songs.isEmpty()) return@LaunchedEffect
-            downloadUtil.downloads.collect { downloads ->
-                downloadState =
+            if (songs.isEmpty()) {
+                downloadState = Download.STATE_STOPPED
+                return@LaunchedEffect
+            }
+            val songIds = songs.map { it.id }
+            downloadUtil.downloadStates
+                .map { states ->
                     when {
-                        songs.all { downloads[it.id]?.state == STATE_COMPLETED } -> STATE_COMPLETED
+                        songIds.all { states[it] == STATE_COMPLETED } -> STATE_COMPLETED
 
-                        songs.all {
-                            downloads[it.id]?.state in
-                                listOf(
-                                    STATE_QUEUED,
-                                    STATE_DOWNLOADING,
-                                    STATE_COMPLETED,
-                                )
+                        songIds.all {
+                            val state = states[it]
+                            state == STATE_QUEUED || state == STATE_DOWNLOADING || state == STATE_COMPLETED
                         } -> STATE_DOWNLOADING
 
                         else -> Download.STATE_STOPPED
                     }
-            }
+                }.distinctUntilChanged()
+                .collect { downloadState = it }
         }
 
         if (showLikedIcon && album.album.bookmarkedAt != null) {
@@ -664,24 +667,25 @@ fun AlbumGridItem(
         var downloadState by remember { mutableStateOf(Download.STATE_STOPPED) }
 
         LaunchedEffect(songs) {
-            if (songs.isEmpty()) return@LaunchedEffect
-            downloadUtil.downloads.collect { downloads ->
-                downloadState =
+            if (songs.isEmpty()) {
+                downloadState = Download.STATE_STOPPED
+                return@LaunchedEffect
+            }
+            val songIds = songs.map { it.id }
+            downloadUtil.downloadStates
+                .map { states ->
                     when {
-                        songs.all { downloads[it.id]?.state == STATE_COMPLETED } -> STATE_COMPLETED
+                        songIds.all { states[it] == STATE_COMPLETED } -> STATE_COMPLETED
 
-                        songs.all {
-                            downloads[it.id]?.state in
-                                listOf(
-                                    STATE_QUEUED,
-                                    STATE_DOWNLOADING,
-                                    STATE_COMPLETED,
-                                )
+                        songIds.all {
+                            val state = states[it]
+                            state == STATE_QUEUED || state == STATE_DOWNLOADING || state == STATE_COMPLETED
                         } -> STATE_DOWNLOADING
 
                         else -> Download.STATE_STOPPED
                     }
-            }
+                }.distinctUntilChanged()
+                .collect { downloadState = it }
         }
 
         if (album.album.bookmarkedAt != null) {

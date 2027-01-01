@@ -7,6 +7,7 @@ package app.vibra.update
 
 import app.vibra.power.PowerSave
 import app.vibra.power.PowerSaveLevel
+import app.vibra.startup.StartupWork
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -229,6 +230,7 @@ object VibraUpdates {
         watchJob =
             scope.launch {
                 while (true) {
+                    val isInitialCheck = lastCheckAt == null
                     val wait = lastCheckAt?.let { CheckInterval - (SystemClock.elapsedRealtime() - it) } ?: 0L
                     // Battery saver at its maximum: the check on opening the app stays, the
                     // periodic re-checks while it is open don't.
@@ -238,9 +240,20 @@ object VibraUpdates {
                         delay(wait)
                         continue
                     }
-                    lastCheckAt = SystemClock.elapsedRealtime()
-                    // Not tied to the foreground: a download goes on when the user leaves.
-                    if (checkJob?.isActive != true) checkJob = scope.launch { check() }
+                    if (isInitialCheck) {
+                        // Vibra: defer the first automatic foreground update check until after Home paints.
+                        StartupWork.optional("update_check") {
+                            if (foreground && lastCheckAt == null && checkJob?.isActive != true) {
+                                lastCheckAt = SystemClock.elapsedRealtime()
+                                checkJob = scope.launch { check() }
+                            }
+                        }
+                        if (lastCheckAt == null) break
+                    } else {
+                        lastCheckAt = SystemClock.elapsedRealtime()
+                        // Not tied to the foreground: a download goes on when the user leaves.
+                        if (checkJob?.isActive != true) checkJob = scope.launch { check() }
+                    }
                     if (saving) break
                 }
             }

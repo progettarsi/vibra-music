@@ -107,24 +107,31 @@ fun VibraArtwork(
 ) {
     val context = LocalPlatformContext.current
     val previous = retainedPainter?.value
-    // Track previous URL strictly within the same entityKey so async artwork upgrades for the
-    // SAME entity (e.g. YTM -> Apple HD) keep the old bitmap cached in Coil as placeholder with
-    // zero blank flash, while switching to a DIFFERENT entity (e.g. MACE -> thasup) NEVER leaks
-    // the previous entity's image into the new slot.
-    var lastStableUrl by remember(entityKey) { mutableStateOf<String?>(null) }
-    var lastStableSizePx by remember(entityKey) { mutableStateOf<Int?>(null) }
+    // Track previous URL strictly within the same entityKey in a plain non-State holder so
+    // post-load onSuccess never triggers a second recomposition, while async artwork upgrades for
+    // the SAME entity (e.g. YTM -> Apple HD) still keep the old bitmap cached in Coil as
+    // placeholder with zero blank flash and switching entities NEVER leaks the previous image.
+    val lastStable = remember(entityKey) { LastStableArtwork() }
     val effectivePlaceholderUrl =
-        placeholderUrl ?: lastStableUrl?.takeIf { it != url && !url.isNullOrBlank() }
+        placeholderUrl ?: lastStable.url?.takeIf { it != url && !url.isNullOrBlank() }
     val effectivePlaceholderSizePx =
-        placeholderSizePx ?: if (effectivePlaceholderUrl != null) lastStableSizePx ?: sizePx else null
+        placeholderSizePx ?: if (effectivePlaceholderUrl != null) lastStable.sizePx ?: sizePx else null
     val transferPainter = LocalPageFlight.current?.let { remember(entityKey, url, sizePx) { mutableStateOf<Painter?>(previous) } }
     var failed by remember(entityKey, url, sizePx) { mutableStateOf(false) }
+    val expansionArtwork =
+        remember(participateInExpansionFlight, url, shape, sizePx, containerColor, contentDescription, transferPainter) {
+            if (participateInExpansionFlight && url != null) {
+                ExpansionArtworkContent(url, shape, sizePx, containerColor, contentDescription, transferPainter)
+            } else {
+                null
+            }
+        }
     val expansionMod =
         if (participateInExpansionFlight) {
             Modifier.expansionElement(
                 url,
                 "artwork",
-                url?.let { ExpansionArtworkContent(it, shape, sizePx, containerColor, contentDescription, transferPainter) },
+                expansionArtwork,
                 primary = primaryArtwork,
             )
         } else {
@@ -205,8 +212,8 @@ fun VibraArtwork(
                     error = previous,
                     onError = { failed = true },
                     onSuccess = { result ->
-                        lastStableUrl = url
-                        lastStableSizePx = sizePx
+                        lastStable.url = url
+                        lastStable.sizePx = sizePx
                         transferPainter?.value = result.painter
                         if (retainedPainter != null) retainedPainter.value = result.painter
                         onLoaded?.invoke()
@@ -216,6 +223,12 @@ fun VibraArtwork(
             }
         }
     }
+}
+
+/** Non-State holder avoiding post-load recomposition on Coil onSuccess. */
+private class LastStableArtwork {
+    var url: String? = null
+    var sizePx: Int? = null
 }
 
 /** Decode size of cookie-sized covers (mini-player, dock). */

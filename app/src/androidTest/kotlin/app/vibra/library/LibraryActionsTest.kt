@@ -29,6 +29,7 @@ import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.db.PLAYLIST_OUTBOX_MIGRATION
 import moe.rukamori.archivetune.db.entities.PlaylistEntity
 import moe.rukamori.archivetune.db.entities.PlaylistSongMap
+import moe.rukamori.archivetune.db.entities.AlbumArtistMap
 import moe.rukamori.archivetune.db.entities.AlbumEntity
 import moe.rukamori.archivetune.db.entities.ArtistEntity
 import moe.rukamori.archivetune.db.entities.PodcastEntity
@@ -221,6 +222,77 @@ class LibraryActionsTest {
         actions.retryPlaylist(local, actions.observePlaylistSync(local).first()!!.editId).getOrThrow()
         assertTrue(actions.drain(remote))
         assertEquals(1, remote.createCalls)
+    }
+
+    @Test
+    fun largeLocalPlaylistKeepsOrderAndRepairsPositionsAcrossRoomBatches() = roomTest { db, actions ->
+        val playlist = PlaylistEntity(name = "Batch")
+        val ids = List(1_021) { "song-$it" }
+        db.withTransaction {
+            insert(playlist)
+            ids.forEach { insert(SongEntity(id = it, title = it)) }
+            insert(PlaylistSongMap(playlistId = playlist.id, songId = ids.last(), position = 12))
+        }
+        val incoming = ids.dropLast(1) + ids[900] + ids.last()
+        assertEquals(ids.dropLast(1), actions.addPlaylistSongs(playlist.id, incoming).getOrThrow())
+        val afterAdd = db.playlistEntries(playlist.id)
+        assertEquals(ids, afterAdd.map { it.songId })
+        assertEquals(ids.indices.toList(), afterAdd.map { it.position })
+        actions.addPlaylistSongs(playlist.id, listOf(ids[900], ids[900]), allowDuplicates = true).getOrThrow()
+        val withDuplicates = db.playlistEntries(playlist.id)
+        assertEquals(listOf(ids[900], ids[900]) + ids, withDuplicates.map { it.songId })
+        assertEquals(afterAdd.map { it.id }, withDuplicates.drop(2).map { it.id })
+        assertTrue(actions.addPlaylistSongs(playlist.id, listOf("missing")).isFailure)
+        assertEquals(withDuplicates, db.playlistEntries(playlist.id))
+        actions.removePlaylistSongs(playlist.id, songIds = ids.drop(1).toSet()).getOrThrow()
+        assertEquals(listOf(ids.first()), db.playlistEntries(playlist.id).map { it.songId })
+    }
+
+    @Test
+    fun mixedPlaylistSkipsLocalEditsAndKeepsExactRemoteOccurrenceIds() = roomTest { db, actions ->
+        val playlist = PlaylistEntity(name = "Mixed", browseId = "remote")
+        db.insert(playlist)
+        db.insert(SongEntity(id = "file", title = "File", isLocal = true))
+        db.insert(SongEntity(id = "track", title = "Track"))
+        actions.addPlaylistSongs(playlist.id, listOf("file", "track", "track"), allowDuplicates = true).getOrThrow()
+        val entries = db.playlistEntries(playlist.id)
+        assertEquals(entries.drop(1).map { it.id }, db.playlistEdits(playlist.id).map { it.entryId })
+        actions.removePlaylistSongs(playlist.id, entryIds = setOf(entries[0].id, entries[2].id)).getOrThrow()
+        assertEquals(entries[2].id, db.playlistEdits(playlist.id).last().entryId)
+        assertTrue(db.playlistEdits(playlist.id).none { it.videoId == "file" })
+        assertEquals(entries[1].id, db.playlistEntries(playlist.id).single().id)
+    }
+
+    @Test
+    fun reconciliationRespectsNormalizedNamesAmbiguityAndUnknownYears() = roomTest { db, _ ->
+        db.insertArtistEntity(ArtistEntity("local", "  ＡrtiSt   Name ", isLocal = true))
+        db.insertArtistEntity(ArtistEntity("UC-a", "Artist Name"))
+        db.insertArtistEntity(ArtistEntity("UC-b", "ARTIST NAME"))
+        db.reconcileLocalArtist("UC-a")
+        assertNotNull(db.getArtistById("local"))
+        db.updateArtistEntity(ArtistEntity("UC-b", "Other"))
+        db.insertArtistEntity(ArtistEntity("non-channel", "Artist Name"))
+        db.reconcileLocalArtist("UC-a")
+        assertEquals(null, db.getArtistById("local"))
+
+        fun album(id: String, year: Int?, local: Boolean, artist: String = "UC-a") {
+            db.insert(AlbumEntity(id = id, title = if (local) "  Ａlbum " else "album",
+                year = year, songCount = 1, duration = 1, isLocal = local))
+            db.insert(AlbumArtistMap(id, artist, 0))
+        }
+        album("target", 2024, false)
+        album("other", null, false)
+        album("local-album", null, true)
+        album("other-year", 2023, true)
+        album("other-artist", 2024, true, "UC-b")
+        db.reconcileLocalAlbum("target")
+        assertNotNull(db.albumEntity("local-album"))
+        db.updateAlbumEntity(requireNotNull(db.albumEntity("other")).copy(year = 2022))
+        db.reconcileLocalAlbum("target")
+        assertEquals(null, db.albumEntity("local-album"))
+        assertEquals(2024, db.albumEntity("target")?.year)
+        assertNotNull(db.albumEntity("other-year"))
+        assertNotNull(db.albumEntity("other-artist"))
     }
 
     @Test

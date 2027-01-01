@@ -24,6 +24,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -268,6 +269,9 @@ class HomeViewModel
 
         private val chipLoadGeneration = AtomicLong(0L)
         private val refreshGeneration = AtomicLong(0L)
+        private val homePublishLock = Any()
+        private val aiFilterRefreshScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+        @Volatile private var freshPublishedKey: String? = null
         @Volatile private var activeHomeContext: String? = null
         @Volatile private var activeHomeCookie: String? = null
         @Volatile private var refreshStartedAtMs: Long = 0L
@@ -874,16 +878,48 @@ class HomeViewModel
 
         private fun isCurrentHome(key: String?): Boolean = key == null || key == activeHomeContext
 
+        private data class RestoreHomeInputs(
+            val snapshot: app.vibra.home.HomeSnapshot,
+            val prefs: androidx.datastore.preferences.core.Preferences,
+            val blocked: Set<String>,
+            val policy: moe.rukamori.archivetune.aicontentfilter.AiContentFilterPolicy,
+        )
+
+        private fun scheduleDeferredAiFilterRefresh() {
+            if (!aiFilterRefreshScheduled.compareAndSet(false, true)) return
+            viewModelScope.launch(Dispatchers.IO) {
+                app.vibra.startup.StartupWork.optional("ai_content_filter_refresh") {
+                    runCatching { loadAiContentFilterPolicy(refresh = true) }
+                }
+            }
+        }
+
         private suspend fun restoreHome(key: String) {
             if (!app.vibra.startup.StartupOptions.cache) return
             val allowExpired = !networkStateMonitor.isCurrentlyOnline()
-            val snapshot =
+            val inputs =
                 app.vibra.startup.StartupWork.trace("home_cache") {
-                    snapshots.read(key, allowExpired = allowExpired)
+                    coroutineScope {
+                        val snapshotDeferred = async(Dispatchers.IO) { snapshots.read(key, allowExpired = allowExpired) }
+                        val prefsDeferred = async(Dispatchers.IO) { context.dataStore.data.first() }
+                        val blockedDeferred = async(Dispatchers.IO) { database.getBlockedArtistIds().toSet() }
+                        val policyDeferred = async(Dispatchers.IO) { loadAiContentFilterPolicy(refresh = false) }
+                        val snapshot = snapshotDeferred.await()
+                        if (snapshot == null) {
+                            prefsDeferred.cancel()
+                            blockedDeferred.cancel()
+                            policyDeferred.cancel()
+                            return@coroutineScope null
+                        }
+                        RestoreHomeInputs(
+                            snapshot = snapshot,
+                            prefs = prefsDeferred.await(),
+                            blocked = blockedDeferred.await(),
+                            policy = policyDeferred.await(),
+                        )
+                    }
                 } ?: return
-            val prefs = context.dataStore.data.first()
-            val blocked = database.getBlockedArtistIds().toSet()
-            val policy = loadAiContentFilterPolicy(refresh = false)
+            val (snapshot, prefs, blocked, policy) = inputs
             fun List<YTItem>.filtered() = filterAiContent(
                 filterExplicit(prefs[HideExplicitKey] ?: false).filterVideo(prefs[HideVideoKey] ?: false)
                     .filterBlockedArtists(blocked), policy)
@@ -892,15 +928,31 @@ class HomeViewModel
                 val visibleIds = items.mapTo(mutableSetOf(), YTItem::id)
                 section.copy(items = items, featuredCards = section.featuredCards.map { card -> card.copy(itemIds = card.itemIds.filter(visibleIds::contains)) })
             }.filter { it.hasVisibleContent() }) }.extractQuickPicks().first
-            val picks = if (quickPicksMode.first() == QuickPicks.QUICK_PICKS) snapshot.picks().filtered() else emptyList()
-            if (!isCurrentHome(key)) return
-            if (page.sections.isNotEmpty() || picks.isNotEmpty()) {
-                _showingCachedHome.value = true
-                // No preview fetch or pagination is started for a cached page.
-                val prepared = prepareCommunityHomePageUseCase(page, allowStructuralFallback = true)
-                homePage.value = prepared.homePage
-                communitySection.value = prepared.communitySection
-                if (picks.isNotEmpty()) remoteQuickPicks.value = cachedQuickPicks.mark(HomePage.Section("", null, null, null, picks))
+            val picks =
+                if (prefs[QuickPicksKey].toEnum(QuickPicks.QUICK_PICKS) == QuickPicks.QUICK_PICKS) {
+                    snapshot.picks().filtered()
+                } else {
+                    emptyList()
+                }
+            if (page.sections.isEmpty() && picks.isEmpty()) return
+            val prepared = prepareCommunityHomePageUseCase(page, allowStructuralFallback = true)
+            val published =
+                synchronized(homePublishLock) {
+                    // Never overwrite a fresh network page if overlapping load() already won the race.
+                    if (!isCurrentHome(key) || freshPublishedKey == key || (homePage.value != null && !_showingCachedHome.value)) {
+                        false
+                    } else {
+                        _showingCachedHome.value = true
+                        // No preview fetch or pagination is started for a cached page.
+                        homePage.value = prepared.homePage
+                        communitySection.value = prepared.communitySection
+                        if (picks.isNotEmpty() && cachedQuickPicks.fresh(remoteQuickPicks.value) == null) {
+                            remoteQuickPicks.value = cachedQuickPicks.mark(HomePage.Section("", null, null, null, picks))
+                        }
+                        true
+                    }
+                }
+            if (published) {
                 updateAllYtItems()
                 app.vibra.startup.StartupWork.mark("home_cache_restored")
             }
@@ -917,7 +969,15 @@ class HomeViewModel
             loadError.value = null
 
             try {
-                val initialPolicy = if (app.vibra.startup.StartupOptions.progressive) null else loadAiContentFilterPolicy()
+                // Vibra: read cached AI filter policy off the critical path (0 network wait) and
+                // defer any stale refresh until after Home is visible.
+                scheduleDeferredAiFilterRefresh()
+                val initialPolicy =
+                    if (app.vibra.startup.StartupOptions.progressive) {
+                        null
+                    } else {
+                        loadAiContentFilterPolicy(refresh = false)
+                    }
                 var pageToCache: HomePage? = null
                 supervisorScope {
                     val hideExplicit = context.dataStore.get(HideExplicitKey, false)
@@ -991,11 +1051,14 @@ class HomeViewModel
                         val (aiContentFilterPolicy, page) =
                             try {
                                 withTimeout(remoteTimeoutMs) {
-                                    val policy = initialPolicy ?: loadAiContentFilterPolicy()
+                                    val policyDeferred =
+                                        async(Dispatchers.IO) {
+                                            initialPolicy ?: loadAiContentFilterPolicy(refresh = false)
+                                        }
                                     ensureVisitorData()
                                     val remotePage =
                                         app.vibra.startup.StartupWork.trace("home_request") { YouTube.home() }.getOrThrow()
-                                    policy to remotePage
+                                    policyDeferred.await() to remotePage
                                 }
                             } catch (timeout: TimeoutCancellationException) {
                                 app.vibra.diagnostics.VibraHealthLogger.warn(
@@ -1067,10 +1130,21 @@ class HomeViewModel
                                 }
                             }
                         }
-                        applyRemoteHomePage(
-                            page = pageWithoutQuickPicks,
-                            replaceCommunitySection = true,
-                        )
+                        val freshPublished =
+                            synchronized(homePublishLock) {
+                                if (activeLoadGeneration.get() != loadGen || !isCurrentHome(requestKey)) {
+                                    false
+                                } else {
+                                    freshPublishedKey = requestKey
+                                    applyRemoteHomePage(
+                                        page = pageWithoutQuickPicks,
+                                        replaceCommunitySection = true,
+                                    )
+                                    _showingCachedHome.value = false
+                                    true
+                                }
+                            }
+                        if (!freshPublished) return@launch
                         Timber.tag("VibraHomePipeline").d(
                             "page=1 rawYtm=%d afterFilters=%d published=%d hasCont=%b anonFallback=%b",
                             page.sections.size,
@@ -1080,7 +1154,6 @@ class HomeViewModel
                             page.isAnonymousFallback,
                         )
                         updateAllYtItems()
-                        _showingCachedHome.value = false
                         lastFreshLoadAtMs = System.currentTimeMillis()
                         app.vibra.startup.StartupWork.mark("home_fresh_published")
                         pageToCache = filteredPage
@@ -1139,14 +1212,11 @@ class HomeViewModel
             }
         }
 
-        // Without a visitor id YouTube answers the home request with an empty shell. The app asks for
-        // one at start; if that happened offline, ask again here before loading the feed.
+        // Without a visitor id YouTube answers the home request with an empty shell. Share App's
+        // single-flight visitorData fetch so cold start never fires a redundant serial network call.
         private suspend fun ensureVisitorData() {
             if (!YouTube.visitorData.isNullOrBlank()) return
-            YouTube.visitorData().onSuccess { visitorData ->
-                YouTube.visitorData = visitorData
-                context.dataStore.edit { it[VisitorDataKey] = visitorData }
-            }
+            moe.rukamori.archivetune.App.fetchOrAwaitVisitorData(context)
         }
 
         private suspend fun loadSimilarRecommendations(requestKey: String? = null) {
@@ -1930,6 +2000,7 @@ class HomeViewModel
                         try {
                             val previousCookie = activeHomeCookie
                             val sameAccount = previousCookie == cookie
+                            var shouldRestoreCache = false
                             if (app.vibra.startup.StartupOptions.progressive) {
                                 val previous = activeHomeContext
                                 val preserveOfflineHome =
@@ -1951,23 +2022,24 @@ class HomeViewModel
                                         chipLoadJob?.cancel()
                                         paginationAwaitingFreshPage = false
                                         if (!sameAccount) clearAccountData()
-                                        homePage.value = null
-                                        remoteQuickPicks.value = null
-                                        similarRecommendations.value = null
-                                        updateCommunitySection(null)
-                                        selectedChip.value = null
-                                        previousHomePage.value = null
-                                        previousRemoteQuickPicks.value = null
-                                        previousCommunitySection.value = null
-                                        isInitialLoadComplete.value = false
-                                        _showingCachedHome.value = false
+                                        synchronized(homePublishLock) {
+                                            freshPublishedKey = null
+                                            homePage.value = null
+                                            remoteQuickPicks.value = null
+                                            similarRecommendations.value = null
+                                            updateCommunitySection(null)
+                                            selectedChip.value = null
+                                            previousHomePage.value = null
+                                            previousRemoteQuickPicks.value = null
+                                            previousCommunitySection.value = null
+                                            isInitialLoadComplete.value = false
+                                            _showingCachedHome.value = false
+                                        }
                                         updateAllYtItems()
+                                    } else if (previous == null) {
+                                        freshPublishedKey = null
                                     }
-                                    // The cache is optional: if it breaks, the real load below must still run.
-                                    app.vibra.home.optionalStep({ failure ->
-                                        reportException(failure)
-                                        _showingCachedHome.value = false
-                                    }) { restoreHome(key) }
+                                    shouldRestoreCache = true
                                 }
                             } else {
                                 activeHomeCookie = cookie
@@ -1986,12 +2058,34 @@ class HomeViewModel
                                     loginSyncJob = null
                                     clearAccountData()
                                     // This observer owns the first load: returning without one leaves the skeleton forever.
-                                    if (app.vibra.startup.StartupOptions.progressive) load()
+                                    if (app.vibra.startup.StartupOptions.progressive) {
+                                        supervisorScope {
+                                            if (shouldRestoreCache) {
+                                                launch {
+                                                    app.vibra.home.optionalStep({ failure ->
+                                                        reportException(failure)
+                                                        _showingCachedHome.value = false
+                                                    }) { restoreHome(key) }
+                                                }
+                                            }
+                                            load()
+                                        }
+                                    }
                                     return@collectLatest
                                 }
 
                                 val refreshGeneration = beginAccountRefresh()
                                 supervisorScope {
+                                    if (shouldRestoreCache) {
+                                        // Overlap cache restore with network load(); homePublishLock + freshPublishedKey
+                                        // ensure stale cache never overwrites a faster network response.
+                                        launch {
+                                            app.vibra.home.optionalStep({ failure ->
+                                                reportException(failure)
+                                                _showingCachedHome.value = false
+                                            }) { restoreHome(key) }
+                                        }
+                                    }
                                     launch { refreshAccountIdentity(refreshGeneration) }
                                     launch { refreshAccountPlaylistsInternal(refreshGeneration) }
                                     load()
@@ -2024,7 +2118,19 @@ class HomeViewModel
                                 loginSyncJob?.cancel()
                                 loginSyncJob = null
                                 clearAccountData()
-                                if (app.vibra.startup.StartupOptions.progressive) load()
+                                if (app.vibra.startup.StartupOptions.progressive) {
+                                    supervisorScope {
+                                        if (shouldRestoreCache) {
+                                            launch {
+                                                app.vibra.home.optionalStep({ failure ->
+                                                    reportException(failure)
+                                                    _showingCachedHome.value = false
+                                                }) { restoreHome(key) }
+                                            }
+                                        }
+                                        load()
+                                    }
+                                }
                             }
                         } catch (e: CancellationException) {
                             throw e

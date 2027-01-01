@@ -157,7 +157,13 @@ class LibraryActions internal constructor(
     }
 
     fun start(context: Context? = null) {
-        context?.let(::scheduleLibraryRecovery)
+        context?.applicationContext?.let { appContext ->
+            scope.launch(Dispatchers.IO) {
+                app.vibra.startup.StartupWork.optional("library_recovery_schedule") {
+                    scheduleLibraryRecovery(appContext)
+                }
+            }
+        }
         scope.launch {
             preferences
                 .map { it.syncAccount() }
@@ -364,25 +370,38 @@ class LibraryActions internal constructor(
                 }
             val effectiveExisting = if (wasAdopted) playlistEntries(id) else existing
             val edit = playlistEditFor(playlist, ADD)
-            val metadataById = metadata.associateBy { it.id }
+            val uniqueIds = songs.toSet()
+            val origins = loadSongOrigins(uniqueIds)
+            if (origins.size != uniqueIds.size) {
+                val metadataById = metadata.associateBy { it.id }
+                val missing = uniqueIds.filterNot(origins::containsKey)
+                missing.forEach { songId -> insert(requireNotNull(metadataById[songId])) }
+                // Read back persisted flags in case an insert was ignored or the metadata was local.
+                if (edit != null) origins.putAll(loadSongOrigins(missing))
+            }
             val firstExisting = effectiveExisting.firstOrNull()
-            val moveEdit = if (prependToTop && edit != null && firstExisting != null) playlistEditFor(playlist, MOVE) else null
-            if (prependToTop) {
-                effectiveExisting.forEachIndexed { index, entry ->
-                    val shifted = index + songs.size
-                    if (entry.position != shifted) update(entry.copy(position = shifted))
+            val moveEdit = if (prependToTop && edit != null && firstExisting != null) edit.copy(kind = MOVE) else null
+            if (prependToTop && effectiveExisting.isNotEmpty()) {
+                if (effectiveExisting.indices.all { effectiveExisting[it].position == it }) {
+                    shiftPlaylistEntries(id, songs.size)
+                } else {
+                    // Older backups may contain gaps or repeated positions. Retain the repair path.
+                    effectiveExisting.forEachIndexed { index, entry ->
+                        val shifted = index + songs.size
+                        if (entry.position != shifted) update(entry.copy(position = shifted))
+                    }
                 }
             }
-            var appendPosition = (effectiveExisting.maxOfOrNull { it.position } ?: -1) + 1
-            songs.forEachIndexed { index, songId ->
-                if (getSongById(songId) == null) insert(requireNotNull(metadataById[songId]))
-                val isLocalSong = getSongById(songId)?.song?.isLocal == true
-                val position = if (prependToTop) index else appendPosition++
-                val map = PlaylistSongMap(playlistId = id, songId = songId, position = position)
-                val entryId = insertPlaylistEntry(map).toInt()
-                val entry = map.copy(id = entryId)
+            val start = if (prependToTop) 0 else (effectiveExisting.maxOfOrNull { it.position } ?: -1) + 1
+            val entries = songs.mapIndexed { index, songId ->
+                PlaylistSongMap(playlistId = id, songId = songId, position = start + index)
+            }
+            val ids = insertPlaylistEntries(entries)
+            if (edit != null) entries.forEachIndexed { index, map ->
+                val isLocalSong = origins[map.songId] == true
+                val entry = map.copy(id = ids[index].toInt())
                 // Vibra: never crash when adding a device-local song to a fused playlist; only enqueue YTM for remote tracks.
-                if (edit != null && !isLocalSong) {
+                if (!isLocalSong) {
                     enqueueEdit(itEditFor(edit, entry, allowDuplicates))
                     moveEdit?.let { move ->
                         enqueueEdit(
@@ -419,9 +438,9 @@ class LibraryActions internal constructor(
             val entries = playlistEntries(id)
             val (removed, kept) = entries.partition { it.id in entryIds || it.songId in songIds }
             val remoteRemovedSongIds = mutableListOf<String>()
+            val origins = loadSongOrigins(removed.mapTo(HashSet()) { it.songId })
             removed.forEach { entry ->
-                val isLocalSong =
-                    entry.songId.isLocalMediaId() || getSongById(entry.songId)?.song?.isLocal == true
+                val isLocalSong = entry.songId.isLocalMediaId() || origins[entry.songId] == true
                 // Vibra: never enqueue YouTube Music or Spotify remote edits for device-local tracks.
                 if (!isLocalSong) {
                     edit?.let { enqueueEdit(it.forEntry(entry)) }
@@ -458,13 +477,13 @@ class LibraryActions internal constructor(
                 entries.add(index, entry)
                 entries.forEachIndexed { position, item -> if (item.position != position) update(item.copy(position = position)) }
                 val isLocalSong =
-                    entry.songId.isLocalMediaId() || getSongById(entry.songId)?.song?.isLocal == true
+                    entry.songId.isLocalMediaId() || isStoredLocalSong(entry.songId) == true
                 // Vibra: keep device-local reordering local-only; for remote tracks anchor against nearest remote neighbor.
                 if (!isLocalSong) {
                     var remoteBefore: PlaylistSongMap? = null
                     for (pos in (index - 1) downTo 0) {
                         val candidate = entries[pos]
-                        if (!candidate.songId.isLocalMediaId() && getSongById(candidate.songId)?.song?.isLocal != true) {
+                        if (!candidate.songId.isLocalMediaId() && isStoredLocalSong(candidate.songId) != true) {
                             remoteBefore = candidate
                             break
                         }
@@ -472,7 +491,7 @@ class LibraryActions internal constructor(
                     var remoteAfter: PlaylistSongMap? = null
                     for (pos in (index + 1) until entries.size) {
                         val candidate = entries[pos]
-                        if (!candidate.songId.isLocalMediaId() && getSongById(candidate.songId)?.song?.isLocal != true) {
+                        if (!candidate.songId.isLocalMediaId() && isStoredLocalSong(candidate.songId) != true) {
                             remoteAfter = candidate
                             break
                         }
@@ -815,8 +834,17 @@ class LibraryActions internal constructor(
         var localContentsQueued = false
         var spotifyQueued = false
 
+        // Stay below SQLite's parameter limit even on older devices.
+        suspend fun loadSongOrigins(ids: Collection<String>): MutableMap<String, Boolean> {
+            val origins = HashMap<String, Boolean>(ids.size)
+            ids.chunked(900).forEach { batch ->
+                songOrigins(batch).forEach { origins[it.id] = it.isLocal }
+            }
+            return origins
+        }
+
         suspend fun playlistEditFor(playlist: PlaylistEntity, kind: String): PlaylistEdit? {
-            val pending = playlistEdits(playlist.id).firstOrNull()
+            val pending = firstPlaylistEdit(playlist.id)
             val remoteId = playlist.browseId?.removePrefix("VL")
             if (remoteId == null && pending?.kind != CREATE) return null
             val owner = pending?.account ?: playlistEditAccount(playlist.id) ?: account ?: return null
@@ -835,10 +863,8 @@ class LibraryActions internal constructor(
             val edit = PlaylistEdit(account = currentAccount, playlistId = playlist.id, kind = CREATE)
             enqueueEdit(edit.copy(value = playlistCreationMarker()))
             enqueueEdit(edit.copy(kind = RENAME, value = playlist.name))
-            playlistEntries(playlist.id).forEach { entry ->
-                if (getSongById(entry.songId)?.song?.isLocal == false) {
-                    enqueueEdit(edit.copy(kind = ADD, value = "duplicate").forEntry(entry))
-                }
+            remotePlaylistEntries(playlist.id).forEach { entry ->
+                enqueueEdit(edit.copy(kind = ADD, value = "duplicate").forEntry(entry))
             }
         }
 

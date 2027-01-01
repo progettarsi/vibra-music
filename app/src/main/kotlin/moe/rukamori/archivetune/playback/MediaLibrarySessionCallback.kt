@@ -7,6 +7,7 @@
 
 package moe.rukamori.archivetune.playback
 
+import app.vibra.performance.sortedByCollationKey
 import app.vibra.playback.lazyMediaItems
 import app.vibra.playback.metadataOf
 import app.vibra.playback.metadataAt
@@ -1815,11 +1816,13 @@ class MediaLibrarySessionCallback
                     }
 
                     PlaylistSongSortType.NAME -> {
-                        songs.sortedWith(songTitleComparator())
+                        songs.sortedByCollationKey(songTitleCollator()) { it.song.title }
                     }
 
                     PlaylistSongSortType.ARTIST -> {
-                        songs.sortedWith(songArtistComparator())
+                        songs.sortedByCollationKey(songTitleCollator()) { song ->
+                            song.artists.joinToString("") { artist -> artist.name }
+                        }
                     }
 
                     PlaylistSongSortType.PLAY_TIME -> {
@@ -1846,15 +1849,13 @@ class MediaLibrarySessionCallback
                     }
 
                     PlaylistSongSortType.NAME -> {
-                        sortedWith(compareBy(songTitleCollator()) { it.song.song.title })
+                        sortedByCollationKey(songTitleCollator()) { it.song.song.title }
                     }
 
                     PlaylistSongSortType.ARTIST -> {
-                        sortedWith(
-                            compareBy(songTitleCollator()) { playlistSong ->
-                                playlistSong.song.artists.joinToString("") { artist -> artist.name }
-                            },
-                        )
+                        sortedByCollationKey(songTitleCollator()) { playlistSong ->
+                            playlistSong.song.artists.joinToString("") { artist -> artist.name }
+                        }
                     }
 
                     PlaylistSongSortType.PLAY_TIME -> {
@@ -2143,13 +2144,6 @@ class MediaLibrarySessionCallback
                 PlaylistSongSortType.PLAY_TIME -> SongSortType.PLAY_TIME
             }
 
-        private fun songTitleComparator(): Comparator<Song> = compareBy(songTitleCollator()) { it.song.title }
-
-        private fun songArtistComparator(): Comparator<Song> =
-            compareBy(songTitleCollator()) { song ->
-                song.artists.joinToString("") { artist -> artist.name }
-            }
-
         private fun songTitleCollator(): Collator =
             Collator.getInstance(Locale.getDefault()).apply {
                 strength = Collator.PRIMARY
@@ -2303,18 +2297,17 @@ class MediaLibrarySessionCallback
 
         private fun downloadedSongs(): Flow<List<Song>> {
             val downloads = downloadUtil.downloads.value
+            val completedIds =
+                downloads.entries
+                    .asSequence()
+                    .filter { (_, download) -> download.state == Download.STATE_COMPLETED }
+                    .map { (id, _) -> id }
+                    .toList()
             return database
-                .allSongs()
+                .songsByIdsHydrated(completedIds)
                 .flowOn(Dispatchers.IO)
                 .map { songs ->
-                    songs.filter {
-                        downloads[it.id]?.state == Download.STATE_COMPLETED
-                    }
-                }.map { songs ->
-                    songs
-                        .map { it to downloads[it.id] }
-                        .sortedBy { it.second?.updateTimeMs ?: 0L }
-                        .map { it.first }
+                    songs.sortedBy { downloads[it.id]?.updateTimeMs ?: 0L }
                 }
         }
 

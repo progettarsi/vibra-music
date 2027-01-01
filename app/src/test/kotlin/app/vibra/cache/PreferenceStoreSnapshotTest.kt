@@ -11,8 +11,12 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.preferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.runBlocking
 import moe.rukamori.archivetune.utils.PreferenceStore
 import moe.rukamori.archivetune.utils.get
 import org.junit.After
@@ -43,6 +47,28 @@ class PreferenceStoreSnapshotTest {
     @After
     fun tearDown() {
         PreferenceStore.bindForTests(store = null, preferences = null)
+    }
+
+    @Test
+    fun observersShareInitialLoadAndFollowEditsWithoutOpeningTheStoreAgain() = runBlocking {
+        val key = stringPreferencesKey("name")
+        val store = CountingPreferencesDataStore(emptyPreferences())
+        val other = CountingPreferencesDataStore(preferencesOf(key to "other"))
+        PreferenceStore.bindForTests(store, null)
+        val snapshots = PreferenceStore.snapshots(store)
+        val waiting = List(100) {
+            async(start = CoroutineStart.UNDISPATCHED) { snapshots.first()[key] }
+        }
+        assertEquals(0, waiting.count { it.isCompleted })
+        PreferenceStore.bindForTests(store, preferencesOf(key to "initial"))
+        waiting.forEach { assertEquals("initial", it.await()) }
+        PreferenceStore.bindForTests(store, preferencesOf(key to "updated"))
+        assertEquals("updated", snapshots.first()[key])
+        PreferenceStore.bindForTests(store, emptyPreferences())
+        assertNull(snapshots.first()[key])
+        assertEquals(0, store.dataCollectCount.get())
+        assertEquals("other", PreferenceStore.snapshots(other).first()[key])
+        assertEquals(1, other.dataCollectCount.get())
     }
 
     @Test

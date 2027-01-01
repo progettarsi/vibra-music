@@ -8,14 +8,12 @@ package app.vibra.ui.home
 import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import app.vibra.ui.theme.VibraShapes
 import androidx.compose.material3.Icon
@@ -26,12 +24,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import app.vibra.ui.components.MediaMenuHeader
 import app.vibra.ui.components.MediaMenuLayout
 import app.vibra.ui.components.MediaMenuRow
@@ -142,7 +143,7 @@ internal fun HomeThreeColGrid(
 /**
  * Asymmetric Bento 1+2 block (ref. *Non è solo SWAG* left tall 2-row card + *Orbit Orbit* &
  * *carattere sp...* right stacked cards, `5.dp` gap):
- * - Single-pass width-derived height math inside `BoxWithConstraints` (ZERO `IntrinsicSize`!).
+ * - Single-pass width-derived height math inside `Layout` (ZERO `BoxWithConstraints` / `IntrinsicSize`).
  * - Internal bottom dark scrim + left-aligned white title (+ muted artist subtitle + category icon
  *   on non-baked cards; suppressed on editorial baked-title artwork).
  */
@@ -166,15 +167,9 @@ internal fun HomeBentoOnePlusTwo(
         onBrowse = onBrowse,
         modifier = modifier,
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val leftWidth = (maxWidth - gap) * 0.56f
-            val totalHeight = (leftWidth * 1.08f).coerceIn(196.dp, 248.dp)
-            val rightCardHeight = (totalHeight - gap) / 2f
-
-            Row(
-                modifier = Modifier.fillMaxWidth().height(totalHeight),
-                horizontalArrangement = Arrangement.spacedBy(gap),
-            ) {
+        Layout(
+            modifier = Modifier.fillMaxWidth(),
+            content = {
                 HomeCoverTile(
                     card = block.lead,
                     shape = leadShape,
@@ -189,46 +184,58 @@ internal fun HomeBentoOnePlusTwo(
                     internalPaddingVertical = 12.dp,
                     onClick = { onItemClick(block.lead.target) },
                     onLongClick = { onItemLongClick(block.lead.target) },
-                    modifier = Modifier.width(leftWidth).height(totalHeight),
                 )
+                HomeCoverTile(
+                    card = block.secondaryTop,
+                    shape = secondaryShape,
+                    aspectRatio = null,
+                    artworkSizePx = 360,
+                    showInternalCategoryIcon = !block.secondaryTop.hasBakedArtworkTitle,
+                    internalTitle = if (block.secondaryTop.hasBakedArtworkTitle) null else block.secondaryTop.title,
+                    internalSubtitle = null,
+                    internalTitleSize = 15.sp,
+                    internalTitleWeight = FontWeight.Bold,
+                    internalPaddingHorizontal = 11.dp,
+                    internalPaddingVertical = 9.dp,
+                    onClick = { onItemClick(block.secondaryTop.target) },
+                    onLongClick = { onItemLongClick(block.secondaryTop.target) },
+                )
+                HomeCoverTile(
+                    card = block.secondaryBottom,
+                    shape = secondaryShape,
+                    aspectRatio = null,
+                    artworkSizePx = 360,
+                    showInternalCategoryIcon = !block.secondaryBottom.hasBakedArtworkTitle,
+                    internalTitle = if (block.secondaryBottom.hasBakedArtworkTitle) null else block.secondaryBottom.title,
+                    internalSubtitle = null,
+                    internalTitleSize = 15.sp,
+                    internalTitleWeight = FontWeight.Bold,
+                    internalPaddingHorizontal = 11.dp,
+                    internalPaddingVertical = 9.dp,
+                    onClick = { onItemClick(block.secondaryBottom.target) },
+                    onLongClick = { onItemLongClick(block.secondaryBottom.target) },
+                )
+            },
+        ) { measurables, constraints ->
+            val maxW = constraints.maxWidth
+            val gapPx = gap.roundToPx()
+            val leftW = ((maxW - gapPx) * 0.56f).roundToInt().coerceAtLeast(0)
+            val rightW = (maxW - gapPx - leftW).coerceAtLeast(0)
+            val totalH =
+                (leftW * 1.08f)
+                    .roundToInt()
+                    .coerceIn(196.dp.roundToPx(), 248.dp.roundToPx())
+            val rightTopH = ((totalH - gapPx) / 2).coerceAtLeast(0)
+            val rightBottomH = (totalH - gapPx - rightTopH).coerceAtLeast(0)
 
-                Column(
-                    modifier = Modifier.weight(1f).height(totalHeight),
-                    verticalArrangement = Arrangement.spacedBy(gap),
-                ) {
-                    HomeCoverTile(
-                        card = block.secondaryTop,
-                        shape = secondaryShape,
-                        aspectRatio = null,
-                        artworkSizePx = 360,
-                        showInternalCategoryIcon = !block.secondaryTop.hasBakedArtworkTitle,
-                        internalTitle = if (block.secondaryTop.hasBakedArtworkTitle) null else block.secondaryTop.title,
-                        internalSubtitle = null,
-                        internalTitleSize = 15.sp,
-                        internalTitleWeight = FontWeight.Bold,
-                        internalPaddingHorizontal = 11.dp,
-                        internalPaddingVertical = 9.dp,
-                        onClick = { onItemClick(block.secondaryTop.target) },
-                        onLongClick = { onItemLongClick(block.secondaryTop.target) },
-                        modifier = Modifier.fillMaxWidth().height(rightCardHeight),
-                    )
-                    HomeCoverTile(
-                        card = block.secondaryBottom,
-                        shape = secondaryShape,
-                        aspectRatio = null,
-                        artworkSizePx = 360,
-                        showInternalCategoryIcon = !block.secondaryBottom.hasBakedArtworkTitle,
-                        internalTitle = if (block.secondaryBottom.hasBakedArtworkTitle) null else block.secondaryBottom.title,
-                        internalSubtitle = null,
-                        internalTitleSize = 15.sp,
-                        internalTitleWeight = FontWeight.Bold,
-                        internalPaddingHorizontal = 11.dp,
-                        internalPaddingVertical = 9.dp,
-                        onClick = { onItemClick(block.secondaryBottom.target) },
-                        onLongClick = { onItemLongClick(block.secondaryBottom.target) },
-                        modifier = Modifier.fillMaxWidth().height(rightCardHeight),
-                    )
-                }
+            val leadPlaceable = measurables[0].measure(Constraints.fixed(leftW, totalH))
+            val topPlaceable = measurables[1].measure(Constraints.fixed(rightW, rightTopH))
+            val bottomPlaceable = measurables[2].measure(Constraints.fixed(rightW, rightBottomH))
+
+            layout(maxW, totalH) {
+                leadPlaceable.placeRelative(0, 0)
+                topPlaceable.placeRelative(leftW + gapPx, 0)
+                bottomPlaceable.placeRelative(leftW + gapPx, rightTopH + gapPx)
             }
         }
     }

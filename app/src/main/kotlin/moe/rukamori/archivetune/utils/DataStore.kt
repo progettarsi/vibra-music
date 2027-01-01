@@ -32,6 +32,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.retryWhen
@@ -102,6 +103,7 @@ object PreferenceStore {
             SupervisorJob() + Dispatchers.IO + VibraHealthLogger.exceptionHandler("PreferenceStore"),
         )
     private val _prefs = MutableStateFlow<Preferences?>(null)
+    private val ready = _prefs.filterNotNull()
 
     @Volatile private var started = false
     @Volatile private var boundDataStore: DataStore<Preferences>? = null
@@ -154,6 +156,11 @@ object PreferenceStore {
 
     fun currentPreferencesFor(store: DataStore<Preferences>): Preferences? =
         if (boundDataStore === store) _prefs.value else null
+
+    // Vibra: UI observers share the process collector, including its initial load and retries.
+    @PublishedApi
+    internal fun snapshots(store: DataStore<Preferences>) =
+        if (boundDataStore === store) ready else store.data
 
     fun <T> get(key: Preferences.Key<T>): T? = _prefs.value?.get(key)
 
@@ -267,7 +274,7 @@ fun <T> rememberPreference(
 
     val state =
         remember(context, key, defaultValue) {
-            context.dataStore.data
+            PreferenceStore.snapshots(context.dataStore)
                 .map { it[key] ?: defaultValue }
                 .distinctUntilChanged()
         }.collectAsStateWithLifecycle(
@@ -302,7 +309,7 @@ inline fun <reified T : Enum<T>> rememberEnumPreference(
 
     val state =
         remember(context, key, defaultValue) {
-            context.dataStore.data
+            PreferenceStore.snapshots(context.dataStore)
                 .map { it[key].toEnum(defaultValue = defaultValue) }
                 .distinctUntilChanged()
         }.collectAsStateWithLifecycle(

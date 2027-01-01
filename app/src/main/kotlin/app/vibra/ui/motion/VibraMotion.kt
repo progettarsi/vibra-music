@@ -5,21 +5,40 @@
 
 package app.vibra.ui.motion
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.node.invalidatePlacement
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.LocalAnimationsDisabled
 
 /**
@@ -39,26 +58,393 @@ object VibraPressScale {
 
 /**
  * Layer-phase press-scale feedback using [VibraMotion.press].
- * Reads the animated scale strictly inside `graphicsLayer {}` (zero recompositions per frame).
+ * Zero-allocation lazy `ModifierNodeElement`: allocates no `Animatable` or coroutine until
+ * [pressed] actually changes, and reads scale strictly in `placeWithLayer` (0 recompositions).
  * Never combine with [nudge] / `sharedTapBounce` on the same element to avoid double-squash.
  */
 fun Modifier.vibraPressScale(
     pressed: Boolean,
     scale: Float = VibraPressScale.Card,
+): Modifier = this.then(VibraPressScaleElement(pressed = pressed, pressedScale = scale))
+
+/**
+ * Zero-recomposition press-scale observing [interactionSource] directly inside a `Modifier.Node`.
+ * Eliminates `collectIsPressedAsState()` recompositions and allocates `Animatable` lazily on first press.
+ */
+fun Modifier.vibraPressScale(
+    interactionSource: InteractionSource,
+    enabled: Boolean = true,
+    scale: Float = VibraPressScale.Card,
 ): Modifier =
-    composed {
-        val scaleState =
-            animateFloatAsState(
-                targetValue = if (pressed) scale else 1f,
-                animationSpec = VibraMotion.press(),
-                label = "vibraPressScale",
-            )
-        this.graphicsLayer {
-            val s = scaleState.value
-            scaleX = s
-            scaleY = s
+    this.then(
+        VibraInteractionPressScaleElement(
+            interactionSource = interactionSource,
+            enabled = enabled,
+            pressedScale = scale,
+        ),
+    )
+
+/**
+ * Zero-recomposition draw-phase pressed background observing [interactionSource] directly.
+ * Eliminates `collectIsPressedAsState()` recompositions on high-density list rows (`HomeTrackRow`).
+ */
+fun Modifier.vibraPressBackground(
+    interactionSource: InteractionSource,
+    pressedColor: Color,
+    shape: Shape,
+    enabled: Boolean = true,
+): Modifier =
+    this.then(
+        VibraPressBackgroundElement(
+            interactionSource = interactionSource,
+            pressedColor = pressedColor,
+            shape = shape,
+            enabled = enabled,
+        ),
+    )
+
+private val PressScaleSpringSpec: FiniteAnimationSpec<Float> =
+    spring(dampingRatio = 0.65f, stiffness = 900f)
+
+private class VibraPressScaleElement(
+    private val pressed: Boolean,
+    private val pressedScale: Float,
+) : ModifierNodeElement<VibraPressScaleNode>() {
+    override fun create(): VibraPressScaleNode = VibraPressScaleNode(pressed, pressedScale)
+
+    override fun update(node: VibraPressScaleNode) {
+        node.update(pressed, pressedScale)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "vibraPressScale"
+        properties["pressed"] = pressed
+        properties["scale"] = pressedScale
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is VibraPressScaleElement) return false
+        return pressed == other.pressed && pressedScale == other.pressedScale
+    }
+
+    override fun hashCode(): Int = 31 * pressed.hashCode() + pressedScale.hashCode()
+}
+
+private class VibraPressScaleNode(
+    private var pressed: Boolean,
+    private var pressedScale: Float,
+) : LayoutModifierNode,
+    CompositionLocalConsumerModifierNode,
+    Modifier.Node() {
+    private var animatable: Animatable<Float, AnimationVector1D>? = null
+    private var animJob: Job? = null
+
+    fun update(newPressed: Boolean, newScale: Float) {
+        val targetChanged = pressed != newPressed || (newPressed && pressedScale != newScale)
+        pressed = newPressed
+        pressedScale = newScale
+        if (targetChanged && isAttached) {
+            animateToTarget()
         }
     }
+
+    override fun onAttach() {
+        if (pressed) {
+            animateToTarget()
+        }
+    }
+
+    override fun onDetach() {
+        animJob?.cancel()
+        animJob = null
+        animatable = null
+    }
+
+    private fun animateToTarget() {
+        val target = if (pressed) pressedScale else 1f
+        val reduced = currentValueOf(LocalReducedMotion) || currentValueOf(LocalAnimationsDisabled)
+        val created = animatable == null
+        val anim = animatable ?: Animatable(1f).also { animatable = it }
+        if (created) invalidatePlacement()
+        if (anim.targetValue == target && anim.value == target) return
+        animJob?.cancel()
+        animJob =
+            coroutineScope.launch {
+                if (reduced) {
+                    anim.snapTo(target)
+                } else {
+                    anim.animateTo(target, PressScaleSpringSpec)
+                }
+            }
+    }
+
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints,
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            val anim = animatable
+            if (anim == null && !pressed) {
+                placeable.place(0, 0)
+            } else {
+                placeable.placeWithLayer(0, 0) {
+                    val s = animatable?.value ?: 1f
+                    scaleX = s
+                    scaleY = s
+                }
+            }
+        }
+    }
+}
+
+private class VibraInteractionPressScaleElement(
+    private val interactionSource: InteractionSource,
+    private val enabled: Boolean,
+    private val pressedScale: Float,
+) : ModifierNodeElement<VibraInteractionPressScaleNode>() {
+    override fun create(): VibraInteractionPressScaleNode =
+        VibraInteractionPressScaleNode(interactionSource, enabled, pressedScale)
+
+    override fun update(node: VibraInteractionPressScaleNode) {
+        node.update(interactionSource, enabled, pressedScale)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "vibraPressScale"
+        properties["enabled"] = enabled
+        properties["scale"] = pressedScale
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is VibraInteractionPressScaleElement) return false
+        return interactionSource == other.interactionSource &&
+            enabled == other.enabled &&
+            pressedScale == other.pressedScale
+    }
+
+    override fun hashCode(): Int {
+        var result = interactionSource.hashCode()
+        result = 31 * result + enabled.hashCode()
+        result = 31 * result + pressedScale.hashCode()
+        return result
+    }
+}
+
+private class VibraInteractionPressScaleNode(
+    private var interactionSource: InteractionSource,
+    private var enabled: Boolean,
+    private var pressedScale: Float,
+) : LayoutModifierNode,
+    CompositionLocalConsumerModifierNode,
+    Modifier.Node() {
+    private var animatable: Animatable<Float, AnimationVector1D>? = null
+    private var collectJob: Job? = null
+    private var animJob: Job? = null
+    private var isPressed = false
+
+    fun update(
+        newSource: InteractionSource,
+        newEnabled: Boolean,
+        newScale: Float,
+    ) {
+        val sourceChanged = interactionSource !== newSource
+        val enabledChanged = enabled != newEnabled
+        val scaleChanged = pressedScale != newScale
+        interactionSource = newSource
+        enabled = newEnabled
+        pressedScale = newScale
+        if (!isAttached) return
+        if (sourceChanged) {
+            isPressed = false
+            startCollecting()
+            if (animatable != null) animateToTarget()
+        } else if (enabledChanged || (isPressed && scaleChanged)) {
+            if (!enabled) isPressed = false
+            if (animatable != null || (enabled && isPressed)) animateToTarget()
+        }
+    }
+
+    override fun onAttach() {
+        startCollecting()
+    }
+
+    override fun onDetach() {
+        collectJob?.cancel()
+        collectJob = null
+        animJob?.cancel()
+        animJob = null
+        animatable = null
+        isPressed = false
+    }
+
+    private fun startCollecting() {
+        collectJob?.cancel()
+        collectJob =
+            coroutineScope.launch {
+                val activePresses = ArrayList<PressInteraction.Press>(2)
+                interactionSource.interactions.collect { interaction ->
+                    when (interaction) {
+                        is PressInteraction.Press -> activePresses.add(interaction)
+                        is PressInteraction.Release -> activePresses.remove(interaction.press)
+                        is PressInteraction.Cancel -> activePresses.remove(interaction.press)
+                    }
+                    val nowPressed = enabled && activePresses.isNotEmpty()
+                    if (nowPressed != isPressed) {
+                        isPressed = nowPressed
+                        animateToTarget()
+                    }
+                }
+            }
+    }
+
+    private fun animateToTarget() {
+        val target = if (enabled && isPressed) pressedScale else 1f
+        val reduced = currentValueOf(LocalReducedMotion) || currentValueOf(LocalAnimationsDisabled)
+        val created = animatable == null
+        val anim = animatable ?: Animatable(1f).also { animatable = it }
+        if (created) invalidatePlacement()
+        if (anim.targetValue == target && anim.value == target) return
+        animJob?.cancel()
+        animJob =
+            coroutineScope.launch {
+                if (reduced) {
+                    anim.snapTo(target)
+                } else {
+                    anim.animateTo(target, PressScaleSpringSpec)
+                }
+            }
+    }
+
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints,
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            val anim = animatable
+            if (anim == null) {
+                placeable.place(0, 0)
+            } else {
+                placeable.placeWithLayer(0, 0) {
+                    val s = anim.value
+                    scaleX = s
+                    scaleY = s
+                }
+            }
+        }
+    }
+}
+
+private class VibraPressBackgroundElement(
+    private val interactionSource: InteractionSource,
+    private val pressedColor: Color,
+    private val shape: Shape,
+    private val enabled: Boolean,
+) : ModifierNodeElement<VibraPressBackgroundNode>() {
+    override fun create(): VibraPressBackgroundNode =
+        VibraPressBackgroundNode(interactionSource, pressedColor, shape, enabled)
+
+    override fun update(node: VibraPressBackgroundNode) {
+        node.update(interactionSource, pressedColor, shape, enabled)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "vibraPressBackground"
+        properties["enabled"] = enabled
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is VibraPressBackgroundElement) return false
+        return interactionSource == other.interactionSource &&
+            pressedColor == other.pressedColor &&
+            shape == other.shape &&
+            enabled == other.enabled
+    }
+
+    override fun hashCode(): Int {
+        var result = interactionSource.hashCode()
+        result = 31 * result + pressedColor.hashCode()
+        result = 31 * result + shape.hashCode()
+        result = 31 * result + enabled.hashCode()
+        return result
+    }
+}
+
+private class VibraPressBackgroundNode(
+    private var interactionSource: InteractionSource,
+    private var pressedColor: Color,
+    private var shape: Shape,
+    private var enabled: Boolean,
+) : DrawModifierNode,
+    Modifier.Node() {
+    private var collectJob: Job? = null
+    private var isPressed = false
+
+    fun update(
+        newSource: InteractionSource,
+        newColor: Color,
+        newShape: Shape,
+        newEnabled: Boolean,
+    ) {
+        val sourceChanged = interactionSource !== newSource
+        val visualChanged = pressedColor != newColor || shape != newShape || enabled != newEnabled
+        interactionSource = newSource
+        pressedColor = newColor
+        shape = newShape
+        enabled = newEnabled
+        if (!isAttached) return
+        if (sourceChanged) {
+            isPressed = false
+            startCollecting()
+            invalidateDraw()
+        } else if (visualChanged && (isPressed || !enabled)) {
+            if (!enabled) isPressed = false
+            invalidateDraw()
+        }
+    }
+
+    override fun onAttach() {
+        startCollecting()
+    }
+
+    override fun onDetach() {
+        collectJob?.cancel()
+        collectJob = null
+        isPressed = false
+    }
+
+    private fun startCollecting() {
+        collectJob?.cancel()
+        collectJob =
+            coroutineScope.launch {
+                val activePresses = ArrayList<PressInteraction.Press>(2)
+                interactionSource.interactions.collect { interaction ->
+                    when (interaction) {
+                        is PressInteraction.Press -> activePresses.add(interaction)
+                        is PressInteraction.Release -> activePresses.remove(interaction.press)
+                        is PressInteraction.Cancel -> activePresses.remove(interaction.press)
+                    }
+                    val nowPressed = enabled && activePresses.isNotEmpty()
+                    if (nowPressed != isPressed) {
+                        isPressed = nowPressed
+                        invalidateDraw()
+                    }
+                }
+            }
+    }
+
+    override fun ContentDrawScope.draw() {
+        if (enabled && isPressed && pressedColor.alpha > 0f) {
+            val outline = shape.createOutline(size, layoutDirection, this)
+            drawOutline(outline = outline, color = pressedColor)
+        }
+        drawContent()
+    }
+}
 
 /**
  * Centralized spring and transition tokens for the vibra Noir redesign.

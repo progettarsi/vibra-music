@@ -42,6 +42,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.provider.OpenableColumns
+import android.view.Choreographer
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsetsAnimation
@@ -108,6 +109,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -122,6 +124,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.datastore.preferences.core.edit
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
@@ -141,6 +144,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -247,6 +251,7 @@ class MainActivity : ComponentActivity() {
     private var activeMusicBinder: MusicBinder? = null
     private var activeBinderDestroyListener: (() -> Unit)? = null
     private var isMusicServiceBound = false
+    private var pendingDeferredMusicBindCallback: Choreographer.FrameCallback? = null
     // Vibra: coordinate status bar hiding between Year in Music (full-bleed) and full Player (spacing-preserving).
     private var hideStatusBarForYearInMusic = false
     private var hideStatusBarForPlayer = false
@@ -343,10 +348,32 @@ class MainActivity : ComponentActivity() {
         connection.playFromVoiceSearch(query)
     }
 
-    override fun onStart() {
-        super.onStart()
-        val highestRate = window.decorView.display?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 0f
-        window.attributes = window.attributes.apply { preferredRefreshRate = highestRate }
+    private fun intentRequiresImmediateMusicService(intent: Intent?): Boolean {
+        if (intent == null) return false
+        if (intent.action == "android.media.action.MEDIA_PLAY_FROM_SEARCH") return true
+        if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) return true
+        if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) return true
+        if (!intent.getStringExtra(EXTRA_WIDGET_SERVICE_ACTION).isNullOrBlank()) return true
+        if (intent.type?.startsWith("audio/", ignoreCase = true) == true) return true
+        if (intent.data != null) return true
+        if (!intent.extras?.getString(Intent.EXTRA_TEXT).isNullOrBlank()) return true
+        return false
+    }
+
+    private fun isOverlayOrDeepLinkIntent(intent: Intent?): Boolean =
+        intent != null &&
+            (
+                intent.action == ACTION_SEARCH ||
+                    intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false) ||
+                    intent.getStringExtra(EXTRA_WIDGET_SERVICE_ACTION) in ALLOWED_WIDGET_SERVICE_ACTIONS ||
+                    !intent.getStringExtra("navigate_to").isNullOrBlank() ||
+                    isBackupUri(intent.data) ||
+                    intent.data != null ||
+                    intent.extras?.getString(Intent.EXTRA_TEXT)?.firstWebLink() != null
+            )
+
+    private fun bindMusicService() {
+        if (isMusicServiceBound) return
         isMusicServiceBound =
             bindService(
                 Intent(this, MusicService::class.java),
@@ -354,6 +381,44 @@ class MainActivity : ComponentActivity() {
                 Context.BIND_AUTO_CREATE,
             )
         playPendingDeepLinkQueueIfReady()
+    }
+
+    private fun cancelDeferredMusicServiceBind() {
+        val callback = pendingDeferredMusicBindCallback ?: return
+        pendingDeferredMusicBindCallback = null
+        Choreographer.getInstance().removeFrameCallback(callback)
+    }
+
+    private fun scheduleDeferredMusicServiceBind() {
+        if (isMusicServiceBound || pendingDeferredMusicBindCallback != null) return
+        val callback =
+            Choreographer.FrameCallback {
+                pendingDeferredMusicBindCallback = null
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && !isMusicServiceBound) {
+                    bindMusicService()
+                }
+            }
+        pendingDeferredMusicBindCallback = callback
+        Choreographer.getInstance().postFrameCallback(callback)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val highestRate = window.decorView.display?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 0f
+        window.attributes = window.attributes.apply { preferredRefreshRate = highestRate }
+        val needsImmediateService =
+            playerConnection != null ||
+                pendingDeepLinkQueue != null ||
+                pendingVoiceSearchQuery != null ||
+                intentRequiresImmediateMusicService(pendingIntent ?: intent)
+        if (needsImmediateService) {
+            cancelDeferredMusicServiceBind()
+            bindMusicService()
+        } else {
+            // Vibra: defer MusicService bind past first frame on normal launcher cold start so
+            // ExoPlayer/MediaSession creation never competes with TTID / first paint.
+            scheduleDeferredMusicServiceBind()
+        }
     }
 
     override fun onResume() {
@@ -374,6 +439,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        cancelDeferredMusicServiceBind()
         // Release GPU RenderNode/FBO VRAM immediately when moving to background (even if service isn't bound).
         discardAllSharedBlurLayers()
         // Vibra: detach player listener and jobs on stop without nulling playerConnection so
@@ -388,6 +454,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        cancelDeferredMusicServiceBind()
         val shouldStopOnTaskClear =
             if (!isFinishing) {
                 false
@@ -484,16 +551,26 @@ class MainActivity : ComponentActivity() {
 
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
-                dataStore.data.first().let { prefs ->
-                    val useSystemLanguage = prefs[UseSystemLanguageKey] ?: true
-                    if (useSystemLanguage) {
-                        null
+                val prefs = dataStore.data.first()
+                val useSystemLanguage = prefs[UseSystemLanguageKey] ?: true
+                val storedLanguage =
+                    prefs[moe.rukamori.archivetune.constants.AppLanguageKey]
+                        ?.takeIf { it.isNotBlank() && it != "SYSTEM" }
+                if (useSystemLanguage) {
+                    val hasLegacyStoredLocale =
+                        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU &&
+                            getSharedPreferences("app_locale", Context.MODE_PRIVATE)
+                                .getString("language_tag", null) != null
+                    if (storedLanguage == null && !hasLegacyStoredLocale) {
+                        false to null
                     } else {
-                        prefs[moe.rukamori.archivetune.constants.AppLanguageKey]
-                            ?.takeIf { it.isNotBlank() && it != "SYSTEM" } ?: "en"
+                        true to null
                     }
+                } else {
+                    true to (storedLanguage ?: "en")
                 }
-            }.onSuccess { languageTag ->
+            }.onSuccess { (shouldApply, languageTag) ->
+                if (!shouldApply) return@onSuccess
                 withContext(Dispatchers.Main) {
                     if (AppLocaleApplier.apply(this@MainActivity, languageTag)) {
                         recreate()
@@ -520,8 +597,10 @@ class MainActivity : ComponentActivity() {
                 }
         }
 
+        val appFontFamilyResolver = (application as App).fontFamilyResolver
         val composeView = ComposeView(this).apply {
             setContent {
+            CompositionLocalProvider(LocalFontFamilyResolver provides appFontFamilyResolver) {
             LaunchedEffect(Unit) {
                 androidx.compose.runtime.withFrameNanos { }
                 androidx.compose.runtime.withFrameNanos { }
@@ -673,7 +752,6 @@ class MainActivity : ComponentActivity() {
                     }
 
                 val homeViewModel: HomeViewModel = hiltViewModel()
-                val forYouViewModel: app.vibra.ui.home.ForYouViewModel = hiltViewModel()
                 val homeAnchors = remember { app.vibra.ui.shell.VibraHomeAnchors() }
                 val onboardingLaunchTransition = remember { app.vibra.ui.onboarding.OnboardingLaunchTransitionController() }
                 val brandLoaderScope = rememberCoroutineScope()
@@ -790,6 +868,7 @@ class MainActivity : ComponentActivity() {
                         // place while open; its state lives in an activity-scoped ViewModel, so it
                         // resumes where it was when they close.
                         val vibraOnboarding: VibraOnboardingViewModel = hiltViewModel()
+                        val forYouViewModel: app.vibra.ui.home.ForYouViewModel = hiltViewModel()
                         val backupRestoreViewModel: moe.rukamori.archivetune.viewmodels.BackupRestoreViewModel = hiltViewModel()
 
                         // Silent background For You preview preload as soon as onboarding advances
@@ -945,50 +1024,38 @@ class MainActivity : ComponentActivity() {
                         else -> Screens.Home.route
                     }
 
-                // Deep links, shared links, voice search, launcher shortcuts, and Opzione B
-                // Signature Cold-Start Flight (runs once per process/activity lifecycle — never
-                // re-triggered on rotation/config changes, ACTION_SEARCH, deep links, or backup URIs).
+                // Vibra: resolve the Opzione B Signature Cold-Start gate synchronously on the first
+                // shell composition so markInitialRouteResolved() releases SplashExit on Frame 1
+                // instead of burning an extra LaunchedEffect recomposition pass.
+                if (!coldStartBrandLoaderHandled) {
+                    coldStartBrandLoaderHandled = true
+                    val launchIntent = pendingIntent ?: intent
+                    val launchedIntoOverlayOrDeepLink = isOverlayOrDeepLinkIntent(launchIntent)
+                    val onHomeRoute = startDestination == Screens.Home.route
+                    if (onHomeRoute && !launchedIntoOverlayOrDeepLink) {
+                        brandLoaderController.updateEnvironment(
+                            reducedMotion = rootReducedMotion,
+                            anchors = homeAnchors,
+                        )
+                        brandLoaderController.startColdStartGate(
+                            homeReadyNow =
+                                homeViewModel.screenState.value !is moe.rukamori.archivetune.home.HomeScreenState.Loading &&
+                                    !homeAnchors.mobileFeedPending.value,
+                            reducedMotion = rootReducedMotion,
+                        )
+                    }
+                }
+
+                // Deep links, shared links, voice search, and launcher shortcuts.
                 var launchSearchActionHandled by rememberSaveable { mutableStateOf(false) }
                 LaunchedEffect(Unit) {
                     val initialIntent = pendingIntent ?: intent
                     pendingIntent = null
-                    // Vibra: inspect one-shot overlay/deep-link extras before handleIntent() removes them.
-                    val launchedIntoOverlayOrDeepLink =
-                        initialIntent != null &&
-                            (
-                                initialIntent.action == ACTION_SEARCH ||
-                                    initialIntent.getBooleanExtra(EXTRA_OPEN_PLAYER, false) ||
-                                    initialIntent.getStringExtra(EXTRA_WIDGET_SERVICE_ACTION) in ALLOWED_WIDGET_SERVICE_ACTIONS ||
-                                    !initialIntent.getStringExtra("navigate_to").isNullOrBlank() ||
-                                    isBackupUri(initialIntent.data) ||
-                                    initialIntent.data != null ||
-                                    initialIntent.extras?.getString(Intent.EXTRA_TEXT)?.firstWebLink() != null
-                            )
                     handleIntent(initialIntent, navController)
                     if (initialIntent?.action == ACTION_SEARCH && !launchSearchActionHandled) {
                         launchSearchActionHandled = true
                         initialIntent.action = null
                         shellController.openSearch()
-                    }
-
-                    if (!coldStartBrandLoaderHandled) {
-                        coldStartBrandLoaderHandled = true
-                        val currentRoute = navController.currentDestination?.route
-                        val onHomeRoute =
-                            startDestination == Screens.Home.route &&
-                                (currentRoute == null || currentRoute == Screens.Home.route)
-                        if (onHomeRoute && !launchedIntoOverlayOrDeepLink) {
-                            brandLoaderController.updateEnvironment(
-                                reducedMotion = rootReducedMotion,
-                                anchors = homeAnchors,
-                            )
-                            brandLoaderController.startColdStartGate(
-                                homeReadyNow =
-                                    homeViewModel.screenState.value !is moe.rukamori.archivetune.home.HomeScreenState.Loading &&
-                                        !homeAnchors.mobileFeedPending.value,
-                                reducedMotion = rootReducedMotion,
-                            )
-                        }
                     }
                 }
 
@@ -1009,13 +1076,18 @@ class MainActivity : ComponentActivity() {
                             kotlinx.coroutines.flow.emptyFlow()
                         } else {
                             try {
-                                database.likedSongIds().map { it.toHashSet() }
+                                // Vibra: Room invalidates on unrelated song updates too. Compare large sets off Main.
+                                database.likedSongIds()
+                                    .map { it.toHashSet() }
+                                    .distinctUntilChanged()
+                                    .flowOn(Dispatchers.Default)
                             } catch (e: IllegalStateException) {
                                 if (database.isClosed) kotlinx.coroutines.flow.emptyFlow() else throw e
                             }
                         }
                     }.collectAsStateWithLifecycle(initialValue = emptySet())
-                val downloadsState = downloadUtil.downloads.collectAsStateWithLifecycle()
+                // Vibra: observe transition-only downloadStates (not byte progress ticks) so track status rows don't churn at ~1 Hz.
+                val downloadsState = downloadUtil.downloadStates.collectAsStateWithLifecycle()
                 val trackStatusStore =
                     remember(likedSongIdsState, downloadsState) {
                         app.vibra.ui.components.VibraTrackStatusStore(likedSongIdsState, downloadsState)
@@ -1138,6 +1210,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
             }
         }
         }
@@ -1572,6 +1645,10 @@ class MainActivity : ComponentActivity() {
     private fun startMusicServiceSafely() {
         runCatching { startService(Intent(this, moe.rukamori.archivetune.playback.MusicService::class.java)) }
             .onFailure { reportException(it) }
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && !isMusicServiceBound) {
+            cancelDeferredMusicServiceBind()
+            bindMusicService()
+        }
     }
 
     // Vibra: intercepts window insets & API 30+ inset animations before Compose's WindowInsetsHolder

@@ -56,6 +56,7 @@ import app.vibra.ui.components.MediaCardKind
 import app.vibra.ui.components.VibraAlbumCover
 import app.vibra.ui.components.VibraDialogButton
 import app.vibra.ui.components.VibraSectionHeader
+import app.vibra.ui.components.rememberHeaderDownloadState
 import app.vibra.ui.components.vibraGlassItems
 import app.vibra.ui.detail.DetailTrackLeading
 import app.vibra.ui.detail.MediaDetailHeroAction
@@ -95,7 +96,6 @@ import moe.rukamori.archivetune.ui.utils.HeaderDownloadState
 import moe.rukamori.archivetune.extensions.toMediaItem
 import moe.rukamori.archivetune.ui.utils.ItemWrapper
 import moe.rukamori.archivetune.ui.utils.backToMain
-import moe.rukamori.archivetune.ui.utils.headerDownloadState
 import moe.rukamori.archivetune.ui.utils.navigateToAlbum
 import moe.rukamori.archivetune.ui.utils.navigateToArtist
 import moe.rukamori.archivetune.ui.utils.sendAddMissingDownloads
@@ -115,7 +115,6 @@ fun AlbumScreen(
     val menuState = LocalMenuState.current
     val libraryActions = LocalSyncUtils.current.libraryActions
     val downloadUtil = LocalDownloadUtil.current
-    val downloads by downloadUtil.downloads.collectAsStateWithLifecycle()
     val playerConnection = LocalPlayerConnection.current ?: return
 
     val retry = remember(viewModel) { viewModel::retry }
@@ -223,9 +222,10 @@ fun AlbumScreen(
 
     val albumSongIds = remember(loadedAlbum) { loadedAlbum?.songs?.map { it.id }.orEmpty() }
     val downloadState =
-        remember(albumSongIds, downloads) {
-            headerDownloadState(songIds = albumSongIds, downloads = downloads)
-        }
+        rememberHeaderDownloadState(
+            downloadUtil = downloadUtil,
+            songIds = albumSongIds,
+        )
     val saveLabel = stringResource(R.string.save)
     // Guardrail: hybrid albums are playable & cached, but cannot be saved as AlbumEntity or bulk-downloaded yet.
     val trailingAction =
@@ -281,7 +281,7 @@ fun AlbumScreen(
                                     sendRemoveDownloads(
                                         context = context,
                                         songIds = albumSongIds,
-                                        downloads = downloads,
+                                        downloads = downloadUtil.downloads.value,
                                     )
                                 }
 
@@ -289,7 +289,7 @@ fun AlbumScreen(
                                     sendAddMissingDownloads(
                                         context = context,
                                         songs = album.songs.map { HeaderDownloadItem(id = it.id, title = it.song.title) },
-                                        downloads = downloads,
+                                        downloads = downloadUtil.downloads.value,
                                     )
                                 }
                             }

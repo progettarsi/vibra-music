@@ -11,6 +11,7 @@ package moe.rukamori.archivetune.viewmodels
 
 import android.content.Context
 import app.vibra.performance.completedMembership
+import app.vibra.performance.sortedByCollationKey
 import app.vibra.ui.library.resilientLibraryFlow
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.MutableState
@@ -198,27 +199,56 @@ class LibrarySongsViewModel
                     val (filter, sortType, descending) = filterSort
                     when (filter) {
                         SongFilter.LIBRARY -> {
-                            database.songs(sortType, descending, hideVideo).map { it.filterExplicit(hideExplicit) }
+                            val flow = database.songs(sortType, descending, hideVideo)
+                            if (hideExplicit) flow.map { it.filterExplicit(true) } else flow
                         }
 
                         SongFilter.LIKED -> {
-                            database.likedSongs(sortType, descending, hideVideo).map { it.filterExplicit(hideExplicit) }
+                            val flow = database.likedSongs(sortType, descending, hideVideo)
+                            if (hideExplicit) flow.map { it.filterExplicit(true) } else flow
                         }
 
                         SongFilter.DOWNLOADED -> {
-                            combine(downloadUtil.downloads.completedMembership(), database.allSongs()) { downloads, songs ->
-                                val completed = songs.filter { it.id in downloads }
-                                val sorted = when (sortType) {
-                                    SongSortType.CREATE_DATE -> completed.sortedBy { downloads[it.id] ?: 0L }
-                                    SongSortType.NAME -> completed.sortedBy { it.song.title }
-                                    SongSortType.ARTIST -> {
-                                        val collator = Collator.getInstance(Locale.getDefault()).apply { strength = Collator.PRIMARY }
-                                        completed.map { it to it.artists.joinToString("") { artist -> artist.name } }
-                                            .sortedWith(compareBy(collator) { it.second }).map { it.first }
+                            val completedDownloads = downloadUtil.downloads.completedMembership()
+                            val hydratedSongs =
+                                completedDownloads
+                                    .map { it.keys }
+                                    .distinctUntilChanged()
+                                    .flatMapLatest { ids -> database.songsByIdsHydrated(ids.toList()) }
+                            combine(completedDownloads, hydratedSongs) { downloads, songs ->
+                                val completed =
+                                    songs.filter { song ->
+                                        song.id in downloads &&
+                                            song.artists.none { it.blockedAt != null } &&
+                                            (!hideExplicit || !song.song.explicit) &&
+                                            (!hideVideo || !song.song.isMusicVideo)
                                     }
-                                    SongSortType.PLAY_TIME -> completed.sortedBy { it.song.totalPlayTime }
-                                }
-                                sorted.reversed(descending).filterExplicit(hideExplicit).filterVideo(hideVideo)
+                                val sorted =
+                                    when (sortType) {
+                                        SongSortType.CREATE_DATE -> completed.sortedBy { downloads[it.id] ?: 0L }
+                                        SongSortType.NAME -> {
+                                            val collator =
+                                                Collator.getInstance(Locale.getDefault()).apply {
+                                                    strength = Collator.PRIMARY
+                                                }
+                                            completed.sortedByCollationKey(
+                                                collator,
+                                                key = { it.song.title },
+                                                tieBreaker = { it.song.title },
+                                            )
+                                        }
+                                        SongSortType.ARTIST -> {
+                                            val collator =
+                                                Collator.getInstance(Locale.getDefault()).apply {
+                                                    strength = Collator.PRIMARY
+                                                }
+                                            completed.sortedByCollationKey(collator) { song ->
+                                                song.artists.joinToString("") { artist -> artist.name }
+                                            }
+                                        }
+                                        SongSortType.PLAY_TIME -> completed.sortedBy { it.song.totalPlayTime }
+                                    }
+                                sorted.reversed(descending)
                             }
                         }
                     }
@@ -332,24 +362,40 @@ class LibraryAlbumsViewModel
                     val (filter, sortType, descending) = filterSort
                     when (filter) {
                         AlbumFilter.DOWNLOADED, AlbumFilter.DOWNLOADED_FULL -> {
-                            combine(downloadUtil.downloads.completedMembership(), database.allSongs()) { downloads, songs ->
-                                songs.filter { it.id in downloads }.mapNotNull { it.song.albumId }
-                                    .groupingBy { it }.eachCount()
+                            combine(downloadUtil.downloads.completedMembership(), database.songAlbumPairs()) { downloads, pairs ->
+                                val counts = HashMap<String, Int>()
+                                for (i in pairs.indices) {
+                                    val pair = pairs[i]
+                                    val albumId = pair.albumId ?: continue
+                                    if (pair.id in downloads) {
+                                        counts[albumId] = (counts[albumId] ?: 0) + 1
+                                    }
+                                }
+                                counts
                             }.distinctUntilChanged().flatMapLatest { counts ->
                                 database.albumsByIds(counts.keys, sortType, descending).map { albums ->
-                                    albums.filter { filter != AlbumFilter.DOWNLOADED_FULL ||
-                                        (it.album.songCount > 0 && counts.getOrDefault(it.id, 0) >= it.album.songCount) }
-                                        .filterExplicitAlbums(hideExplicit)
+                                    val filtered =
+                                        if (filter == AlbumFilter.DOWNLOADED_FULL) {
+                                            albums.filter {
+                                                it.album.songCount > 0 &&
+                                                    counts.getOrDefault(it.id, 0) >= it.album.songCount
+                                            }
+                                        } else {
+                                            albums
+                                        }
+                                    if (hideExplicit) filtered.filterExplicitAlbums(true) else filtered
                                 }
                             }
                         }
 
                         AlbumFilter.LIBRARY -> {
-                            database.albums(sortType, descending).map { it.filterExplicitAlbums(hideExplicit) }
+                            val flow = database.albums(sortType, descending)
+                            if (hideExplicit) flow.map { it.filterExplicitAlbums(true) } else flow
                         }
 
                         AlbumFilter.LIKED -> {
-                            database.albumsLiked(sortType, descending).map { it.filterExplicitAlbums(hideExplicit) }
+                            val flow = database.albumsLiked(sortType, descending)
+                            if (hideExplicit) flow.map { it.filterExplicitAlbums(true) } else flow
                         }
                     }
                 }.onEach { albums ->
@@ -496,8 +542,14 @@ class ArtistSongsViewModel
                 }.distinctUntilChanged()
                 .flatMapLatest { (sortDesc, hideExplicit, hideVideo) ->
                     val (sortType, descending) = sortDesc
-                    database.artistSongs(artistId, sortType, descending).map {
-                        it.filterExplicit(hideExplicit).filterVideo(hideVideo)
+                    val flow = database.artistSongs(artistId, sortType, descending)
+                    if (!hideExplicit && !hideVideo) {
+                        flow
+                    } else {
+                        flow.map { songs ->
+                            val afterExplicit = if (hideExplicit) songs.filterExplicit(true) else songs
+                            if (hideVideo) afterExplicit.filterVideo(true) else afterExplicit
+                        }
                     }
                 }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     }
@@ -736,7 +788,8 @@ class LibraryMixViewModel
                 .map { it[HideExplicitKey] ?: false }
                 .distinctUntilChanged()
                 .flatMapLatest { hideExplicit ->
-                    database.albumsLiked(AlbumSortType.CREATE_DATE, true).map { it.filterExplicitAlbums(hideExplicit) }
+                    val flow = database.albumsLiked(AlbumSortType.CREATE_DATE, true)
+                    if (hideExplicit) flow.map { it.filterExplicitAlbums(true) } else flow
                 }.resilientLibraryFlow()
                 .flowOn(Dispatchers.Default)
                 .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())

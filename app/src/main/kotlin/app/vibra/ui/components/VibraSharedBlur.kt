@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
@@ -50,6 +51,13 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.LayoutAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -327,7 +335,10 @@ class VibraSharedBlurLayer(
     }
     private val trailingRefreshRunnable = Runnable {
         trailingRefreshPending = false
-        trailingRefreshState.intValue += 1
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        if (minCaptureIntervalMs <= 0L || (nowNs - lastCaptureNs) >= minCaptureIntervalMs * 1_000_000L) {
+            trailingRefreshState.intValue += 1
+        }
     }
 
     private var lastHostWindowPos: Offset = Offset.Unspecified
@@ -339,12 +350,12 @@ class VibraSharedBlurLayer(
 
     /** Limits display-list capture and FBO baking during fast scrolling, then schedules a trailing capture. */
     internal fun shouldCaptureNow(): Boolean {
+        val nowNs = SystemClock.elapsedRealtimeNanos()
         if (minCaptureIntervalMs <= 0L || !hasSourceContent()) {
             cancelTrailingRefresh()
-            lastCaptureNs = SystemClock.elapsedRealtimeNanos()
+            lastCaptureNs = nowNs
             return true
         }
-        val nowNs = SystemClock.elapsedRealtimeNanos()
         val minIntervalNs = minCaptureIntervalMs * 1_000_000L
         val elapsedNs = nowNs - lastCaptureNs
         if (elapsedNs >= minIntervalNs) {
@@ -352,14 +363,18 @@ class VibraSharedBlurLayer(
             lastCaptureNs = nowNs
             return true
         }
-        val delayMs = ((minIntervalNs - elapsedNs) / 1_000_000L).coerceAtLeast(1L) + 2L
+        // Debounce trailing capture until scrolling settles (~48 ms) so active 120 Hz flings
+        // never wake an extra mid-scroll redraw while idle settle still captures the final frame.
+        val delayMs = maxOf(((minIntervalNs - elapsedNs) / 1_000_000L).coerceAtLeast(1L) + 2L, 48L)
         scheduleTrailingRefresh(delayMs)
         return false
     }
 
     private fun scheduleTrailingRefresh(delayMs: Long) {
-        if (trailingRefreshPending) return
         val handler = mainHandler ?: return
+        if (trailingRefreshPending) {
+            handler.removeCallbacks(trailingRefreshRunnable)
+        }
         trailingRefreshPending = true
         handler.postDelayed(trailingRefreshRunnable, delayMs)
     }
@@ -760,6 +775,9 @@ fun Modifier.vibraSharedBlurSource(
 /**
  * Samples the exact window/host-aligned cropped region of [layer]'s single-pass shared blurred
  * texture behind this composable, then overlays [tint]. Zero blur passes executed per consumer!
+ *
+ * Implemented as a `ModifierNodeElement` (zero `composed {}` subcomposition, zero `MutableState`
+ * writes in `onPlaced` during 120 Hz scroll).
  */
 fun Modifier.vibraSharedBlurSample(
     layer: VibraSharedBlurLayer,
@@ -770,86 +788,212 @@ fun Modifier.vibraSharedBlurSample(
     grainAlpha: Float = 0f,
     vibrancy: VibraBlurVibrancy = VibraBlurVibrancy.Standard,
 ): Modifier =
-    composed {
-        val coordsHolder = remember { CoordinatesHolder() }
-        val selfWindowPos = remember { mutableStateOf(Offset.Unspecified) }
-        val secondaryLayer = LocalVibraSecondarySharedBlur.current
-        this
-            .onPlaced { coords ->
-                coordsHolder.coordinates = coords
-                val pos = if (coords.isAttached) coords.positionInWindow() else Offset.Unspecified
-                if (selfWindowPos.value != pos) selfWindowPos.value = pos
-            }
-            .drawBehind {
-                // Subscribe draw phase only to source redraws & relative position changes (0 recompositions!).
-                @Suppress("UNUSED_VARIABLE")
-                val sourceGen = layer.generation
-                @Suppress("UNUSED_VARIABLE")
-                val secondaryGen = secondaryLayer?.generation ?: 0L
-                @Suppress("UNUSED_VARIABLE")
-                val hostPosV = layer.hostPositionVersion
-                @Suppress("UNUSED_VARIABLE")
-                val secondaryHostPosV = secondaryLayer?.hostPositionVersion ?: 0
-                @Suppress("UNUSED_VARIABLE")
-                val selfPos = selfWindowPos.value
+    this.then(
+        VibraSharedBlurSampleElement(
+            layer = layer,
+            blurRadius = blurRadius,
+            tint = tint,
+            backgroundColor = backgroundColor,
+            fallbackTint = fallbackTint,
+            grainAlpha = grainAlpha,
+            vibrancy = vibrancy,
+        ),
+    )
 
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
-                    drawRect(fallbackTint)
-                    return@drawBehind
+private class VibraSharedBlurSampleElement(
+    private val layer: VibraSharedBlurLayer,
+    private val blurRadius: Dp,
+    private val tint: Color,
+    private val backgroundColor: Color,
+    private val fallbackTint: Color,
+    private val grainAlpha: Float,
+    private val vibrancy: VibraBlurVibrancy,
+) : ModifierNodeElement<VibraSharedBlurSampleNode>() {
+    override fun create(): VibraSharedBlurSampleNode =
+        VibraSharedBlurSampleNode(
+            layer = layer,
+            blurRadius = blurRadius,
+            tint = tint,
+            backgroundColor = backgroundColor,
+            fallbackTint = fallbackTint,
+            grainAlpha = grainAlpha,
+            vibrancy = vibrancy,
+        )
+
+    override fun update(node: VibraSharedBlurSampleNode) {
+        node.update(
+            layer = layer,
+            blurRadius = blurRadius,
+            tint = tint,
+            backgroundColor = backgroundColor,
+            fallbackTint = fallbackTint,
+            grainAlpha = grainAlpha,
+            vibrancy = vibrancy,
+        )
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "vibraSharedBlurSample"
+        properties["blurRadius"] = blurRadius
+        properties["grainAlpha"] = grainAlpha
+        properties["vibrancy"] = vibrancy
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is VibraSharedBlurSampleElement) return false
+        return layer === other.layer &&
+            blurRadius == other.blurRadius &&
+            tint == other.tint &&
+            backgroundColor == other.backgroundColor &&
+            fallbackTint == other.fallbackTint &&
+            grainAlpha == other.grainAlpha &&
+            vibrancy == other.vibrancy
+    }
+
+    override fun hashCode(): Int {
+        var result = System.identityHashCode(layer)
+        result = 31 * result + blurRadius.hashCode()
+        result = 31 * result + tint.hashCode()
+        result = 31 * result + backgroundColor.hashCode()
+        result = 31 * result + fallbackTint.hashCode()
+        result = 31 * result + grainAlpha.hashCode()
+        result = 31 * result + vibrancy.hashCode()
+        return result
+    }
+}
+
+private class VibraSharedBlurSampleNode(
+    private var layer: VibraSharedBlurLayer,
+    private var blurRadius: Dp,
+    private var tint: Color,
+    private var backgroundColor: Color,
+    private var fallbackTint: Color,
+    private var grainAlpha: Float,
+    private var vibrancy: VibraBlurVibrancy,
+) : DrawModifierNode,
+    LayoutAwareModifierNode,
+    CompositionLocalConsumerModifierNode,
+    Modifier.Node() {
+    private var coordinates: LayoutCoordinates? = null
+    private var lastWindowPos: Offset = Offset.Unspecified
+
+    fun update(
+        layer: VibraSharedBlurLayer,
+        blurRadius: Dp,
+        tint: Color,
+        backgroundColor: Color,
+        fallbackTint: Color,
+        grainAlpha: Float,
+        vibrancy: VibraBlurVibrancy,
+    ) {
+        val changed =
+            this.layer !== layer ||
+                this.blurRadius != blurRadius ||
+                this.tint != tint ||
+                this.backgroundColor != backgroundColor ||
+                this.fallbackTint != fallbackTint ||
+                this.grainAlpha != grainAlpha ||
+                this.vibrancy != vibrancy
+        this.layer = layer
+        this.blurRadius = blurRadius
+        this.tint = tint
+        this.backgroundColor = backgroundColor
+        this.fallbackTint = fallbackTint
+        this.grainAlpha = grainAlpha
+        this.vibrancy = vibrancy
+        if (changed && isAttached) {
+            invalidateDraw()
+        }
+    }
+
+    override fun onPlaced(coordinates: LayoutCoordinates) {
+        this.coordinates = coordinates
+        val pos = if (coordinates.isAttached) coordinates.positionInWindow() else Offset.Unspecified
+        if (lastWindowPos != pos) {
+            lastWindowPos = pos
+            invalidateDraw()
+        }
+    }
+
+    override fun onDetach() {
+        coordinates = null
+        lastWindowPos = Offset.Unspecified
+    }
+
+    override fun ContentDrawScope.draw() {
+        val secondaryLayer = currentValueOf(LocalVibraSecondarySharedBlur)
+        // Subscribe draw phase only to source redraws & host position changes (0 recompositions!).
+        @Suppress("UNUSED_VARIABLE")
+        val sourceGen = layer.generation
+        @Suppress("UNUSED_VARIABLE")
+        val secondaryGen = secondaryLayer?.generation ?: 0L
+        @Suppress("UNUSED_VARIABLE")
+        val hostPosV = layer.hostPositionVersion
+        @Suppress("UNUSED_VARIABLE")
+        val secondaryHostPosV = secondaryLayer?.hostPositionVersion ?: 0
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
+            drawRect(fallbackTint)
+            drawContent()
+            return
+        }
+        val host = layer.hostCoordinates
+        val self = coordinates
+        if (host == null || self == null || !host.isAttached || !self.isAttached) {
+            drawRect(fallbackTint)
+            drawContent()
+            return
+        }
+        val baked = layer.getOrBakeBlurredTexture(blurRadius.toPx(), backgroundColor, vibrancy)
+        if (baked == null) {
+            drawRect(fallbackTint)
+            drawContent()
+            return
+        }
+        val rel = host.localPositionOf(self, Offset.Zero)
+        translate(left = -rel.x, top = -(rel.y - baked.regionTopPx)) {
+            scale(scaleX = baked.downscale.toFloat(), scaleY = baked.downscale.toFloat(), pivot = Offset.Zero) {
+                drawIntoCanvas { canvas ->
+                    drawNativeRenderNode(canvas.nativeCanvas, baked.textureNode)
                 }
-                val host = layer.hostCoordinates
-                val self = coordsHolder.coordinates
-                if (host == null || self == null || !host.isAttached || !self.isAttached) {
-                    drawRect(fallbackTint)
-                    return@drawBehind
-                }
-                val baked = layer.getOrBakeBlurredTexture(blurRadius.toPx(), backgroundColor, vibrancy)
-                if (baked == null) {
-                    drawRect(fallbackTint)
-                    return@drawBehind
-                }
-                val rel = host.localPositionOf(self, Offset.Zero)
-                translate(left = -rel.x, top = -(rel.y - baked.regionTopPx)) {
-                    scale(scaleX = baked.downscale.toFloat(), scaleY = baked.downscale.toFloat(), pivot = Offset.Zero) {
-                        drawIntoCanvas { canvas ->
-                            drawNativeRenderNode(canvas.nativeCanvas, baked.textureNode)
-                        }
-                    }
-                }
-                if (secondaryLayer != null) {
-                    val secondaryHost = secondaryLayer.hostCoordinates
-                    if (secondaryHost != null && secondaryHost.isAttached) {
-                        val secondaryRadius = minOf(blurRadius, VibraBlurTokens.SurfaceBlur)
-                        val secondaryBaked =
-                            secondaryLayer.getOrBakeBlurredTexture(
-                                radiusPx = secondaryRadius.toPx(),
-                                backgroundColor = Color.Transparent,
-                                vibrancy = VibraBlurVibrancy.Standard,
-                            )
-                        if (secondaryBaked != null) {
-                            val rel2 = secondaryHost.localPositionOf(self, Offset.Zero)
-                            translate(left = -rel2.x, top = -(rel2.y - secondaryBaked.regionTopPx)) {
-                                scale(
-                                    scaleX = secondaryBaked.downscale.toFloat(),
-                                    scaleY = secondaryBaked.downscale.toFloat(),
-                                    pivot = Offset.Zero,
-                                ) {
-                                    drawIntoCanvas { canvas ->
-                                        drawNativeRenderNode(canvas.nativeCanvas, secondaryBaked.textureNode)
-                                    }
-                                }
+            }
+        }
+        if (secondaryLayer != null) {
+            val secondaryHost = secondaryLayer.hostCoordinates
+            if (secondaryHost != null && secondaryHost.isAttached) {
+                val secondaryRadius = minOf(blurRadius, VibraBlurTokens.SurfaceBlur)
+                val secondaryBaked =
+                    secondaryLayer.getOrBakeBlurredTexture(
+                        radiusPx = secondaryRadius.toPx(),
+                        backgroundColor = Color.Transparent,
+                        vibrancy = VibraBlurVibrancy.Standard,
+                    )
+                if (secondaryBaked != null) {
+                    val rel2 = secondaryHost.localPositionOf(self, Offset.Zero)
+                    translate(left = -rel2.x, top = -(rel2.y - secondaryBaked.regionTopPx)) {
+                        scale(
+                            scaleX = secondaryBaked.downscale.toFloat(),
+                            scaleY = secondaryBaked.downscale.toFloat(),
+                            pivot = Offset.Zero,
+                        ) {
+                            drawIntoCanvas { canvas ->
+                                drawNativeRenderNode(canvas.nativeCanvas, secondaryBaked.textureNode)
                             }
                         }
                     }
                 }
-                if (tint.alpha > 0f) {
-                    drawRect(tint)
-                }
-                if (grainAlpha > 0f) {
-                    drawRect(brush = VibraFrostGrain.brush, alpha = grainAlpha)
-                }
             }
+        }
+        if (tint.alpha > 0f) {
+            drawRect(tint)
+        }
+        if (grainAlpha > 0f) {
+            drawRect(brush = VibraFrostGrain.brush, alpha = grainAlpha)
+        }
+        drawContent()
     }
+}
 
 /**
  * Masked edge blur sampling [layer]'s single-pass shared blurred texture (`0` blur passes inside

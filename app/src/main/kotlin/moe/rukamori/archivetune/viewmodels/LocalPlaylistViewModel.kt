@@ -9,6 +9,7 @@ package moe.rukamori.archivetune.viewmodels
 
 import android.content.Context
 import android.net.Uri
+import app.vibra.performance.sortedByCollationKey
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.SavedStateHandle
@@ -19,6 +20,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
@@ -137,11 +139,9 @@ class LocalPlaylistViewModel
                     PlaylistSongSortType.ARTIST -> {
                         val collator = Collator.getInstance(Locale.getDefault())
                         collator.strength = Collator.PRIMARY
-                        visibleSongs.sortedWith(
-                            compareBy(collator) { song ->
-                                song.song.artists.joinToString("") { artist -> artist.name }
-                            },
-                        )
+                        visibleSongs.sortedByCollationKey(collator) { song ->
+                            song.song.artists.joinToString("") { artist -> artist.name }
+                        }
                     }
 
                     PlaylistSongSortType.PLAY_TIME -> {
@@ -240,15 +240,17 @@ class LocalPlaylistViewModel
 
         init {
             viewModelScope.launch(Dispatchers.IO) {
-                val sortedSongs =
+                val entries =
                     database
-                        .playlistSongs(playlistId)
-                        .first()
-                        .sortedWith(compareBy({ it.map.position }, { it.map.id }))
-                database.withTransaction {
-                    sortedSongs.forEachIndexed { index, playlistSong ->
-                        if (playlistSong.map.position != index) {
-                            update(playlistSong.map.copy(position = index))
+                        .playlistEntries(playlistId)
+                        .sortedWith(compareBy({ it.position }, { it.id }))
+                val hasGaps = entries.indices.any { index -> entries[index].position != index }
+                if (hasGaps) {
+                    database.withTransaction {
+                        entries.forEachIndexed { index, entry ->
+                            if (entry.position != index) {
+                                update(entry.copy(position = index))
+                            }
                         }
                     }
                 }
@@ -271,11 +273,11 @@ class LocalPlaylistViewModel
             viewModelScope.launch(Dispatchers.IO) {
                 val persisted = database.playlist(playlistId).first() ?: return@launch
                 val browseId = persisted.playlist.browseId?.takeIf { it.isNotBlank() } ?: return@launch
-                val cachedSongs = database.playlistSongs(playlistId).first()
+                val hasNoCachedSongs = database.maxPlaylistSongPosition(playlistId) == null
                 // Vibra: avoid duplicating InnerTube requests if LOCAL_CONTENTS streaming is already active.
                 val contentsAlreadyStreaming =
                     syncUtils.libraryActions.observePlaylistContentsPending(playlistId).first()
-                if (cachedSongs.isEmpty() && !contentsAlreadyStreaming && onDemandPopulateAttempted.compareAndSet(false, true)) {
+                if (hasNoCachedSongs && !contentsAlreadyStreaming && onDemandPopulateAttempted.compareAndSet(false, true)) {
                     _isRefreshing.value = true
                     try {
                         syncUtils.syncPlaylistNow(browseId = browseId, playlistId = playlistId)
@@ -302,38 +304,50 @@ class LocalPlaylistViewModel
         }
 
         private fun prefetchViewCounts(videoIds: List<String>) {
-            val uniqueIds = videoIds.distinct().filter { it.isNotBlank() }
+            val existing = _viewCounts.value
+            val uniqueIds =
+                videoIds
+                    .asSequence()
+                    .filter { it.isNotBlank() && it !in existing }
+                    .distinct()
+                    .take(MAX_VIEW_COUNT_PREFETCH)
+                    .toList()
             if (uniqueIds.isEmpty()) return
 
             viewModelScope.launch(Dispatchers.IO) {
-                coroutineScope {
-                    uniqueIds
-                        .map { videoId ->
-                            async {
-                                val shouldFetch =
-                                    viewCountsMutex.withLock {
-                                        if (_viewCounts.value.containsKey(videoId) || viewCountsInFlight.contains(videoId)) {
-                                            false
-                                        } else {
-                                            viewCountsInFlight.add(videoId)
-                                            true
-                                        }
-                                    }
-
-                                if (!shouldFetch) return@async
-
-                                try {
-                                    viewCountsSemaphore.withPermit {
-                                        val count = YouTube.getMediaInfo(videoId).getOrNull()?.viewCount
-                                        if (count != null && count >= 0) {
-                                            _viewCounts.update { current -> current + (videoId to count) }
-                                        }
-                                    }
-                                } finally {
-                                    viewCountsMutex.withLock { viewCountsInFlight.remove(videoId) }
-                                }
+                for (chunk in uniqueIds.chunked(VIEW_COUNT_BATCH_SIZE)) {
+                    val toFetch =
+                        viewCountsMutex.withLock {
+                            val current = _viewCounts.value
+                            chunk.filter { videoId ->
+                                !current.containsKey(videoId) && viewCountsInFlight.add(videoId)
                             }
-                        }.awaitAll()
+                        }
+                    if (toFetch.isEmpty()) continue
+
+                    val fetchedBatch =
+                        try {
+                            coroutineScope {
+                                toFetch
+                                    .map { videoId ->
+                                        async {
+                                            viewCountsSemaphore.withPermit {
+                                                val count = YouTube.getMediaInfo(videoId).getOrNull()?.viewCount
+                                                if (count != null && count >= 0) videoId to count else null
+                                            }
+                                        }
+                                    }.awaitAll()
+                                    .filterNotNull()
+                            }
+                        } finally {
+                            withContext(NonCancellable) {
+                                viewCountsMutex.withLock { viewCountsInFlight.removeAll(toFetch.toSet()) }
+                            }
+                        }
+
+                    if (fetchedBatch.isNotEmpty()) {
+                        _viewCounts.update { current -> current + fetchedBatch }
+                    }
                 }
             }
         }
@@ -782,6 +796,8 @@ sealed interface PlaylistCoverEvent {
 }
 
 internal const val ADOPT_CONTENTS_WAIT_TIMEOUT_MS = 5_000L
+private const val MAX_VIEW_COUNT_PREFETCH = 64
+private const val VIEW_COUNT_BATCH_SIZE = 16
 
 internal suspend fun <T> addPlaylistSuggestionSong(
     playlist: Playlist?,

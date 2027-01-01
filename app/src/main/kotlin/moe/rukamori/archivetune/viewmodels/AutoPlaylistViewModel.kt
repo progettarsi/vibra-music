@@ -80,7 +80,8 @@ class AutoPlaylistViewModel
                     val songSortType = sortType.toSongSortType()
                     when (playlist) {
                         "liked" -> {
-                            database.likedSongs(songSortType, descending, hideVideo).map { it.filterExplicit(hideExplicit) }
+                            val flow = database.likedSongs(songSortType, descending, hideVideo)
+                            if (hideExplicit) flow.map { it.filterExplicit(true) } else flow
                         }
 
                         else -> {

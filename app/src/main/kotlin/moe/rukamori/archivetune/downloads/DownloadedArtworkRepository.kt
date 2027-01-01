@@ -13,7 +13,10 @@ import android.util.AtomicFile
 import coil3.map.Mapper
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -27,7 +30,6 @@ import moe.rukamori.archivetune.storage.StorageFolderKind
 import moe.rukamori.archivetune.storage.StorageLocationRepository
 import okhttp3.Call
 import okhttp3.Callback
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -38,6 +40,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
@@ -50,6 +53,9 @@ class DownloadedArtworkRepository
     ) {
         private val updateMutex = Mutex()
         private val snapshotLock = Any()
+        // Vibra: dedicated IO scope for non-blocking startup/mapper snapshot warm-up.
+        private val warmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val warmStarted = AtomicBoolean(false)
 
         @Volatile private var cachedSnapshot: ArtworkSnapshot? = null
 
@@ -69,6 +75,21 @@ class DownloadedArtworkRepository
                 .readTimeout(NETWORK_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .callTimeout(NETWORK_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .build()
+        }
+
+        // Vibra: idempotent non-blocking preload of the artwork index on Dispatchers.IO.
+        fun warmSnapshotAsync() {
+            if (cachedSnapshot != null) return
+            if (!warmStarted.compareAndSet(false, true)) return
+            warmScope.launch {
+                try {
+                    snapshot()
+                } finally {
+                    if (cachedSnapshot == null) {
+                        warmStarted.set(false)
+                    }
+                }
+            }
         }
 
         fun coilMapper(): Mapper<String, Any> =
@@ -125,10 +146,10 @@ class DownloadedArtworkRepository
                         return@withLock true
                     }
                     val updatedEntries = currentSnapshot.entriesByMediaId + (mediaId to updatedEntry)
-                    updateSnapshot(updatedEntries)
+                    updateSnapshot(updatedEntries, directory)
                     if (!persistIndex(updatedEntries.values)) {
                         if (!wasAlreadyCached) destination.delete()
-                        updateSnapshot(currentSnapshot.entriesByMediaId)
+                        updateSnapshot(currentSnapshot.entriesByMediaId, directory)
                         return@withLock false
                     }
                     true
@@ -147,7 +168,7 @@ class DownloadedArtworkRepository
                         directory.resolve(entry.fileName).delete()
                     }
                     val retainedEntries = currentSnapshot.entriesByMediaId - removedEntries.keys
-                    updateSnapshot(retainedEntries)
+                    updateSnapshot(retainedEntries, directory)
                     persistIndex(retainedEntries.values)
                 }
             }
@@ -157,9 +178,10 @@ class DownloadedArtworkRepository
                 updateMutex.withLock {
                     val currentSnapshot = snapshot()
                     val entry = currentSnapshot.entriesByMediaId[mediaId] ?: return@withLock
-                    artworkDirectory().resolve(entry.fileName).delete()
+                    val directory = artworkDirectory()
+                    directory.resolve(entry.fileName).delete()
                     val updatedEntries = currentSnapshot.entriesByMediaId - mediaId
-                    updateSnapshot(updatedEntries)
+                    updateSnapshot(updatedEntries, directory)
                     persistIndex(updatedEntries.values)
                 }
             }
@@ -167,13 +189,21 @@ class DownloadedArtworkRepository
         fun invalidateMemoryIndex() {
             synchronized(snapshotLock) {
                 cachedSnapshot = null
+                warmStarted.set(false)
             }
         }
 
+        // Vibra: strictly non-blocking on Main Thread — never runs disk I/O, JSON decode,
+        // StorageLocationRepository lookup, or stat() syscalls during Coil mapping.
         private fun resolveLocalFile(sourceUrl: String): File? {
+            val snap = cachedSnapshot
+            if (snap == null) {
+                warmSnapshotAsync()
+                return null
+            }
+            if (snap.fileBySourceUrl.isEmpty()) return null
             val normalizedUrl = normalizeArtworkUrl(sourceUrl) ?: return null
-            val fileName = snapshot().fileNameBySourceUrl[normalizedUrl] ?: return null
-            return artworkDirectory().resolve(fileName).takeIf { it.isUsableArtworkFile() }
+            return snap.fileBySourceUrl[normalizedUrl]
         }
 
         private fun snapshot(): ArtworkSnapshot {
@@ -195,7 +225,7 @@ class DownloadedArtworkRepository
                             entry.fileName.isNotBlank() &&
                             directory.resolve(entry.fileName).isUsableArtworkFile()
                     }.associateBy(DownloadedArtworkEntry::mediaId)
-                    .toSnapshot()
+                    .toSnapshot(directory)
             } catch (exception: Exception) {
                 if (exception is CancellationException) throw exception
                 Timber.w(exception, "Failed to load downloaded artwork index")
@@ -203,23 +233,31 @@ class DownloadedArtworkRepository
             }
         }
 
-        private fun updateSnapshot(entriesByMediaId: Map<String, DownloadedArtworkEntry>) {
+        private fun updateSnapshot(
+            entriesByMediaId: Map<String, DownloadedArtworkEntry>,
+            directory: File,
+        ) {
+            val nextSnapshot = entriesByMediaId.toSnapshot(directory)
             synchronized(snapshotLock) {
-                cachedSnapshot = entriesByMediaId.toSnapshot()
+                cachedSnapshot = nextSnapshot
             }
         }
 
-        private fun Map<String, DownloadedArtworkEntry>.toSnapshot(): ArtworkSnapshot =
-            ArtworkSnapshot(
+        private fun Map<String, DownloadedArtworkEntry>.toSnapshot(directory: File): ArtworkSnapshot {
+            if (isEmpty()) return ArtworkSnapshot.EMPTY
+            val filesByUrl = HashMap<String, File>(size * 2)
+            for (entry in values) {
+                val resolvedFile = directory.resolve(entry.fileName)
+                for (sourceUrl in entry.sourceUrls) {
+                    val normalized = normalizeArtworkUrl(sourceUrl) ?: continue
+                    filesByUrl[normalized] = resolvedFile
+                }
+            }
+            return ArtworkSnapshot(
                 entriesByMediaId = this,
-                fileNameBySourceUrl =
-                    values
-                        .flatMap { entry ->
-                            entry.sourceUrls.mapNotNull { sourceUrl ->
-                                normalizeArtworkUrl(sourceUrl)?.let { it to entry.fileName }
-                            }
-                        }.toMap(),
+                fileBySourceUrl = filesByUrl,
             )
+        }
 
         private fun persistIndex(entries: Collection<DownloadedArtworkEntry>): Boolean {
             val atomicFile = AtomicFile(indexFile())
@@ -366,31 +404,151 @@ class DownloadedArtworkRepository
             return options.outWidth > 0 && options.outHeight > 0
         }
 
+        // Vibra: pure-string URL normalizer avoiding OkHttp HttpUrl/Builder/Regex allocations on Main Thread.
         private fun normalizeArtworkUrl(sourceUrl: String): String? {
-            val httpUrl = sourceUrl.trim().toHttpUrlOrNull() ?: return null
-            val host = httpUrl.host.lowercase(Locale.US)
-            if (httpUrl.scheme != "http" && httpUrl.scheme != "https") return null
+            val trimmed = sourceUrl.trim()
+            val len = trimmed.length
+            val scheme: String
+            val authorityStart: Int
+            when {
+                trimmed.regionMatches(0, "https://", 0, 8, ignoreCase = true) -> {
+                    scheme = "https"
+                    authorityStart = 8
+                }
+                trimmed.regionMatches(0, "http://", 0, 7, ignoreCase = true) -> {
+                    scheme = "http"
+                    authorityStart = 7
+                }
+                else -> return null
+            }
 
-            if (host.endsWith("ytimg.com")) {
-                val pathSegments = httpUrl.pathSegments
-                val videoSegmentIndex = pathSegments.indexOf("vi")
-                if (videoSegmentIndex >= 0 && videoSegmentIndex + 1 < pathSegments.size) {
-                    return "${httpUrl.scheme}://$host/vi/${pathSegments[videoSegmentIndex + 1]}"
+            var authorityEnd = authorityStart
+            while (authorityEnd < len) {
+                val c = trimmed[authorityEnd]
+                if (c == '/' || c == '?' || c == '#') break
+                authorityEnd++
+            }
+            if (authorityEnd == authorityStart) return null
+
+            var hostStart = authorityStart
+            var atIndex = -1
+            for (i in authorityStart until authorityEnd) {
+                if (trimmed[i] == '@') atIndex = i
+            }
+            if (atIndex >= 0) hostStart = atIndex + 1
+
+            var hostEnd = authorityEnd
+            if (hostStart < authorityEnd && trimmed[hostStart] != '[') {
+                for (i in hostStart until authorityEnd) {
+                    if (trimmed[i] == ':') {
+                        hostEnd = i
+                        break
+                    }
+                }
+            }
+            if (hostEnd <= hostStart) return null
+
+            val host = trimmed.substring(hostStart, hostEnd).lowercase(Locale.US)
+            val portSuffix =
+                if (hostEnd < authorityEnd) {
+                    val port = trimmed.substring(hostEnd + 1, authorityEnd)
+                    if (port.isEmpty() || port.any { it !in '0'..'9' }) return null
+                    if ((scheme == "https" && port == "443") || (scheme == "http" && port == "80")) {
+                        ""
+                    } else {
+                        ":$port"
+                    }
+                } else {
+                    ""
+                }
+
+            var pathEnd = authorityEnd
+            while (pathEnd < len) {
+                val c = trimmed[pathEnd]
+                if (c == '?' || c == '#') break
+                pathEnd++
+            }
+
+            if (host.endsWith("ytimg.com") && authorityEnd < pathEnd) {
+                val viIndex = findYtimgViSegment(trimmed, authorityEnd, pathEnd)
+                if (viIndex >= 0) {
+                    val idStart = viIndex + 4
+                    var idEnd = idStart
+                    while (idEnd < pathEnd && trimmed[idEnd] != '/') idEnd++
+                    return "$scheme://$host/vi/${trimmed.substring(idStart, idEnd)}"
                 }
             }
 
             val withoutQuery =
-                httpUrl
-                    .newBuilder()
-                    .query(null)
-                    .fragment(null)
-                    .build()
-                    .toString()
+                if (authorityEnd == pathEnd) {
+                    "$scheme://$host$portSuffix/"
+                } else if (atIndex < 0 && portSuffix.isEmpty() && hostEnd == authorityEnd &&
+                    trimmed.regionMatches(0, scheme, 0, scheme.length) &&
+                    trimmed.regionMatches(hostStart, host, 0, host.length)
+                ) {
+                    if (pathEnd == len) trimmed else trimmed.substring(0, pathEnd)
+                } else {
+                    "$scheme://$host$portSuffix${trimmed.substring(authorityEnd, pathEnd)}"
+                }
+
             return if (host.endsWith("googleusercontent.com") || host.endsWith("ggpht.com")) {
-                withoutQuery.replace(GOOGLE_IMAGE_SIZE_SUFFIX_REGEX, "")
+                stripGoogleImageSizeSuffix(withoutQuery)
             } else {
                 withoutQuery
             }
+        }
+
+        private fun findYtimgViSegment(
+            url: String,
+            pathStart: Int,
+            pathEnd: Int,
+        ): Int {
+            var pos = pathStart
+            while (pos + 4 <= pathEnd) {
+                if (url[pos] == '/' &&
+                    url[pos + 1] == 'v' &&
+                    url[pos + 2] == 'i' &&
+                    url[pos + 3] == '/'
+                ) {
+                    return pos
+                }
+                pos++
+            }
+            return -1
+        }
+
+        private fun stripGoogleImageSizeSuffix(url: String): String {
+            val lastSlash = url.lastIndexOf('/')
+            if (lastSlash < 0) return url
+            val len = url.length
+            var i = lastSlash + 1
+            while (i < len) {
+                if (url[i] == '=' && matchesGoogleSizeSuffix(url, i + 1, len)) {
+                    return url.substring(0, i)
+                }
+                i++
+            }
+            return url
+        }
+
+        private fun matchesGoogleSizeSuffix(
+            url: String,
+            start: Int,
+            len: Int,
+        ): Boolean {
+            if (start + 1 >= len) return false
+            val first = url[start]
+            if (first == 's') {
+                return url[start + 1] in '0'..'9'
+            }
+            if (first == 'w') {
+                var idx = start + 1
+                if (idx >= len || url[idx] !in '0'..'9') return false
+                while (idx < len && url[idx] in '0'..'9') idx++
+                if (idx + 2 >= len || url[idx] != '-' || url[idx + 1] != 'h') return false
+                return url[idx + 2] in '0'..'9'
+            }
+            return false
         }
 
         private fun youtubeThumbnailAlias(mediaId: String): String =
@@ -403,7 +561,6 @@ class DownloadedArtworkRepository
             const val NETWORK_TIMEOUT_SECONDS = 30L
             const val MAX_ARTWORK_BYTES = 10L * 1024L * 1024L
             const val COPY_BUFFER_SIZE_BYTES = 32 * 1024
-            val GOOGLE_IMAGE_SIZE_SUFFIX_REGEX = Regex("=(?:w\\d+-h\\d+|s\\d+)[^/?]*$")
         }
     }
 
@@ -421,7 +578,7 @@ private data class DownloadedArtworkEntry(
 
 private data class ArtworkSnapshot(
     val entriesByMediaId: Map<String, DownloadedArtworkEntry>,
-    val fileNameBySourceUrl: Map<String, String>,
+    val fileBySourceUrl: Map<String, File>,
 ) {
     companion object {
         val EMPTY = ArtworkSnapshot(emptyMap(), emptyMap())

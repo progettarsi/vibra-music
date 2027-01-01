@@ -4,7 +4,7 @@
  */
 package app.vibra.benchmark
 
-import android.content.Intent
+import android.os.SystemClock
 import androidx.benchmark.macro.BaselineProfileMode
 import androidx.benchmark.macro.CompilationMode
 import androidx.benchmark.macro.FrameTimingMetric
@@ -46,19 +46,6 @@ private fun bootstrapBenchmarkState(device: UiDevice) {
     device.waitForIdle()
     device.executeShellCommand("am force-stop $TargetPackage")
     device.pressHome()
-}
-
-/** Ensures onboarding is skipped in the isolated `.benchmark` package without touching user apps. */
-private fun MacrobenchmarkScope.bootstrapBenchmarkState() {
-    val setupIntent =
-        Intent().apply {
-            setClassName(TargetPackage, "app.vibra.startup.StartupBenchmarkSetupActivity")
-            putExtra("experiment", "combined")
-            putExtra("bootstrap", true)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-    startActivityAndWait(setupIntent)
-    device.waitForIdle()
 }
 
 private fun MacrobenchmarkScope.waitForHomeReady(timeoutMs: Long = 15_000L) {
@@ -187,6 +174,8 @@ class StartupBenchmark {
         startup: StartupMode,
     ) {
         assumeFalse(BuildConfig.GENERATE_PROFILE)
+        // The setup activity can finish before its first draw. Only measure the launcher activity.
+        var prepared = false
         rule.measureRepeated(
             packageName = TargetPackage,
             metrics = listOf(StartupTimingMetric(), FrameTimingMetric()),
@@ -194,12 +183,50 @@ class StartupBenchmark {
             startupMode = startup,
             iterations = 10,
             setupBlock = {
-                bootstrapBenchmarkState()
+                if (!prepared) {
+                    bootstrapBenchmarkState(device)
+                    prepared = true
+                }
                 pressHome()
             },
         ) {
             startActivityAndWait()
             waitForHomeReady()
+        }
+    }
+}
+
+/** Run on the same populated benchmark library for both APKs, with no screen recording. */
+@RunWith(AndroidJUnit4::class)
+class HomeScrollBenchmark {
+    @get:Rule val rule = MacrobenchmarkRule()
+
+    @Test
+    fun scrollRoundTrip() {
+        assumeFalse(BuildConfig.GENERATE_PROFILE)
+        bootstrapBenchmarkState(UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()))
+        rule.measureRepeated(
+            packageName = TargetPackage,
+            metrics = listOf(FrameTimingMetric()),
+            compilationMode = CompilationMode.Partial(BaselineProfileMode.Require),
+            iterations = 8,
+            setupBlock = {
+                startActivityAndWait()
+                waitForHomeReady()
+                check(device.wait(Until.hasObject(By.scrollable(true)), 10_000)) { "Home feed missing" }
+                device.waitForIdle(2_000)
+            },
+        ) {
+            val x = device.displayWidth / 2
+            val top = device.displayHeight * 30 / 100
+            val bottom = device.displayHeight * 74 / 100
+            repeat(4) { step ->
+                val down = step >= 2
+                check(device.swipe(x, if (down) top else bottom, x, if (down) bottom else top, 36))
+                SystemClock.sleep(650)
+            }
+            device.waitForIdle(2_000)
+            check(device.currentPackageName == TargetPackage)
         }
     }
 }

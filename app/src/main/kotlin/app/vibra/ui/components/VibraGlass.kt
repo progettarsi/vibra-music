@@ -2087,7 +2087,7 @@ fun VibraEdgeFade(
     val alphaMod =
         if (visibilityAlpha != null) {
             // Keep default Auto compositing so HWUI preserves child RenderNodes carrying
-            // RenderEffects while alpha animates 0..1 (ModulateAlpha can drop RenderEffect nodes).
+            // RenderEffects and fades blur + gradient atomically as one layer.
             Modifier.graphicsLayer { alpha = visibilityAlpha().coerceIn(0f, 1f) }
         } else {
             Modifier

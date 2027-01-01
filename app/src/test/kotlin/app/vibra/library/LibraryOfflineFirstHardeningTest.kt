@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -38,6 +39,32 @@ import org.junit.Test
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class LibraryOfflineFirstHardeningTest {
+    @Test
+    fun fullLibraryReadinessDoesNotDependOnUnusedPreviewQueries() = runTest {
+        val library = FakeOfflineLibraryFacade(
+            playlistsFlow = MutableStateFlow(emptyList()),
+            likedSongsFlow = MutableStateFlow(emptyList()),
+            likedCountFlow = MutableStateFlow(0),
+        )
+        val vm = VibraLibraryViewModel(library, backgroundScope)
+        runCurrent()
+        assertTrue(vm.loaded.value)
+        assertEquals(1, library.likedSongsFlow.subscriptionCount.value)
+        assertEquals(0, library.albumPreviewFlow.subscriptionCount.value)
+        assertEquals(0, library.artistPreviewFlow.subscriptionCount.value)
+        val preview = backgroundScope.launch { vm.likedSongs.collect {} }
+        runCurrent()
+        assertEquals(2, library.likedSongsFlow.subscriptionCount.value)
+        val song = Song(SongEntity(id = "s", title = "Song", liked = true), artists = emptyList())
+        library.likedSongsFlow.value = listOf(song)
+        runCurrent()
+        assertEquals(listOf(song), vm.likedSongs.value)
+        assertEquals(listOf(song), vm.allLikedSongs.value)
+        preview.cancel()
+        advanceTimeBy(5_001)
+        assertEquals(1, library.likedSongsFlow.subscriptionCount.value)
+    }
+
     @Test
     fun observedLibraryRetainsPersistedItemsAcrossNetworkErrorsStandbyAndAnomalousEmptyResponses() =
         runTest {
@@ -152,9 +179,11 @@ class LibraryOfflineFirstHardeningTest {
         override fun mostPlayedSongsStats(fromTimeStamp: Long, limit: Int): Flow<List<SongWithStats>> = MutableStateFlow(emptyList())
         override fun mostPlayedArtists(fromTimeStamp: Long, limit: Int): Flow<List<Artist>> = MutableStateFlow(emptyList())
         override fun mostPlayedAlbums(fromTimeStamp: Long, limit: Int): Flow<List<Album>> = MutableStateFlow(emptyList())
-        override fun albumsPreview(): Flow<List<Album>> = MutableStateFlow(emptyList())
+        val albumPreviewFlow = MutableStateFlow(emptyList<Album>())
+        val artistPreviewFlow = MutableStateFlow(emptyList<Artist>())
+        override fun albumsPreview(): Flow<List<Album>> = albumPreviewFlow
         override fun allAlbums(): Flow<List<Album>> = MutableStateFlow(emptyList())
-        override fun artistsPreview(): Flow<List<Artist>> = MutableStateFlow(emptyList())
+        override fun artistsPreview(): Flow<List<Artist>> = artistPreviewFlow
         override fun allArtists(): Flow<List<Artist>> = MutableStateFlow(emptyList())
         override fun distinctListeningEpochDays(): Flow<List<Long>> = MutableStateFlow(emptyList())
         override fun listeningEventsSince(fromTimeStamp: Long): Flow<List<app.vibra.ui.profile.ListeningEventPoint>> = MutableStateFlow(emptyList())

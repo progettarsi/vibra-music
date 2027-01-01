@@ -100,11 +100,27 @@ class ManageDownloadsUseCase
                     .mapTo(mutableSetOf()) { it.request.id }
 
             val albumSongIds =
-                snapshot.songs
-                    .mapNotNull { song ->
-                        val albumId = song.album?.id ?: song.song.albumId
-                        albumId?.let { it to song.song.id }
-                    }.groupBy({ it.first }, { it.second })
+                if (snapshot.songAlbumPairs.isNotEmpty()) {
+                    val result = HashMap<String, MutableList<String>>()
+                    for (i in snapshot.songAlbumPairs.indices) {
+                        val pair = snapshot.songAlbumPairs[i]
+                        val albumId = pair.albumId ?: continue
+                        result.getOrPut(albumId) { ArrayList() }.add(pair.id)
+                    }
+                    for (i in snapshot.songs.indices) {
+                        val song = snapshot.songs[i]
+                        val albumId = song.album?.id ?: song.song.albumId ?: continue
+                        val list = result.getOrPut(albumId) { ArrayList() }
+                        if (song.song.id !in list) list.add(song.song.id)
+                    }
+                    result
+                } else {
+                    snapshot.songs
+                        .mapNotNull { song ->
+                            val albumId = song.album?.id ?: song.song.albumId
+                            albumId?.let { it to song.song.id }
+                        }.groupBy({ it.first }, { it.second })
+                }
             val playlistSongIds =
                 snapshot.playlistSongMaps
                     .groupBy({ it.playlistId }, { it.songId })

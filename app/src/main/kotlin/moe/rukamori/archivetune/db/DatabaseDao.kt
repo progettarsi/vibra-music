@@ -7,8 +7,10 @@
 
 package moe.rukamori.archivetune.db
 
+import app.vibra.library.CatalogName
 import app.vibra.library.PlaylistEdit
-import app.vibra.performance.sortedByArtistKey
+import app.vibra.library.SongOrigin
+import app.vibra.performance.sortedByCollationKey
 
 import androidx.room.Dao
 import androidx.room.Delete
@@ -24,7 +26,9 @@ import androidx.room.Upsert
 import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import moe.rukamori.archivetune.constants.AlbumSortType
 import moe.rukamori.archivetune.constants.ArtistSongSortType
@@ -129,6 +133,10 @@ interface DatabaseDao {
     @Query("SELECT * FROM playlist_edit WHERE playlistId = :id AND completedAt IS NULL ORDER BY id")
     suspend fun playlistEdits(id: String): List<PlaylistEdit>
 
+    // Vibra: a large offline edit backlog should not be materialized to check ownership.
+    @Query("SELECT * FROM playlist_edit WHERE playlistId = :id AND completedAt IS NULL ORDER BY id LIMIT 1")
+    suspend fun firstPlaylistEdit(id: String): PlaylistEdit?
+
     @Query("SELECT * FROM playlist_edit WHERE playlistId = :id AND completedAt IS NULL ORDER BY id")
     fun observePlaylistEdits(id: String): Flow<List<PlaylistEdit>>
 
@@ -197,6 +205,25 @@ interface DatabaseDao {
     @Insert
     suspend fun insertPlaylistEntry(map: PlaylistSongMap): Long
 
+    // Vibra: keep bulk edits in the enclosing transaction and reuse one statement for all rows.
+    @Insert
+    suspend fun insertPlaylistEntries(entries: List<PlaylistSongMap>): List<Long>
+
+    @Query("UPDATE playlist_song_map SET position = position + :offset WHERE playlistId = :playlistId")
+    suspend fun shiftPlaylistEntries(playlistId: String, offset: Int)
+
+    @Query("SELECT id, isLocal FROM song WHERE id IN (:ids)")
+    suspend fun songOrigins(ids: List<String>): List<SongOrigin>
+
+    @Query("SELECT isLocal FROM song WHERE id = :id")
+    suspend fun isStoredLocalSong(id: String): Boolean?
+
+    @Query("""
+        SELECT p.* FROM playlist_song_map p JOIN song s ON s.id = p.songId
+        WHERE p.playlistId = :id AND s.isLocal = 0 ORDER BY p.position
+    """)
+    suspend fun remotePlaylistEntries(id: String): List<PlaylistSongMap>
+
     @Query("UPDATE playlist_song_map SET setVideoId = :setId WHERE playlistId = :id AND id = :entryId")
     suspend fun bindPlaylistEntry(id: String, entryId: Int, setId: String)
 
@@ -232,140 +259,588 @@ interface DatabaseDao {
     @Query("UPDATE spotify_import SET localId = :toId WHERE kind = 'playlist' AND localId = :fromId")
     suspend fun remapSpotifyPlaylistImportLocalId(fromId: String, toId: String)
 
+    // Vibra: lightweight invalidation ticks omitting `format` so playback metadata writes never storm 10k-song lists.
+    @Query(
+        """
+        SELECT 1
+        WHERE NOT EXISTS (SELECT 1 FROM song WHERE 0)
+          AND NOT EXISTS (SELECT 1 FROM song_artist_map WHERE 0)
+          AND NOT EXISTS (SELECT 1 FROM artist WHERE 0)
+          AND NOT EXISTS (SELECT 1 FROM song_album_map WHERE 0)
+          AND NOT EXISTS (SELECT 1 FROM album WHERE 0)
+        """,
+    )
+    fun observeSongLibraryTick(): Flow<Int>
+
+    @Query(
+        """
+        SELECT 1
+        WHERE NOT EXISTS (SELECT 1 FROM playlist_song_map WHERE 0)
+          AND NOT EXISTS (SELECT 1 FROM song WHERE 0)
+          AND NOT EXISTS (SELECT 1 FROM song_artist_map WHERE 0)
+          AND NOT EXISTS (SELECT 1 FROM artist WHERE 0)
+          AND NOT EXISTS (SELECT 1 FROM song_album_map WHERE 0)
+          AND NOT EXISTS (SELECT 1 FROM album WHERE 0)
+        """,
+    )
+    fun observePlaylistSongsTick(): Flow<Int>
+
+    // Vibra: lightweight 2-column song-to-album projection for Download album aggregation without hydrating Song.
+    @Query("SELECT id, albumId FROM song WHERE albumId IS NOT NULL")
+    fun songAlbumPairs(): Flow<List<SongAlbumIdRow>>
+
+    // Vibra: lightweight preload for LocalSongScanner to skip MediaMetadataRetriever on unchanged files.
+    @Query(
+        """
+        SELECT s.id, s.title, s.duration, s.thumbnailUrl, s.albumId, s.albumName,
+               s.albumArtist, s.trackNumber, s.discNumber, s.year, s.dateModified,
+               f.contentLength
+        FROM song s
+        LEFT JOIN format f ON f.id = s.id
+        WHERE s.isLocal = 1
+        """,
+    )
+    suspend fun localSongPreloadRows(): List<LocalSongPreloadRow>
+
+    // Vibra: flat non-@Relation queries for O(N) HashMap bulk hydration (6 SQL queries vs 34+ chunked @Relation queries).
+    @Query("SELECT * FROM song WHERE inLibrary IS NOT NULL AND (:filterVideo = 0 OR isMusicVideo = 0) ORDER BY rowId")
+    suspend fun librarySongEntities(filterVideo: Boolean): List<SongEntity>
+
+    @Query(
+        """
+        SELECT sam.songId, sam.artistId
+        FROM song_artist_map sam
+        INNER JOIN song s ON s.id = sam.songId
+        WHERE s.inLibrary IS NOT NULL AND (:filterVideo = 0 OR s.isMusicVideo = 0)
+        ORDER BY sam.position
+        """,
+    )
+    suspend fun librarySongArtistLinks(filterVideo: Boolean): List<SongArtistLink>
+
+    @Query(
+        """
+        SELECT DISTINCT a.*
+        FROM artist a
+        INNER JOIN song_artist_map sam ON a.id = sam.artistId
+        INNER JOIN song s ON s.id = sam.songId
+        WHERE s.inLibrary IS NOT NULL AND (:filterVideo = 0 OR s.isMusicVideo = 0)
+        """,
+    )
+    suspend fun librarySongArtists(filterVideo: Boolean): List<ArtistEntity>
+
+    @Query(
+        """
+        SELECT sal.songId, sal.albumId
+        FROM song_album_map sal
+        INNER JOIN song s ON s.id = sal.songId
+        WHERE s.inLibrary IS NOT NULL AND (:filterVideo = 0 OR s.isMusicVideo = 0)
+        """,
+    )
+    suspend fun librarySongAlbumLinks(filterVideo: Boolean): List<SongAlbumLink>
+
+    @Query(
+        """
+        SELECT DISTINCT al.*
+        FROM album al
+        INNER JOIN song_album_map sal ON al.id = sal.albumId
+        INNER JOIN song s ON s.id = sal.songId
+        WHERE s.inLibrary IS NOT NULL AND (:filterVideo = 0 OR s.isMusicVideo = 0)
+        """,
+    )
+    suspend fun librarySongAlbums(filterVideo: Boolean): List<AlbumEntity>
+
+    @Query(
+        """
+        SELECT f.*
+        FROM format f
+        INNER JOIN song s ON s.id = f.id
+        WHERE s.inLibrary IS NOT NULL AND (:filterVideo = 0 OR s.isMusicVideo = 0)
+        """,
+    )
+    suspend fun librarySongFormats(filterVideo: Boolean): List<FormatEntity>
+
+    @Transaction
+    suspend fun loadLibrarySongsByRowIdHydrated(filterVideo: Boolean): List<Song> {
+        val songs = librarySongEntities(filterVideo)
+        if (songs.isEmpty()) return emptyList()
+        return hydrateSongs(
+            songs = songs,
+            artistLinks = librarySongArtistLinks(filterVideo),
+            artists = librarySongArtists(filterVideo),
+            albumLinks = librarySongAlbumLinks(filterVideo),
+            albums = librarySongAlbums(filterVideo),
+            formats = librarySongFormats(filterVideo),
+        )
+    }
+
+    @Query("SELECT * FROM song WHERE liked AND (:filterVideo = 0 OR isMusicVideo = 0) ORDER BY rowId")
+    suspend fun likedSongEntities(filterVideo: Boolean): List<SongEntity>
+
+    @Query(
+        """
+        SELECT sam.songId, sam.artistId
+        FROM song_artist_map sam
+        INNER JOIN song s ON s.id = sam.songId
+        WHERE s.liked AND (:filterVideo = 0 OR s.isMusicVideo = 0)
+        ORDER BY sam.position
+        """,
+    )
+    suspend fun likedSongArtistLinks(filterVideo: Boolean): List<SongArtistLink>
+
+    @Query(
+        """
+        SELECT DISTINCT a.*
+        FROM artist a
+        INNER JOIN song_artist_map sam ON a.id = sam.artistId
+        INNER JOIN song s ON s.id = sam.songId
+        WHERE s.liked AND (:filterVideo = 0 OR s.isMusicVideo = 0)
+        """,
+    )
+    suspend fun likedSongArtists(filterVideo: Boolean): List<ArtistEntity>
+
+    @Query(
+        """
+        SELECT sal.songId, sal.albumId
+        FROM song_album_map sal
+        INNER JOIN song s ON s.id = sal.songId
+        WHERE s.liked AND (:filterVideo = 0 OR s.isMusicVideo = 0)
+        """,
+    )
+    suspend fun likedSongAlbumLinks(filterVideo: Boolean): List<SongAlbumLink>
+
+    @Query(
+        """
+        SELECT DISTINCT al.*
+        FROM album al
+        INNER JOIN song_album_map sal ON al.id = sal.albumId
+        INNER JOIN song s ON s.id = sal.songId
+        WHERE s.liked AND (:filterVideo = 0 OR s.isMusicVideo = 0)
+        """,
+    )
+    suspend fun likedSongAlbums(filterVideo: Boolean): List<AlbumEntity>
+
+    @Query(
+        """
+        SELECT f.*
+        FROM format f
+        INNER JOIN song s ON s.id = f.id
+        WHERE s.liked AND (:filterVideo = 0 OR s.isMusicVideo = 0)
+        """,
+    )
+    suspend fun likedSongFormats(filterVideo: Boolean): List<FormatEntity>
+
+    @Transaction
+    suspend fun loadLikedSongsByRowIdHydrated(filterVideo: Boolean): List<Song> {
+        val songs = likedSongEntities(filterVideo)
+        if (songs.isEmpty()) return emptyList()
+        return hydrateSongs(
+            songs = songs,
+            artistLinks = likedSongArtistLinks(filterVideo),
+            artists = likedSongArtists(filterVideo),
+            albumLinks = likedSongAlbumLinks(filterVideo),
+            albums = likedSongAlbums(filterVideo),
+            formats = likedSongFormats(filterVideo),
+        )
+    }
+
+    @Query("SELECT * FROM song WHERE isLocal = 1 ORDER BY title COLLATE NOCASE, id")
+    suspend fun localSongEntities(): List<SongEntity>
+
+    @Query(
+        """
+        SELECT sam.songId, sam.artistId
+        FROM song_artist_map sam
+        INNER JOIN song s ON s.id = sam.songId
+        WHERE s.isLocal = 1
+        ORDER BY sam.position
+        """,
+    )
+    suspend fun localSongArtistLinks(): List<SongArtistLink>
+
+    @Query(
+        """
+        SELECT DISTINCT a.*
+        FROM artist a
+        INNER JOIN song_artist_map sam ON a.id = sam.artistId
+        INNER JOIN song s ON s.id = sam.songId
+        WHERE s.isLocal = 1
+        """,
+    )
+    suspend fun localSongArtists(): List<ArtistEntity>
+
+    @Query(
+        """
+        SELECT sal.songId, sal.albumId
+        FROM song_album_map sal
+        INNER JOIN song s ON s.id = sal.songId
+        WHERE s.isLocal = 1
+        """,
+    )
+    suspend fun localSongAlbumLinks(): List<SongAlbumLink>
+
+    @Query(
+        """
+        SELECT DISTINCT al.*
+        FROM album al
+        INNER JOIN song_album_map sal ON al.id = sal.albumId
+        INNER JOIN song s ON s.id = sal.songId
+        WHERE s.isLocal = 1
+        """,
+    )
+    suspend fun localSongAlbums(): List<AlbumEntity>
+
+    @Query(
+        """
+        SELECT f.*
+        FROM format f
+        INNER JOIN song s ON s.id = f.id
+        WHERE s.isLocal = 1
+        """,
+    )
+    suspend fun localSongFormats(): List<FormatEntity>
+
+    @Transaction
+    suspend fun loadLocalSongsHydrated(): List<Song> {
+        val songs = localSongEntities()
+        if (songs.isEmpty()) return emptyList()
+        return hydrateSongs(
+            songs = songs,
+            artistLinks = localSongArtistLinks(),
+            artists = localSongArtists(),
+            albumLinks = localSongAlbumLinks(),
+            albums = localSongAlbums(),
+            formats = localSongFormats(),
+        )
+    }
+
+    @Query(
+        """
+        SELECT DISTINCT s.*
+        FROM song s
+        INNER JOIN playlist_song_map psm ON psm.songId = s.id
+        WHERE psm.playlistId = :playlistId
+        """,
+    )
+    suspend fun playlistSongEntities(playlistId: String): List<SongEntity>
+
+    @Query(
+        """
+        SELECT sam.songId, sam.artistId
+        FROM song_artist_map sam
+        WHERE sam.songId IN (SELECT songId FROM playlist_song_map WHERE playlistId = :playlistId)
+        ORDER BY sam.position
+        """,
+    )
+    suspend fun playlistSongArtistLinks(playlistId: String): List<SongArtistLink>
+
+    @Query(
+        """
+        SELECT DISTINCT a.*
+        FROM artist a
+        INNER JOIN song_artist_map sam ON a.id = sam.artistId
+        WHERE sam.songId IN (SELECT songId FROM playlist_song_map WHERE playlistId = :playlistId)
+        """,
+    )
+    suspend fun playlistSongArtists(playlistId: String): List<ArtistEntity>
+
+    @Query(
+        """
+        SELECT sal.songId, sal.albumId
+        FROM song_album_map sal
+        WHERE sal.songId IN (SELECT songId FROM playlist_song_map WHERE playlistId = :playlistId)
+        """,
+    )
+    suspend fun playlistSongAlbumLinks(playlistId: String): List<SongAlbumLink>
+
+    @Query(
+        """
+        SELECT DISTINCT al.*
+        FROM album al
+        INNER JOIN song_album_map sal ON al.id = sal.albumId
+        WHERE sal.songId IN (SELECT songId FROM playlist_song_map WHERE playlistId = :playlistId)
+        """,
+    )
+    suspend fun playlistSongAlbums(playlistId: String): List<AlbumEntity>
+
+    @Query(
+        """
+        SELECT f.*
+        FROM format f
+        WHERE f.id IN (SELECT songId FROM playlist_song_map WHERE playlistId = :playlistId)
+        """,
+    )
+    suspend fun playlistSongFormats(playlistId: String): List<FormatEntity>
+
+    @Transaction
+    suspend fun loadPlaylistSongsHydrated(playlistId: String): List<PlaylistSong> {
+        val maps = playlistEntries(playlistId)
+        if (maps.isEmpty()) return emptyList()
+        val hydrated =
+            hydrateSongs(
+                songs = playlistSongEntities(playlistId),
+                artistLinks = playlistSongArtistLinks(playlistId),
+                artists = playlistSongArtists(playlistId),
+                albumLinks = playlistSongAlbumLinks(playlistId),
+                albums = playlistSongAlbums(playlistId),
+                formats = playlistSongFormats(playlistId),
+            )
+        val songById = HashMap<String, Song>((hydrated.size * 4) / 3 + 1)
+        for (i in hydrated.indices) {
+            val song = hydrated[i]
+            songById[song.song.id] = song
+        }
+        val result = ArrayList<PlaylistSong>(maps.size)
+        for (i in maps.indices) {
+            val map = maps[i]
+            val song = songById[map.songId] ?: continue
+            result.add(PlaylistSong(map = map, song = song))
+        }
+        return result
+    }
+
+    @Query("SELECT * FROM song")
+    suspend fun allSongEntities(): List<SongEntity>
+
+    @Query("SELECT songId, artistId FROM song_artist_map ORDER BY position")
+    suspend fun allSongArtistLinks(): List<SongArtistLink>
+
+    @Query("SELECT * FROM artist")
+    suspend fun allArtistEntitiesSuspend(): List<ArtistEntity>
+
+    @Query("SELECT songId, albumId FROM song_album_map")
+    suspend fun allSongAlbumLinks(): List<SongAlbumLink>
+
+    @Query("SELECT * FROM album")
+    suspend fun allAlbumEntitiesSuspend(): List<AlbumEntity>
+
+    @Query("SELECT * FROM format")
+    suspend fun allFormatEntities(): List<FormatEntity>
+
+    @Transaction
+    suspend fun loadAllSongsHydrated(): List<Song> {
+        val songs = allSongEntities()
+        if (songs.isEmpty()) return emptyList()
+        return hydrateSongs(
+            songs = songs,
+            artistLinks = allSongArtistLinks(),
+            artists = allArtistEntitiesSuspend(),
+            albumLinks = allSongAlbumLinks(),
+            albums = allAlbumEntitiesSuspend(),
+            formats = allFormatEntities(),
+        )
+    }
+
+    @Query("SELECT * FROM song WHERE inLibrary IS NOT NULL OR isLocal = 1 ORDER BY rowId")
+    suspend fun importSongCandidateEntities(): List<SongEntity>
+
+    @Query(
+        """
+        SELECT sam.songId, sam.artistId
+        FROM song_artist_map sam
+        INNER JOIN song s ON s.id = sam.songId
+        WHERE s.inLibrary IS NOT NULL OR s.isLocal = 1
+        ORDER BY sam.position
+        """,
+    )
+    suspend fun importSongCandidateArtistLinks(): List<SongArtistLink>
+
+    @Query(
+        """
+        SELECT DISTINCT a.*
+        FROM artist a
+        INNER JOIN song_artist_map sam ON a.id = sam.artistId
+        INNER JOIN song s ON s.id = sam.songId
+        WHERE s.inLibrary IS NOT NULL OR s.isLocal = 1
+        """,
+    )
+    suspend fun importSongCandidateArtists(): List<ArtistEntity>
+
+    @Query(
+        """
+        SELECT sal.songId, sal.albumId
+        FROM song_album_map sal
+        INNER JOIN song s ON s.id = sal.songId
+        WHERE s.inLibrary IS NOT NULL OR s.isLocal = 1
+        """,
+    )
+    suspend fun importSongCandidateAlbumLinks(): List<SongAlbumLink>
+
+    @Query(
+        """
+        SELECT DISTINCT al.*
+        FROM album al
+        INNER JOIN song_album_map sal ON al.id = sal.albumId
+        INNER JOIN song s ON s.id = sal.songId
+        WHERE s.inLibrary IS NOT NULL OR s.isLocal = 1
+        """,
+    )
+    suspend fun importSongCandidateAlbums(): List<AlbumEntity>
+
+    @Query(
+        """
+        SELECT f.*
+        FROM format f
+        INNER JOIN song s ON s.id = f.id
+        WHERE s.inLibrary IS NOT NULL OR s.isLocal = 1
+        """,
+    )
+    suspend fun importSongCandidateFormats(): List<FormatEntity>
+
+    @Transaction
+    suspend fun loadImportSongCandidatesHydrated(): List<Song> {
+        val songs = importSongCandidateEntities()
+        if (songs.isEmpty()) return emptyList()
+        return hydrateSongs(
+            songs = songs,
+            artistLinks = importSongCandidateArtistLinks(),
+            artists = importSongCandidateArtists(),
+            albumLinks = importSongCandidateAlbumLinks(),
+            albums = importSongCandidateAlbums(),
+            formats = importSongCandidateFormats(),
+        )
+    }
+
+    @Query("SELECT * FROM song WHERE id IN (:ids)")
+    suspend fun songEntitiesByIds(ids: List<String>): List<SongEntity>
+
+    @Query("SELECT songId, artistId FROM song_artist_map WHERE songId IN (:ids) ORDER BY position")
+    suspend fun songArtistLinksBySongIds(ids: List<String>): List<SongArtistLink>
+
+    @Query("SELECT songId, albumId FROM song_album_map WHERE songId IN (:ids)")
+    suspend fun songAlbumLinksBySongIds(ids: List<String>): List<SongAlbumLink>
+
+    // Vibra: chunked HashMap hydration for arbitrary ID lists (safe above SQLite's 999 bind limit).
+    @Transaction
+    suspend fun getSongsByIdsHydrated(ids: List<String>): List<Song> {
+        if (ids.isEmpty()) return emptyList()
+        val uniqueIds = ids.distinct()
+        val songs = ArrayList<SongEntity>(uniqueIds.size)
+        val artistLinks = ArrayList<SongArtistLink>(uniqueIds.size)
+        val albumLinks = ArrayList<SongAlbumLink>(uniqueIds.size)
+        val formats = ArrayList<FormatEntity>(uniqueIds.size)
+        uniqueIds.chunked(BULK_HYDRATION_CHUNK_SIZE).forEach { chunk ->
+            songs.addAll(songEntitiesByIds(chunk))
+            artistLinks.addAll(songArtistLinksBySongIds(chunk))
+            albumLinks.addAll(songAlbumLinksBySongIds(chunk))
+            formats.addAll(getFormatsByIds(chunk))
+        }
+        if (songs.isEmpty()) return emptyList()
+        val artistIds = artistLinks.mapTo(HashSet()) { it.artistId }.toList()
+        val artists =
+            if (artistIds.isEmpty()) {
+                emptyList()
+            } else {
+                artistIds.chunked(BULK_HYDRATION_CHUNK_SIZE).flatMap { getArtistEntitiesByIds(it) }
+            }
+        val albumIds = albumLinks.mapTo(HashSet()) { it.albumId }.toList()
+        val albums =
+            if (albumIds.isEmpty()) {
+                emptyList()
+            } else {
+                albumIds.chunked(BULK_HYDRATION_CHUNK_SIZE).flatMap { getAlbumEntitiesByIds(it) }
+            }
+        return hydrateSongs(songs, artistLinks, artists, albumLinks, albums, formats)
+    }
+
+    fun songsByIdsHydrated(ids: List<String>): Flow<List<Song>> {
+        if (ids.isEmpty()) return flowOf(emptyList())
+        val uniqueIds = ids.distinct()
+        return observeSongLibraryTick().conflate().map { getSongsByIdsHydrated(uniqueIds) }
+    }
+
     @Transaction
     @Query("SELECT song.* FROM song INNER JOIN format ON format.id = song.id WHERE song.isLocal = 0")
     fun downloadedSongsList(): List<Song>
 
-    @Transaction
-    @Query("SELECT * FROM song WHERE inLibrary IS NOT NULL ORDER BY rowId")
-    fun songsByRowIdAsc(): Flow<List<Song>>
+    fun songsByRowIdAsc(): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map { loadLibrarySongsByRowIdHydrated(filterVideo = false) }
 
     @Query("SELECT id FROM song WHERE inLibrary IS NOT NULL")
     suspend fun librarySongIds(): List<String>
 
-    @Transaction
-    @Query("SELECT * FROM song WHERE inLibrary IS NOT NULL ORDER BY inLibrary")
-    fun songsByCreateDateAsc(): Flow<List<Song>>
+    fun songsByCreateDateAsc(): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map {
+            loadLibrarySongsByRowIdHydrated(filterVideo = false).sortedBy { it.song.inLibrary }
+        }
 
-    @Transaction
-    @Query("SELECT * FROM song WHERE inLibrary IS NOT NULL ORDER BY title")
-    fun songsByNameAsc(): Flow<List<Song>>
+    fun songsByNameAsc(): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map {
+            loadLibrarySongsByRowIdHydrated(filterVideo = false).sortedBy { it.song.title }
+        }
 
-    @Transaction
-    @Query("SELECT * FROM song WHERE inLibrary IS NOT NULL ORDER BY totalPlayTime")
-    fun songsByPlayTimeAsc(): Flow<List<Song>>
+    fun songsByPlayTimeAsc(): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map {
+            loadLibrarySongsByRowIdHydrated(filterVideo = false).sortedBy { it.song.totalPlayTime }
+        }
 
     fun songs(
         sortType: SongSortType,
         descending: Boolean,
         filterVideo: Boolean = false,
-    ) = when (sortType) {
-        SongSortType.CREATE_DATE -> {
-            if (filterVideo) {
-                songsByCreateDateAscNoVideo()
-            } else {
-                songsByCreateDateAsc()
-            }
-        }
-
-        SongSortType.NAME -> {
-            (
-                if (filterVideo) {
-                    songsByNameAscNoVideo()
-                } else {
-                    songsByNameAsc()
+    ): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map {
+            val visible =
+                loadLibrarySongsByRowIdHydrated(filterVideo)
+                    .filter { song -> song.artists.none { it.blockedAt != null } }
+            val sorted =
+                when (sortType) {
+                    SongSortType.CREATE_DATE -> visible.sortedBy { it.song.inLibrary }
+                    SongSortType.NAME -> {
+                        val collator = Collator.getInstance(Locale.getDefault())
+                        collator.strength = Collator.PRIMARY
+                        visible.sortedByCollationKey(collator, key = { it.song.title }, tieBreaker = { it.song.title })
+                    }
+                    SongSortType.ARTIST -> {
+                        val collator = Collator.getInstance(Locale.getDefault())
+                        collator.strength = Collator.PRIMARY
+                        visible.sortedByCollationKey(collator) { song ->
+                            song.artists.joinToString("") { artist -> artist.name }
+                        }
+                    }
+                    SongSortType.PLAY_TIME -> visible.sortedBy { it.song.totalPlayTime }
                 }
-            ).map { songs ->
-                val collator = Collator.getInstance(Locale.getDefault())
-                collator.strength = Collator.PRIMARY
-                songs.sortedWith(compareBy(collator) { it.song.title })
-            }
+            sorted.reversed(descending)
         }
 
-        SongSortType.ARTIST -> {
-            (
-                if (filterVideo) {
-                    songsByRowIdAscNoVideo()
-                } else {
-                    songsByRowIdAsc()
-                }
-            ).map { songs ->
-                val collator = Collator.getInstance(Locale.getDefault())
-                collator.strength = Collator.PRIMARY
-                songs.sortedByArtistKey(collator) { song -> song.artists.joinToString("") { artist -> artist.name } }
-            }
+    fun songsByRowIdAscNoVideo(): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map { loadLibrarySongsByRowIdHydrated(filterVideo = true) }
+
+    fun songsByCreateDateAscNoVideo(): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map {
+            loadLibrarySongsByRowIdHydrated(filterVideo = true).sortedBy { it.song.inLibrary }
         }
 
-        SongSortType.PLAY_TIME -> {
-            if (filterVideo) {
-                songsByPlayTimeAscNoVideo()
-            } else {
-                songsByPlayTimeAsc()
-            }
+    fun songsByNameAscNoVideo(): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map {
+            loadLibrarySongsByRowIdHydrated(filterVideo = true).sortedBy { it.song.title }
         }
-    }.map { songs ->
-        songs.filter { song -> song.artists.none { it.blockedAt != null } }.reversed(descending)
-    }
 
-    @Transaction
-    @Query(
-        """
-        SELECT * FROM song
-        WHERE inLibrary IS NOT NULL AND isMusicVideo = 0
-        ORDER BY song.id
-        """,
-    )
-    fun songsByRowIdAscNoVideo(): Flow<List<Song>>
+    fun songsByPlayTimeAscNoVideo(): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map {
+            loadLibrarySongsByRowIdHydrated(filterVideo = true).sortedBy { it.song.totalPlayTime }
+        }
 
-    @Transaction
-    @Query(
-        """
-        SELECT * FROM song
-        WHERE inLibrary IS NOT NULL AND isMusicVideo = 0
-        ORDER BY inLibrary
-        """,
-    )
-    fun songsByCreateDateAscNoVideo(): Flow<List<Song>>
+    fun likedSongsByRowIdAsc(): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map { loadLikedSongsByRowIdHydrated(filterVideo = false) }
 
-    @Transaction
-    @Query(
-        """
-        SELECT * FROM song
-        WHERE inLibrary IS NOT NULL AND isMusicVideo = 0
-        ORDER BY title
-        """,
-    )
-    fun songsByNameAscNoVideo(): Flow<List<Song>>
-
-    @Transaction
-    @Query(
-        """
-        SELECT * FROM song
-        WHERE inLibrary IS NOT NULL AND isMusicVideo = 0
-        ORDER BY totalPlayTime
-        """,
-    )
-    fun songsByPlayTimeAscNoVideo(): Flow<List<Song>>
-
-    @Transaction
-    @Query("SELECT * FROM song WHERE liked ORDER BY rowId")
-    fun likedSongsByRowIdAsc(): Flow<List<Song>>
-
-    @Transaction
-    @Query("SELECT * FROM song WHERE liked ORDER BY likedDate, rowId")
-    fun likedSongsByCreateDateAsc(): Flow<List<Song>>
+    fun likedSongsByCreateDateAsc(): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map {
+            loadLikedSongsByRowIdHydrated(filterVideo = false).sortedBy { it.song.likedDate }
+        }
 
     @Transaction
     @Query("SELECT * FROM song WHERE liked ORDER BY likedDate DESC, rowId DESC LIMIT :limit")
     fun likedSongsPreview(limit: Int = 8): Flow<List<Song>>
 
-    @Transaction
-    @Query("SELECT * FROM song WHERE liked ORDER BY title")
-    fun likedSongsByNameAsc(): Flow<List<Song>>
+    fun likedSongsByNameAsc(): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map {
+            loadLikedSongsByRowIdHydrated(filterVideo = false).sortedBy { it.song.title }
+        }
 
-    @Transaction
-    @Query("SELECT * FROM song WHERE liked ORDER BY totalPlayTime")
-    fun likedSongsByPlayTimeAsc(): Flow<List<Song>>
+    fun likedSongsByPlayTimeAsc(): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map {
+            loadLikedSongsByRowIdHydrated(filterVideo = false).sortedBy { it.song.totalPlayTime }
+        }
 
     @Query("SELECT id, likedDate FROM song WHERE liked AND likedDate IS NOT NULL AND id IN (:songIds)")
     suspend fun likedSongDates(songIds: List<String>): List<LikedSongDate>
@@ -377,93 +852,48 @@ interface DatabaseDao {
         sortType: SongSortType,
         descending: Boolean,
         filterVideo: Boolean = false,
-    ) = when (sortType) {
-        SongSortType.CREATE_DATE -> {
-            if (filterVideo) {
-                likedSongsByCreateDateAscNoVideo()
-            } else {
-                likedSongsByCreateDateAsc()
-            }
-        }
-
-        SongSortType.NAME -> {
-            (
-                if (filterVideo) {
-                    likedSongsByNameAscNoVideo()
-                } else {
-                    likedSongsByNameAsc()
+    ): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map {
+            val visible =
+                loadLikedSongsByRowIdHydrated(filterVideo)
+                    .filter { song -> song.artists.none { it.blockedAt != null } }
+            val sorted =
+                when (sortType) {
+                    SongSortType.CREATE_DATE -> visible.sortedBy { it.song.likedDate }
+                    SongSortType.NAME -> {
+                        val collator = Collator.getInstance(Locale.getDefault())
+                        collator.strength = Collator.PRIMARY
+                        visible.sortedByCollationKey(collator, key = { it.song.title }, tieBreaker = { it.song.title })
+                    }
+                    SongSortType.ARTIST -> {
+                        val collator = Collator.getInstance(Locale.getDefault())
+                        collator.strength = Collator.PRIMARY
+                        visible.sortedByCollationKey(collator) { song ->
+                            song.artists.joinToString("") { artist -> artist.name }
+                        }
+                    }
+                    SongSortType.PLAY_TIME -> visible.sortedBy { it.song.totalPlayTime }
                 }
-            ).map { songs ->
-                val collator = Collator.getInstance(Locale.getDefault())
-                collator.strength = Collator.PRIMARY
-                songs.sortedWith(compareBy(collator) { it.song.title })
-            }
+            sorted.reversed(descending)
         }
 
-        SongSortType.ARTIST -> {
-            (
-                if (filterVideo) {
-                    likedSongsByRowIdAscNoVideo()
-                } else {
-                    likedSongsByRowIdAsc()
-                }
-            ).map { songs ->
-                val collator = Collator.getInstance(Locale.getDefault())
-                collator.strength = Collator.PRIMARY
-                songs.sortedByArtistKey(collator) { song -> song.artists.joinToString("") { artist -> artist.name } }
-            }
+    fun likedSongsByRowIdAscNoVideo(): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map { loadLikedSongsByRowIdHydrated(filterVideo = true) }
+
+    fun likedSongsByCreateDateAscNoVideo(): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map {
+            loadLikedSongsByRowIdHydrated(filterVideo = true).sortedBy { it.song.likedDate }
         }
 
-        SongSortType.PLAY_TIME -> {
-            if (filterVideo) {
-                likedSongsByPlayTimeAscNoVideo()
-            } else {
-                likedSongsByPlayTimeAsc()
-            }
+    fun likedSongsByNameAscNoVideo(): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map {
+            loadLikedSongsByRowIdHydrated(filterVideo = true).sortedBy { it.song.title }
         }
-    }.map { songs ->
-        songs.filter { song -> song.artists.none { it.blockedAt != null } }.reversed(descending)
-    }
 
-    @Transaction
-    @Query(
-        """
-        SELECT * FROM song
-        WHERE liked AND isMusicVideo = 0
-        ORDER BY song.rowid
-        """,
-    )
-    fun likedSongsByRowIdAscNoVideo(): Flow<List<Song>>
-
-    @Transaction
-    @Query(
-        """
-        SELECT * FROM song
-        WHERE liked AND isMusicVideo = 0
-        ORDER BY likedDate, song.rowid
-        """,
-    )
-    fun likedSongsByCreateDateAscNoVideo(): Flow<List<Song>>
-
-    @Transaction
-    @Query(
-        """
-        SELECT * FROM song
-        WHERE liked AND isMusicVideo = 0
-        ORDER BY title
-        """,
-    )
-    fun likedSongsByNameAscNoVideo(): Flow<List<Song>>
-
-    @Transaction
-    @Query(
-        """
-        SELECT * FROM song
-        WHERE liked AND isMusicVideo = 0
-        ORDER BY totalPlayTime
-        """,
-    )
-    fun likedSongsByPlayTimeAscNoVideo(): Flow<List<Song>>
+    fun likedSongsByPlayTimeAscNoVideo(): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map {
+            loadLikedSongsByRowIdHydrated(filterVideo = true).sortedBy { it.song.totalPlayTime }
+        }
 
     @Transaction
     @Query("SELECT COUNT(1) FROM song WHERE liked")
@@ -473,17 +903,14 @@ interface DatabaseDao {
     @Query("SELECT song.* FROM song JOIN song_album_map ON song.id = song_album_map.songId WHERE song_album_map.albumId = COALESCE((SELECT targetId FROM local_music_alias WHERE sourceId = :albumId AND kind = 'album'), :albumId) ORDER BY COALESCE(song.discNumber, 1), COALESCE(song.trackNumber, song_album_map.`index` + 1), song.isLocal DESC, song.id")
     fun albumSongs(albumId: String): Flow<List<Song>>
 
-    @Transaction
-    @Query("SELECT * FROM playlist_song_map WHERE playlistId = :playlistId ORDER BY position")
-    fun playlistSongs(playlistId: String): Flow<List<PlaylistSong>>
+    fun playlistSongs(playlistId: String): Flow<List<PlaylistSong>> =
+        observePlaylistSongsTick().conflate().map { loadPlaylistSongsHydrated(playlistId) }
 
     // Vibra: the auto-download decision needs only the IDs, not every Song relation.
     @Query("SELECT songId FROM playlist_song_map WHERE playlistId = :playlistId ORDER BY position")
     fun playlistSongIdsForAutoDownload(playlistId: String): List<String>
 
-    @Transaction
-    @Query("SELECT * FROM playlist_song_map WHERE playlistId = :playlistId ORDER BY position")
-    suspend fun getPlaylistSongs(playlistId: String): List<PlaylistSong>
+    suspend fun getPlaylistSongs(playlistId: String): List<PlaylistSong> = loadPlaylistSongsHydrated(playlistId)
 
     @Transaction
     @Query(
@@ -516,7 +943,7 @@ interface DatabaseDao {
             artistSongsByNameAsc(artistId).map { artistSongs ->
                 val collator = Collator.getInstance(Locale.getDefault())
                 collator.strength = Collator.PRIMARY
-                artistSongs.sortedWith(compareBy(collator) { it.song.title })
+                artistSongs.sortedByCollationKey(collator) { it.song.title }
             }
         }
 
@@ -1047,13 +1474,9 @@ interface DatabaseDao {
     @Query("SELECT * FROM song WHERE id = :songId LIMIT 1")
     fun getSongByIdBlocking(songId: String): Song?
 
-    @Transaction
-    @Query("SELECT * FROM song WHERE id IN (:songIds)")
-    suspend fun getSongsByIds(songIds: List<String>): List<Song>
+    suspend fun getSongsByIds(songIds: List<String>): List<Song> = getSongsByIdsHydrated(songIds)
 
-    @Transaction
-    @Query("SELECT * FROM song WHERE id IN (:songIds)")
-    fun songsByIds(songIds: List<String>): Flow<List<Song>>
+    fun songsByIds(songIds: List<String>): Flow<List<Song>> = songsByIdsHydrated(songIds)
 
     @Query("SELECT * FROM podcast WHERE browseId = :browseId LIMIT 1")
     fun podcast(browseId: String): Flow<PodcastEntity?>
@@ -1077,9 +1500,8 @@ interface DatabaseDao {
     @Query("SELECT * FROM song_artist_map WHERE songId = :songId")
     fun songArtistMap(songId: String): List<SongArtistMap>
 
-    @Transaction
-    @Query("SELECT * FROM song")
-    fun allSongs(): Flow<List<Song>>
+    fun allSongs(): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map { loadAllSongsHydrated() }
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
@@ -1088,16 +1510,24 @@ interface DatabaseDao {
 
     @Transaction
     @Query(
-        "SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist ORDER BY rowId",
+        """
+        SELECT playlist.*, COALESCE(pc.songCount, 0) AS songCount
+        FROM playlist
+        LEFT JOIN (
+            SELECT playlistId, COUNT(*) AS songCount
+            FROM playlist_song_map
+            GROUP BY playlistId
+        ) pc ON pc.playlistId = playlist.id
+        ORDER BY playlist.rowId
+        """,
     )
     fun allPlaylistsForDownloads(): Flow<List<Playlist>>
 
     @Query("SELECT * FROM playlist_song_map ORDER BY playlistId, position")
     fun allPlaylistSongMapsForDownloads(): Flow<List<PlaylistSongMap>>
 
-    @Transaction
-    @Query("SELECT * FROM song WHERE isLocal = 1 ORDER BY title COLLATE NOCASE, id")
-    fun localSongs(): Flow<List<Song>>
+    fun localSongs(): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map { loadLocalSongsHydrated() }
 
     @Query("SELECT id FROM song WHERE isLocal = 1")
     suspend fun localSongIds(): List<String>
@@ -1166,24 +1596,58 @@ interface DatabaseDao {
     @Query("DELETE FROM lyrics WHERE source = 'REMOTE'")
     fun clearRemoteLyrics()
 
+    // Vibra: aggregate library_song_artist_map once in a derived table instead of correlated per-artist subqueries.
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query(
-        "SELECT *, (SELECT COUNT(1) FROM library_song_artist_map JOIN song ON library_song_artist_map.songId = song.id WHERE artistId = artist.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1)) AS songCount FROM artist WHERE songCount > 0 ORDER BY rowId",
+        """
+        SELECT artist.*, stats.songCount AS songCount
+        FROM artist
+        INNER JOIN (
+            SELECT lsam.artistId AS artistId, COUNT(1) AS songCount
+            FROM library_song_artist_map lsam
+            INNER JOIN song s ON lsam.songId = s.id
+            WHERE s.inLibrary IS NOT NULL OR s.isLocal = 1
+            GROUP BY lsam.artistId
+        ) AS stats ON artist.id = stats.artistId
+        ORDER BY artist.rowId
+        """,
     )
     fun artistsByCreateDateAsc(): Flow<List<Artist>>
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query(
-        "SELECT *, (SELECT COUNT(1) FROM library_song_artist_map JOIN song ON library_song_artist_map.songId = song.id WHERE artistId = artist.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1)) AS songCount FROM artist WHERE songCount > 0 ORDER BY name",
+        """
+        SELECT artist.*, stats.songCount AS songCount
+        FROM artist
+        INNER JOIN (
+            SELECT lsam.artistId AS artistId, COUNT(1) AS songCount
+            FROM library_song_artist_map lsam
+            INNER JOIN song s ON lsam.songId = s.id
+            WHERE s.inLibrary IS NOT NULL OR s.isLocal = 1
+            GROUP BY lsam.artistId
+        ) AS stats ON artist.id = stats.artistId
+        ORDER BY artist.name
+        """,
     )
     fun artistsByNameAsc(): Flow<List<Artist>>
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query(
-        "SELECT *, (SELECT COUNT(1) FROM library_song_artist_map JOIN song ON library_song_artist_map.songId = song.id WHERE artistId = artist.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1)) AS songCount FROM artist WHERE songCount > 0 ORDER BY songCount",
+        """
+        SELECT artist.*, stats.songCount AS songCount
+        FROM artist
+        INNER JOIN (
+            SELECT lsam.artistId AS artistId, COUNT(1) AS songCount
+            FROM library_song_artist_map lsam
+            INNER JOIN song s ON lsam.songId = s.id
+            WHERE s.inLibrary IS NOT NULL OR s.isLocal = 1
+            GROUP BY lsam.artistId
+        ) AS stats ON artist.id = stats.artistId
+        ORDER BY stats.songCount
+        """,
     )
     fun artistsBySongCountAsc(): Flow<List<Artist>>
 
@@ -1191,23 +1655,19 @@ interface DatabaseDao {
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query(
         """
-        SELECT artist.*,
-               (SELECT COUNT(1)
-                FROM library_song_artist_map
-                         JOIN song ON library_song_artist_map.songId = song.id
-                WHERE artistId = artist.id
-                  AND (song.inLibrary IS NOT NULL OR song.isLocal = 1)) AS songCount
+        SELECT artist.*, stats.songCount AS songCount
         FROM artist
-                 LEFT JOIN(SELECT artistId, SUM(totalPlayTime) AS totalPlayTime
-                      FROM library_song_artist_map
-                               JOIN song
-                                    ON library_song_artist_map.songId = song.id
-                      GROUP BY artistId
-                      ORDER BY totalPlayTime)
-                     ON artist.id = artistId
-        WHERE songCount > 0
-        ORDER BY COALESCE(totalPlayTime, 0)
-    """,
+        INNER JOIN (
+            SELECT lsam.artistId AS artistId,
+                   SUM(CASE WHEN s.inLibrary IS NOT NULL OR s.isLocal = 1 THEN 1 ELSE 0 END) AS songCount,
+                   COALESCE(SUM(s.totalPlayTime), 0) AS totalPlayTime
+            FROM library_song_artist_map lsam
+            INNER JOIN song s ON lsam.songId = s.id
+            GROUP BY lsam.artistId
+            HAVING songCount > 0
+        ) AS stats ON artist.id = stats.artistId
+        ORDER BY stats.totalPlayTime
+        """,
     )
     fun artistsByPlayTimeAsc(): Flow<List<Artist>>
 
@@ -1215,44 +1675,77 @@ interface DatabaseDao {
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query(
         """
-        SELECT artist.*,
-               (SELECT COUNT(1)
-                FROM library_song_artist_map
-                         JOIN song ON library_song_artist_map.songId = song.id
-                WHERE artistId = artist.id
-                  AND (song.inLibrary IS NOT NULL OR song.isLocal = 1)) AS songCount
+        SELECT artist.*, stats.songCount AS songCount
         FROM artist
-                 LEFT JOIN(SELECT artistId, SUM(totalPlayTime) AS totalPlayTime
-                      FROM library_song_artist_map
-                               JOIN song
-                                    ON library_song_artist_map.songId = song.id
-                      GROUP BY artistId
-                      ORDER BY totalPlayTime)
-                     ON artist.id = artistId
-        WHERE songCount > 0
-        ORDER BY COALESCE(totalPlayTime, 0) DESC, artist.rowId DESC LIMIT :limit
-    """,
+        INNER JOIN (
+            SELECT lsam.artistId AS artistId,
+                   SUM(CASE WHEN s.inLibrary IS NOT NULL OR s.isLocal = 1 THEN 1 ELSE 0 END) AS songCount,
+                   COALESCE(SUM(s.totalPlayTime), 0) AS totalPlayTime
+            FROM library_song_artist_map lsam
+            INNER JOIN song s ON lsam.songId = s.id
+            GROUP BY lsam.artistId
+            HAVING songCount > 0
+        ) AS stats ON artist.id = stats.artistId
+        ORDER BY stats.totalPlayTime DESC, artist.rowId DESC
+        LIMIT :limit
+        """,
     )
     fun artistsPreview(limit: Int = 8): Flow<List<Artist>>
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query(
-        "SELECT *, (SELECT COUNT(1) FROM library_song_artist_map JOIN song ON library_song_artist_map.songId = song.id WHERE artistId = artist.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1)) AS songCount FROM artist WHERE bookmarkedAt IS NOT NULL ORDER BY bookmarkedAt",
+        """
+        SELECT artist.*, COALESCE(stats.songCount, 0) AS songCount
+        FROM artist
+        LEFT JOIN (
+            SELECT lsam.artistId AS artistId, COUNT(1) AS songCount
+            FROM library_song_artist_map lsam
+            INNER JOIN song s ON lsam.songId = s.id
+            WHERE s.inLibrary IS NOT NULL OR s.isLocal = 1
+            GROUP BY lsam.artistId
+        ) AS stats ON artist.id = stats.artistId
+        WHERE artist.bookmarkedAt IS NOT NULL
+        ORDER BY artist.bookmarkedAt
+        """,
     )
     fun artistsBookmarkedByCreateDateAsc(): Flow<List<Artist>>
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query(
-        "SELECT *, (SELECT COUNT(1) FROM library_song_artist_map JOIN song ON library_song_artist_map.songId = song.id WHERE artistId = artist.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1)) AS songCount FROM artist WHERE bookmarkedAt IS NOT NULL ORDER BY name",
+        """
+        SELECT artist.*, COALESCE(stats.songCount, 0) AS songCount
+        FROM artist
+        LEFT JOIN (
+            SELECT lsam.artistId AS artistId, COUNT(1) AS songCount
+            FROM library_song_artist_map lsam
+            INNER JOIN song s ON lsam.songId = s.id
+            WHERE s.inLibrary IS NOT NULL OR s.isLocal = 1
+            GROUP BY lsam.artistId
+        ) AS stats ON artist.id = stats.artistId
+        WHERE artist.bookmarkedAt IS NOT NULL
+        ORDER BY artist.name
+        """,
     )
     fun artistsBookmarkedByNameAsc(): Flow<List<Artist>>
 
     @Transaction
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query(
-        "SELECT *, (SELECT COUNT(1) FROM library_song_artist_map JOIN song ON library_song_artist_map.songId = song.id WHERE artistId = artist.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1)) AS songCount FROM artist WHERE bookmarkedAt IS NOT NULL ORDER BY songCount",
+        """
+        SELECT artist.*, COALESCE(stats.songCount, 0) AS songCount
+        FROM artist
+        LEFT JOIN (
+            SELECT lsam.artistId AS artistId, COUNT(1) AS songCount
+            FROM library_song_artist_map lsam
+            INNER JOIN song s ON lsam.songId = s.id
+            WHERE s.inLibrary IS NOT NULL OR s.isLocal = 1
+            GROUP BY lsam.artistId
+        ) AS stats ON artist.id = stats.artistId
+        WHERE artist.bookmarkedAt IS NOT NULL
+        ORDER BY COALESCE(stats.songCount, 0)
+        """,
     )
     fun artistsBookmarkedBySongCountAsc(): Flow<List<Artist>>
 
@@ -1260,23 +1753,19 @@ interface DatabaseDao {
     @SuppressWarnings(RoomWarnings.QUERY_MISMATCH)
     @Query(
         """
-        SELECT artist.*,
-               (SELECT COUNT(1)
-                FROM library_song_artist_map
-                         JOIN song ON library_song_artist_map.songId = song.id
-                WHERE artistId = artist.id
-                  AND (song.inLibrary IS NOT NULL OR song.isLocal = 1)) AS songCount
+        SELECT artist.*, COALESCE(stats.songCount, 0) AS songCount
         FROM artist
-                 LEFT JOIN(SELECT artistId, SUM(totalPlayTime) AS totalPlayTime
-                      FROM library_song_artist_map
-                               JOIN song
-                                    ON library_song_artist_map.songId = song.id
-                      GROUP BY artistId
-                      ORDER BY totalPlayTime)
-                     ON artist.id = artistId
-        WHERE bookmarkedAt IS NOT NULL
-        ORDER BY COALESCE(totalPlayTime, 0)
-    """,
+        LEFT JOIN (
+            SELECT lsam.artistId AS artistId,
+                   SUM(CASE WHEN s.inLibrary IS NOT NULL OR s.isLocal = 1 THEN 1 ELSE 0 END) AS songCount,
+                   COALESCE(SUM(s.totalPlayTime), 0) AS totalPlayTime
+            FROM library_song_artist_map lsam
+            INNER JOIN song s ON lsam.songId = s.id
+            GROUP BY lsam.artistId
+        ) AS stats ON artist.id = stats.artistId
+        WHERE artist.bookmarkedAt IS NOT NULL
+        ORDER BY COALESCE(stats.totalPlayTime, 0)
+        """,
     )
     fun artistsBookmarkedByPlayTimeAsc(): Flow<List<Artist>>
 
@@ -1357,10 +1846,10 @@ interface DatabaseDao {
         FROM album
                  JOIN song
                       ON song.albumId = album.id
-        WHERE EXISTS(SELECT * FROM song WHERE song.albumId = album.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1))
         GROUP BY album.id
+        HAVING MAX(CASE WHEN song.inLibrary IS NOT NULL OR song.isLocal = 1 THEN 1 ELSE 0 END) = 1
         ORDER BY SUM(song.totalPlayTime)
-    """,
+        """,
     )
     fun albumsByPlayTimeAsc(): Flow<List<Album>>
 
@@ -1372,10 +1861,11 @@ interface DatabaseDao {
         FROM album
                  JOIN song
                       ON song.albumId = album.id
-        WHERE EXISTS(SELECT * FROM song WHERE song.albumId = album.id AND (song.inLibrary IS NOT NULL OR song.isLocal = 1))
         GROUP BY album.id
-        ORDER BY SUM(song.totalPlayTime) DESC, album.rowId DESC LIMIT :limit
-    """,
+        HAVING MAX(CASE WHEN song.inLibrary IS NOT NULL OR song.isLocal = 1 THEN 1 ELSE 0 END) = 1
+        ORDER BY SUM(song.totalPlayTime) DESC, album.rowId DESC
+        LIMIT :limit
+        """,
     )
     fun albumsPreview(limit: Int = 8): Flow<List<Album>>
 
@@ -1431,7 +1921,7 @@ interface DatabaseDao {
             albumsByNameAsc().map { albums ->
                 val collator = Collator.getInstance(Locale.getDefault())
                 collator.strength = Collator.PRIMARY
-                albums.sortedWith(compareBy(collator) { it.album.title })
+                albums.sortedByCollationKey(collator) { it.album.title }
             }
         }
 
@@ -1439,7 +1929,7 @@ interface DatabaseDao {
             albumsByCreateDateAsc().map { albums ->
                 val collator = Collator.getInstance(Locale.getDefault())
                 collator.strength = Collator.PRIMARY
-                albums.sortedByArtistKey(collator) { album -> album.artists.joinToString("") { artist -> artist.name } }
+                albums.sortedByCollationKey(collator) { album -> album.artists.joinToString("") { artist -> artist.name } }
             }
         }
 
@@ -1474,7 +1964,7 @@ interface DatabaseDao {
             albumsLikedByNameAsc().map { albums ->
                 val collator = Collator.getInstance(Locale.getDefault())
                 collator.strength = Collator.PRIMARY
-                albums.sortedWith(compareBy(collator) { it.album.title })
+                albums.sortedByCollationKey(collator) { it.album.title }
             }
         }
 
@@ -1482,7 +1972,7 @@ interface DatabaseDao {
             albumsLikedByCreateDateAsc().map { albums ->
                 val collator = Collator.getInstance(Locale.getDefault())
                 collator.strength = Collator.PRIMARY
-                albums.sortedByArtistKey(collator) { album -> album.artists.joinToString("") { artist -> artist.name } }
+                albums.sortedByCollationKey(collator) { album -> album.artists.joinToString("") { artist -> artist.name } }
             }
         }
 
@@ -1562,17 +2052,17 @@ interface DatabaseDao {
 
             AlbumSortType.NAME -> {
                 albumsByTitle(ids).map { albums ->
-                    val collator = Collator.getInstance(java.util.Locale.getDefault())
+                    val collator = Collator.getInstance(Locale.getDefault())
                     collator.strength = Collator.PRIMARY
-                    albums.sortedWith(compareBy(collator) { it.album.title })
+                    albums.sortedByCollationKey(collator) { it.album.title }
                 }
             }
 
             AlbumSortType.ARTIST -> {
                 albumsByRowId(ids).map { albums ->
-                    val collator = Collator.getInstance(java.util.Locale.getDefault())
+                    val collator = Collator.getInstance(Locale.getDefault())
                     collator.strength = Collator.PRIMARY
-                    albums.sortedByArtistKey(collator) { album -> album.artists.joinToString("") { artist -> artist.name } }
+                    albums.sortedByCollationKey(collator) { album -> album.artists.joinToString("") { artist -> artist.name } }
                 }
             }
 
@@ -1609,33 +2099,84 @@ interface DatabaseDao {
     @Query("SELECT * FROM album_artist_map WHERE albumId = :albumId")
     fun albumArtistMaps(albumId: String): List<AlbumArtistMap>
 
+    // Vibra: aggregate playlist_song_map once via LEFT JOIN instead of correlated COUNT(*) subqueries.
     @Transaction
     @Query(
-        "SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE bookmarkedAt IS NOT NULL ORDER BY rowId",
+        """
+        SELECT playlist.*, COALESCE(pc.songCount, 0) AS songCount
+        FROM playlist
+        LEFT JOIN (
+            SELECT playlistId, COUNT(*) AS songCount
+            FROM playlist_song_map
+            GROUP BY playlistId
+        ) pc ON pc.playlistId = playlist.id
+        WHERE playlist.bookmarkedAt IS NOT NULL
+        ORDER BY playlist.rowId
+        """,
     )
     fun playlistsByCreateDateAsc(): Flow<List<Playlist>>
 
     @Transaction
     @Query(
-        "SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE bookmarkedAt IS NOT NULL ORDER BY lastUpdateTime",
+        """
+        SELECT playlist.*, COALESCE(pc.songCount, 0) AS songCount
+        FROM playlist
+        LEFT JOIN (
+            SELECT playlistId, COUNT(*) AS songCount
+            FROM playlist_song_map
+            GROUP BY playlistId
+        ) pc ON pc.playlistId = playlist.id
+        WHERE playlist.bookmarkedAt IS NOT NULL
+        ORDER BY playlist.lastUpdateTime
+        """,
     )
     fun playlistsByUpdatedDateAsc(): Flow<List<Playlist>>
 
     @Transaction
     @Query(
-        "SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE bookmarkedAt IS NOT NULL ORDER BY name",
+        """
+        SELECT playlist.*, COALESCE(pc.songCount, 0) AS songCount
+        FROM playlist
+        LEFT JOIN (
+            SELECT playlistId, COUNT(*) AS songCount
+            FROM playlist_song_map
+            GROUP BY playlistId
+        ) pc ON pc.playlistId = playlist.id
+        WHERE playlist.bookmarkedAt IS NOT NULL
+        ORDER BY playlist.name
+        """,
     )
     fun playlistsByNameAsc(): Flow<List<Playlist>>
 
     @Transaction
     @Query(
-        "SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE bookmarkedAt IS NOT NULL ORDER BY songCount",
+        """
+        SELECT playlist.*, COALESCE(pc.songCount, 0) AS songCount
+        FROM playlist
+        LEFT JOIN (
+            SELECT playlistId, COUNT(*) AS songCount
+            FROM playlist_song_map
+            GROUP BY playlistId
+        ) pc ON pc.playlistId = playlist.id
+        WHERE playlist.bookmarkedAt IS NOT NULL
+        ORDER BY COALESCE(pc.songCount, 0)
+        """,
     )
     fun playlistsBySongCountAsc(): Flow<List<Playlist>>
 
     @Transaction
     @Query(
-        "SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE bookmarkedAt IS NOT NULL ORDER BY COALESCE(customOrder, rowId), rowId",
+        """
+        SELECT playlist.*, COALESCE(pc.songCount, 0) AS songCount
+        FROM playlist
+        LEFT JOIN (
+            SELECT playlistId, COUNT(*) AS songCount
+            FROM playlist_song_map
+            GROUP BY playlistId
+        ) pc ON pc.playlistId = playlist.id
+        WHERE playlist.bookmarkedAt IS NOT NULL
+        ORDER BY COALESCE(playlist.customOrder, playlist.rowId), playlist.rowId
+        """,
     )
     fun playlistsByCustomOrderAsc(): Flow<List<Playlist>>
 
@@ -1651,7 +2192,7 @@ interface DatabaseDao {
             playlistsByNameAsc().map { playlists ->
                 val collator = Collator.getInstance(Locale.getDefault())
                 collator.strength = Collator.PRIMARY
-                playlists.sortedWith(compareBy(collator) { it.playlist.name })
+                playlists.sortedByCollationKey(collator) { it.playlist.name }
             }
         }
 
@@ -1718,7 +2259,17 @@ interface DatabaseDao {
 
     @Transaction
     @Query(
-        "SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE isEditable AND bookmarkedAt IS NOT NULL ORDER BY rowId",
+        """
+        SELECT playlist.*, COALESCE(pc.songCount, 0) AS songCount
+        FROM playlist
+        LEFT JOIN (
+            SELECT playlistId, COUNT(*) AS songCount
+            FROM playlist_song_map
+            GROUP BY playlistId
+        ) pc ON pc.playlistId = playlist.id
+        WHERE playlist.isEditable AND playlist.bookmarkedAt IS NOT NULL
+        ORDER BY playlist.rowId
+        """,
     )
     fun editablePlaylistsByCreateDateAsc(): Flow<List<Playlist>>
 
@@ -1833,9 +2384,8 @@ interface DatabaseDao {
         previewSize: Int = Int.MAX_VALUE,
     ): Flow<List<Song>> = searchSongsRaw(app.vibra.search.escapeSqlLikeQuery(query), previewSize)
 
-    @Transaction
-    @Query("SELECT * FROM song WHERE inLibrary IS NOT NULL OR isLocal ORDER BY rowId")
-    fun importSongCandidates(): Flow<List<Song>>
+    fun importSongCandidates(): Flow<List<Song>> =
+        observeSongLibraryTick().conflate().map { loadImportSongCandidatesHydrated() }
 
     @Query("SELECT COUNT(1) FROM song WHERE title LIKE '%' || :escapedQuery || '%' ESCAPE '\\' AND (inLibrary IS NOT NULL OR isLocal = 1)")
     suspend fun searchSongsCountRaw(escapedQuery: String): Int
@@ -1958,6 +2508,14 @@ interface DatabaseDao {
     suspend fun events(
         limit: Int,
         offset: Int,
+    ): List<EventWithSong>
+
+    // Vibra: keyset pagination for listening history (O(log N) seek instead of O(offset) skip).
+    @Transaction
+    @Query("SELECT * FROM event WHERE id < :beforeId ORDER BY id DESC LIMIT :limit")
+    suspend fun eventsBefore(
+        beforeId: Long,
+        limit: Int,
     ): List<EventWithSong>
 
     @Transaction
@@ -2149,6 +2707,37 @@ interface DatabaseDao {
         val firstTimestampUtcMillis: Long,
     )
 
+    // Vibra: flat relation link projections for bulk HashMap Song hydration.
+    data class SongArtistLink(
+        val songId: String,
+        val artistId: String,
+    )
+
+    data class SongAlbumLink(
+        val songId: String,
+        val albumId: String,
+    )
+
+    data class SongAlbumIdRow(
+        val id: String,
+        val albumId: String?,
+    )
+
+    data class LocalSongPreloadRow(
+        val id: String,
+        val title: String,
+        val duration: Int,
+        val thumbnailUrl: String?,
+        val albumId: String?,
+        val albumName: String?,
+        val albumArtist: String?,
+        val trackNumber: Int?,
+        val discNumber: Int?,
+        val year: Int?,
+        val dateModified: LocalDateTime?,
+        val contentLength: Long?,
+    )
+
     @Query("UPDATE song SET totalPlayTime = totalPlayTime + :playTime WHERE id = :songId")
     fun incrementTotalPlayTime(
         songId: String,
@@ -2263,6 +2852,17 @@ interface DatabaseDao {
     @Query("SELECT * FROM album")
     fun catalogAlbumEntities(): List<AlbumEntity>
 
+    // Vibra: first narrow reconciliation to local candidates. Only a possible merge needs
+    // an ambiguity check against the remote catalog, with the same Unicode normalization.
+    @Query("SELECT id, name FROM artist WHERE isLocal = :local")
+    fun artistNamesForMerge(local: Boolean): List<CatalogName>
+
+    @Query("SELECT id, title AS name FROM album WHERE isLocal = :local AND (:year IS NULL OR year IS NULL OR year = :year)")
+    fun albumNamesForMerge(local: Boolean, year: Int?): List<CatalogName>
+
+    @Query("SELECT artist.name FROM artist JOIN album_artist_map ON artist.id = album_artist_map.artistId WHERE albumId = :albumId")
+    fun albumArtistNamesForMerge(albumId: String): List<String>
+
     @Query("SELECT artist.* FROM artist JOIN album_artist_map ON artist.id = album_artist_map.artistId WHERE albumId = :albumId ORDER BY album_artist_map.`order`")
     fun albumArtistEntities(albumId: String): List<ArtistEntity>
 
@@ -2320,25 +2920,34 @@ interface DatabaseDao {
     @Transaction
     fun reconcileLocalArtist(artistId: String) {
         val target = getArtistById(artistId)?.takeIf { !it.isLocal && it.isYouTubeArtist } ?: return
+        val locals = artistNamesForMerge(local = true)
+        if (locals.isEmpty()) return
         val key = LocalMusicIdentity.normalize(target.name)
-        val candidates = catalogArtistEntities().filter { LocalMusicIdentity.normalize(it.name) == key }
-        if (candidates.count { !it.isLocal && it.isYouTubeArtist } != 1) return
-        candidates.filter { it.isLocal }.forEach { mergeLocalArtist(it.id, target.id) }
+        val matches = locals.filter { LocalMusicIdentity.normalize(it.name) == key }
+        if (matches.isEmpty()) return
+        val ambiguous = artistNamesForMerge(local = false).any {
+            it.id != target.id && LocalMusicIdentity.normalize(it.name) == key && getArtistById(it.id)?.isYouTubeArtist == true
+        }
+        if (!ambiguous) matches.forEach { mergeLocalArtist(it.id, target.id) }
     }
 
     @Transaction
     fun reconcileLocalAlbum(albumId: String) {
         val target = albumEntity(albumId)?.takeIf { !it.isLocal } ?: return
-        val targetArtists = albumArtistEntities(albumId).map { LocalMusicIdentity.normalize(it.name) }.toSet()
-        if (targetArtists.isEmpty()) return
+        val locals = albumNamesForMerge(local = true, year = target.year)
+        if (locals.isEmpty()) return
         val key = LocalMusicIdentity.normalize(target.title)
-        val candidates = catalogAlbumEntities().filter { candidate ->
-            LocalMusicIdentity.normalize(candidate.title) == key &&
-                (candidate.year == null || target.year == null || candidate.year == target.year) &&
-                albumArtistEntities(candidate.id).map { LocalMusicIdentity.normalize(it.name) }.toSet() == targetArtists
+        val candidates = locals.filter { LocalMusicIdentity.normalize(it.name) == key }
+        if (candidates.isEmpty()) return
+        fun artists(id: String) = albumArtistNamesForMerge(id).mapTo(HashSet(), LocalMusicIdentity::normalize)
+        val targetArtists = artists(albumId)
+        if (targetArtists.isEmpty()) return
+        val matches = candidates.filter { artists(it.id) == targetArtists }
+        if (matches.isEmpty()) return
+        val ambiguous = albumNamesForMerge(local = false, year = target.year).any {
+            it.id != albumId && LocalMusicIdentity.normalize(it.name) == key && artists(it.id) == targetArtists
         }
-        if (candidates.count { !it.isLocal } != 1) return
-        candidates.filter { it.isLocal }.forEach { mergeLocalAlbum(it.id, target.id) }
+        if (!ambiguous) matches.forEach { mergeLocalAlbum(it.id, target.id) }
     }
 
     @Transaction
@@ -3065,4 +3674,63 @@ interface DatabaseDao {
             addTagToPlaylist(playlistId, tagId)
         }
     }
+}
+
+private const val BULK_HYDRATION_CHUNK_SIZE = 900
+
+private fun hydrateSongs(
+    songs: List<SongEntity>,
+    artistLinks: List<DatabaseDao.SongArtistLink>,
+    artists: List<ArtistEntity>,
+    albumLinks: List<DatabaseDao.SongAlbumLink>,
+    albums: List<AlbumEntity>,
+    formats: List<FormatEntity>,
+): List<Song> {
+    if (songs.isEmpty()) return emptyList()
+    val artistById = HashMap<String, ArtistEntity>((artists.size * 4) / 3 + 1)
+    for (i in artists.indices) {
+        val artist = artists[i]
+        artistById[artist.id] = artist
+    }
+    val artistsBySong = HashMap<String, ArrayList<ArtistEntity>>((songs.size * 4) / 3 + 1)
+    for (i in artistLinks.indices) {
+        val link = artistLinks[i]
+        val artist = artistById[link.artistId] ?: continue
+        var list = artistsBySong[link.songId]
+        if (list == null) {
+            list = ArrayList(2)
+            artistsBySong[link.songId] = list
+        }
+        list.add(artist)
+    }
+    val albumById = HashMap<String, AlbumEntity>((albums.size * 4) / 3 + 1)
+    for (i in albums.indices) {
+        val album = albums[i]
+        albumById[album.id] = album
+    }
+    val albumBySong = HashMap<String, AlbumEntity>((albumLinks.size * 4) / 3 + 1)
+    for (i in albumLinks.indices) {
+        val link = albumLinks[i]
+        val album = albumById[link.albumId] ?: continue
+        albumBySong.putIfAbsent(link.songId, album)
+    }
+    val formatById = HashMap<String, FormatEntity>((formats.size * 4) / 3 + 1)
+    for (i in formats.indices) {
+        val format = formats[i]
+        formatById[format.id] = format
+    }
+    val result = ArrayList<Song>(songs.size)
+    for (i in songs.indices) {
+        val entity = songs[i]
+        val id = entity.id
+        result.add(
+            Song(
+                song = entity,
+                artists = artistsBySong[id] ?: emptyList(),
+                album = albumBySong[id],
+                format = formatById[id],
+            ),
+        )
+    }
+    return result
 }

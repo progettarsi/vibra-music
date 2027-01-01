@@ -5,9 +5,8 @@
 
 package app.vibra.ui.components
 
+import android.util.LruCache
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import app.vibra.metadata.MetadataEnrichmentRegistry
@@ -19,6 +18,9 @@ import moe.rukamori.archivetune.db.entities.Artist
 import moe.rukamori.archivetune.innertube.models.AlbumItem
 import moe.rukamori.archivetune.innertube.models.ArtistItem
 import moe.rukamori.archivetune.innertube.models.YTItem
+
+// Bounded cache eliminating repeated Unicode NFKD + regex passes when Home cards re-enter viewport during 120 Hz scroll.
+private val EnrichmentKeysCache = LruCache<String, Pair<String?, String?>>(256)
 
 /**
  * Static reference to the singleton [MetadataEnrichmentRegistry].
@@ -45,46 +47,58 @@ fun rememberEnrichedArtworkUrl(
     if (registry == null || (entityKey.isNullOrBlank() && lookupAlias.isNullOrBlank())) {
         return fallbackUrl
     }
-    val resolvedState =
-        remember(registry, entityKey, lookupAlias) {
-            mutableStateOf(registry.peekImageUrl(entityKey, lookupAlias))
-        }
-    LaunchedEffect(registry, entityKey, lookupAlias) {
-        registry.observeImageUrl(entityKey, lookupAlias).collect { url ->
-            resolvedState.value = url
-        }
+    val rev = registry.revision
+    return remember(registry, rev, entityKey, lookupAlias, fallbackUrl) {
+        registry.peekImageUrl(entityKey, lookupAlias) ?: fallbackUrl
     }
-    return resolvedState.value ?: fallbackUrl
 }
 
-/** Resolves `(entityKey, lookupAlias)` for a [HomeCardModel] without allocations on miss. */
-fun HomeCardModel.enrichmentLookupKeys(): Pair<String?, String?> =
-    when (val t = target) {
-        is HomeItemTarget.YouTube -> t.item.enrichmentLookupKeys()
-        is HomeItemTarget.Local ->
-            when (val local = t.item) {
-                is Artist -> MetadataNormalization.artistEntityKey(local.id) to MetadataNormalization.artistLookupAlias(local.artist.name)
-                is Album ->
-                    MetadataNormalization.albumEntityKey(local.id) to
-                        MetadataNormalization.albumLookupAlias(local.artists.firstOrNull()?.name.orEmpty(), local.album.title)
-                else -> null to null
+/** Resolves `(entityKey, lookupAlias)` for a [HomeCardModel] without allocations on cache hit or miss. */
+fun HomeCardModel.enrichmentLookupKeys(): Pair<String?, String?> {
+    // Fast-path: songs/playlists/podcasts never have Artist/Album enrichment keys.
+    if (kind != MediaCardKind.Artist && kind != MediaCardKind.Album) {
+        val targetIsEnrichable =
+            when (val t = target) {
+                is HomeItemTarget.YouTube -> t.item is ArtistItem || t.item is AlbumItem
+                is HomeItemTarget.Local -> t.item is Artist || t.item is Album
+                else -> false
             }
-        is HomeItemTarget.Browse ->
-            when (kind) {
-                MediaCardKind.Artist -> MetadataNormalization.artistEntityKey(t.browseId) to MetadataNormalization.artistLookupAlias(title)
-                MediaCardKind.Album ->
-                    MetadataNormalization.albumEntityKey(t.browseId) to
-                        MetadataNormalization.albumLookupAlias(subtitle.orEmpty(), title)
-                else -> null to null
-            }
-        is HomeItemTarget.Spotify ->
-            when (kind) {
-                MediaCardKind.Artist -> null to MetadataNormalization.artistLookupAlias(title)
-                MediaCardKind.Album -> null to MetadataNormalization.albumLookupAlias(subtitle.orEmpty(), title)
-                else -> null to null
-            }
-        else -> null to null
+        if (!targetIsEnrichable) return EmptyEnrichmentKeys
     }
+    val cacheKey = "${kind.ordinal}|$id|$title|${subtitle.orEmpty()}"
+    EnrichmentKeysCache.get(cacheKey)?.let { return it }
+    val computed =
+        when (val t = target) {
+            is HomeItemTarget.YouTube -> t.item.enrichmentLookupKeys()
+            is HomeItemTarget.Local ->
+                when (val local = t.item) {
+                    is Artist -> MetadataNormalization.artistEntityKey(local.id) to MetadataNormalization.artistLookupAlias(local.artist.name)
+                    is Album ->
+                        MetadataNormalization.albumEntityKey(local.id) to
+                            MetadataNormalization.albumLookupAlias(local.artists.firstOrNull()?.name.orEmpty(), local.album.title)
+                    else -> EmptyEnrichmentKeys
+                }
+            is HomeItemTarget.Browse ->
+                when (kind) {
+                    MediaCardKind.Artist -> MetadataNormalization.artistEntityKey(t.browseId) to MetadataNormalization.artistLookupAlias(title)
+                    MediaCardKind.Album ->
+                        MetadataNormalization.albumEntityKey(t.browseId) to
+                            MetadataNormalization.albumLookupAlias(subtitle.orEmpty(), title)
+                    else -> EmptyEnrichmentKeys
+                }
+            is HomeItemTarget.Spotify ->
+                when (kind) {
+                    MediaCardKind.Artist -> null to MetadataNormalization.artistLookupAlias(title)
+                    MediaCardKind.Album -> null to MetadataNormalization.albumLookupAlias(subtitle.orEmpty(), title)
+                    else -> EmptyEnrichmentKeys
+                }
+            else -> EmptyEnrichmentKeys
+        }
+    EnrichmentKeysCache.put(cacheKey, computed)
+    return computed
+}
+
+private val EmptyEnrichmentKeys: Pair<String?, String?> = null to null
 
 /** Resolves `(entityKey, lookupAlias)` for a [YTItem] (ArtistItem / AlbumItem). */
 fun YTItem.enrichmentLookupKeys(): Pair<String?, String?> =

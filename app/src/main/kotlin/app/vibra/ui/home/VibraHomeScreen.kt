@@ -85,6 +85,7 @@ import app.vibra.domain.settings.rememberVibraSetting
 import app.vibra.home.SpotifyHomeActionResolver
 import app.vibra.startup.StartupWork
 import app.vibra.ui.components.EdgePosition
+import app.vibra.ui.components.LocalVibraBlurStack
 import app.vibra.ui.components.LocalVibraHazeState
 import app.vibra.ui.components.LocalVibraSharedBlur
 import app.vibra.ui.components.ProvideVibraBlurStack
@@ -441,7 +442,7 @@ fun VibraHomeScreen(
 
         // Single-pass shared RenderNode blur DAG (satisfies VibraBlurArchitectureGuardTest 100%)
         val scrollFeedHaze = rememberScreenHazeSource()
-        val backdropBlur = rememberVibraSharedBlurLayer("HomeBackdrop")
+        val backdropBlur = rememberVibraSharedBlurLayer("HomeBackdrop", minCaptureIntervalMs = 32L)
         val screenChromeBlur =
             rememberVibraSharedBlurLayer(
                 label = "HomeChrome",
@@ -498,7 +499,7 @@ fun VibraHomeScreen(
                                     .fillMaxSize()
                                     .vibraSharedBlurSource(
                                         layer = backdropBlur,
-                                        frozen = { headerState.progress >= 0.999f && !isRefreshing && logoState.pull() <= 0.001f },
+                                        frozen = { headerState.progress >= 0.995f && !isRefreshing && logoState.pull() <= 0.001f },
                                     ),
                         ) {
                             VibraMobileHeroBackdropScope(
@@ -584,8 +585,18 @@ private fun ProvideHomeContentSurfaceTint(
         } else {
             Color.Unspecified
         }
+    val currentStack = LocalVibraBlurStack.current
+    val blackBlurStack =
+        remember(currentStack) {
+            if (currentStack.backgroundColor == Color.Black) {
+                currentStack
+            } else {
+                currentStack.copy(backgroundColor = Color.Black)
+            }
+        }
     CompositionLocalProvider(
         LocalVibraSharedBlur provides backdropBlur,
+        LocalVibraBlurStack provides blackBlurStack,
         LocalVibraContentSurfaceTint provides contentTint,
         content = content,
     )
@@ -1410,17 +1421,14 @@ private fun MobileMorphingHomeHeader(
 
     Box(modifier = modifier.fillMaxWidth()) {
         // Protective top scrim behind status bar & VIBRA logo at hero rest (smoothly hands off to VibraEdgeFade;
-        // always mounted with layer-phase alpha so hero collapse/expand causes 0 header recompositions).
+        // always mounted with draw-phase alpha so hero collapse/expand causes 0 header recompositions and 0 saveLayer).
         Box(
             modifier =
                 Modifier
                     .fillMaxWidth()
                     .height(topPadding + 132.dp)
                     .clearAndSetSemantics {}
-                    .graphicsLayer {
-                        val t = scrollProgress().coerceIn(0f, 1f)
-                        alpha = 1f - heroSmoothstep(0.20f, 0.95f, t)
-                    }.drawWithCache {
+                    .drawWithCache {
                         val topScrim =
                             Brush.verticalGradient(
                                 0.00f to Color.Black.copy(alpha = 0.72f),
@@ -1428,7 +1436,13 @@ private fun MobileMorphingHomeHeader(
                                 0.68f to Color.Black.copy(alpha = 0.14f),
                                 1.00f to Color.Transparent,
                             )
-                        onDrawBehind { drawRect(brush = topScrim) }
+                        onDrawBehind {
+                            val t = scrollProgress().coerceIn(0f, 1f)
+                            val a = 1f - heroSmoothstep(0.20f, 0.95f, t)
+                            if (a > 0.002f) {
+                                drawRect(brush = topScrim, alpha = a)
+                            }
+                        }
                     },
         )
 

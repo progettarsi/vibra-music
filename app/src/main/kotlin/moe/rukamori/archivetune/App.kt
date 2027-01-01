@@ -11,15 +11,27 @@ import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration as AndroidConfiguration
 import android.os.Build
 import android.os.SystemClock
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.createFontFamilyResolver
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.work.Configuration as WorkConfiguration
 import app.vibra.diagnostics.VibraHealthLogger
+import app.vibra.home.HomeSnapshotRepository
 import app.vibra.network.NetworkStateMonitor
+import app.vibra.startup.StartupOptions
+import app.vibra.startup.StartupWork
+import app.vibra.startup.prepareWebViewRuntime
+import app.vibra.ui.theme.VibraDisplay
+import app.vibra.ui.theme.VibraEditorialCompact
+import app.vibra.ui.theme.VibraEditorialWide
+import app.vibra.ui.theme.VibraSans
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -32,9 +44,11 @@ import coil3.request.crossfade
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -72,25 +86,26 @@ import java.io.PrintWriter
 import java.io.StringWriter
 import java.net.Proxy
 import java.util.*
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlin.system.exitProcess
 
 @HiltAndroidApp
 class App :
     Application(),
-    SingletonImageLoader.Factory {
+    SingletonImageLoader.Factory,
+    WorkConfiguration.Provider {
     @Inject
-    lateinit var downloadedArtworkRepository: DownloadedArtworkRepository
+    lateinit var downloadedArtworkRepository: dagger.Lazy<DownloadedArtworkRepository>
 
     @Inject
-    lateinit var playlistCoverInterceptor: PlaylistCoverInterceptor
+    lateinit var playlistCoverInterceptor: dagger.Lazy<PlaylistCoverInterceptor>
 
     @Inject
-    lateinit var youtubeiStreamRepository: YoutubeiStreamRepository
-
+    lateinit var youtubeiStreamRepository: dagger.Lazy<YoutubeiStreamRepository>
 
     @Inject
-    lateinit var restoreLauncherEntry: RestoreLauncherEntryUseCase
+    lateinit var restoreLauncherEntry: dagger.Lazy<RestoreLauncherEntryUseCase>
 
     @Inject
     lateinit var powerSaveController: app.vibra.power.PowerSaveController
@@ -102,20 +117,45 @@ class App :
 
     @Inject lateinit var listeningHistoryImporter: dagger.Lazy<app.vibra.stats.ListeningHistoryImporter>
 
-    @Inject lateinit var resolveAudioStream: moe.rukamori.archivetune.playback.stream.ResolveAudioStreamUseCase
+    @Inject lateinit var resolveAudioStream: dagger.Lazy<moe.rukamori.archivetune.playback.stream.ResolveAudioStreamUseCase>
 
     @Inject lateinit var networkStateMonitor: NetworkStateMonitor
 
-    @Inject lateinit var detailPageCache: app.vibra.cache.DetailPageCache
+    @Inject lateinit var detailPageCache: dagger.Lazy<app.vibra.cache.DetailPageCache>
+
+    @Inject lateinit var homeSnapshotRepository: dagger.Lazy<HomeSnapshotRepository>
+
+    override val workManagerConfiguration: WorkConfiguration
+        get() = WorkConfiguration.Builder().build()
 
     private val applicationScope =
         CoroutineScope(
             SupervisorJob() + Dispatchers.Main + VibraHealthLogger.exceptionHandler("App"),
         )
 
+    @Volatile private var _fontFamilyResolver: FontFamily.Resolver? = null
+    @Volatile private var lastFontWeightAdjustment: Int = AndroidConfiguration.FONT_WEIGHT_ADJUSTMENT_UNDEFINED
+    @Volatile private var youtubeiStreamRepositoryCreated = false
+
+    val fontFamilyResolver: FontFamily.Resolver
+        get() = _fontFamilyResolver ?: createFontFamilyResolver(applicationContext).also { _fontFamilyResolver = it }
+
     @Volatile private var lastBackgroundedElapsedMs: Long = 0L
 
     @Volatile private var isInitialized = false
+
+    private fun youtubeiStreamRepositoryOrInit(): YoutubeiStreamRepository {
+        youtubeiStreamRepositoryCreated = true
+        return youtubeiStreamRepository.get()
+    }
+
+    private fun preloadVibraFonts(resolver: FontFamily.Resolver) {
+        applicationScope.launch(Dispatchers.IO) {
+            for (family in PRELOAD_FONT_FAMILIES) {
+                runCatching { resolver.preload(family) }
+            }
+        }
+    }
 
     private fun currentProcessName(): String? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -137,6 +177,13 @@ class App :
             if (BuildConfig.DEBUG) Timber.plant(Timber.DebugTree())
             return
         }
+        // Vibra: warm process-level Compose font resolver off the main thread before first Compose layout.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            lastFontWeightAdjustment = resources.configuration.fontWeightAdjustment
+        }
+        val initialFontResolver = createFontFamilyResolver(applicationContext)
+        _fontFamilyResolver = initialFontResolver
+        preloadVibraFonts(initialFontResolver)
         // Vibra: ensure OkHttp/InnerTube connections are never blocked by the legacy gatekeeper interceptor.
         NetworkGatekeeper.setConnectionBlocked(false)
         wireResilienceHooks()
@@ -232,11 +279,26 @@ class App :
         }
     }
 
+    override fun onConfigurationChanged(newConfig: AndroidConfiguration) {
+        super.onConfigurationChanged(newConfig)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val adjustment = newConfig.fontWeightAdjustment
+            if (adjustment != lastFontWeightAdjustment) {
+                lastFontWeightAdjustment = adjustment
+                val resolver = createFontFamilyResolver(applicationContext)
+                _fontFamilyResolver = resolver
+                preloadVibraFonts(resolver)
+            }
+        }
+    }
+
     private fun initializeLauncherEntry() {
         if (BuildConfig.DEVICE == "automotive") return
         applicationScope.launch(Dispatchers.IO) {
             try {
-                restoreLauncherEntry()
+                StartupWork.optional("restore_launcher_entry") {
+                    restoreLauncherEntry.get().invoke()
+                }
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Exception) {
@@ -248,9 +310,13 @@ class App :
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        youtubeiStreamRepository.trimMemory(level)
+        if (youtubeiStreamRepositoryCreated) {
+            youtubeiStreamRepository.get().trimMemory(level)
+        }
         app.vibra.performance.ArtworkPalettes.trim()
-        detailPageCache.trim()
+        if (isInitialized) {
+            detailPageCache.get().trim()
+        }
         app.vibra.ui.player.trimCoverImages()
         app.vibra.ui.components.trimOuterShadowCache()
         app.vibra.ui.components.trimBlurredHeaderCache()
@@ -286,11 +352,23 @@ class App :
     }
 
     private fun initializeDeferredAsync() {
+        // Vibra: start reading Home disk snapshot and downloaded artwork index into RAM immediately
+        // on IO so HomeViewModel and Coil hit memory on first frame without blocking onCreate().
+        applicationScope.launch(Dispatchers.IO) {
+            if (StartupOptions.cache) {
+                runCatching { homeSnapshotRepository.get().preloadAsync() }
+            }
+            runCatching { downloadedArtworkRepository.get().warmSnapshotAsync() }
+        }
+
+        // Vibra: restoring the saved account can invalidate the empty process state before the
+        // first frame. The pending initial warmup will already see the restored session.
+        val initialWarmupPending = AtomicBoolean(StartupOptions.deferred)
         applicationScope.launch(Dispatchers.IO) {
             try {
-                if (app.vibra.startup.StartupOptions.deferred) {
-                    app.vibra.startup.StartupWork.optional("resolver_prewarm") { youtubeiStreamRepository.preWarm() }
-                } else app.vibra.startup.StartupWork.trace("resolver_prewarm") { youtubeiStreamRepository.preWarm() }
+                if (StartupOptions.deferred) {
+                    StartupWork.optional("resolver_prewarm") { youtubeiStreamRepositoryOrInit().preWarm() }
+                } else StartupWork.trace("resolver_prewarm") { youtubeiStreamRepositoryOrInit().preWarm() }
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (throwable: Throwable) {
@@ -302,7 +380,7 @@ class App :
             // runtime, and pre-warm BotGuard in parallel so the first Play never waits on AST parsing.
             applicationScope.launch(Dispatchers.IO) {
                 try {
-                    youtubeiStreamRepository.preWarmPlayer()
+                    youtubeiStreamRepositoryOrInit().preWarmPlayer()
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (throwable: Throwable) {
@@ -311,7 +389,7 @@ class App :
             }
             applicationScope.launch(Dispatchers.IO) {
                 try {
-                    youtubeiStreamRepository.refreshPlayerInBackgroundIfNeeded()
+                    youtubeiStreamRepositoryOrInit().refreshPlayerInBackgroundIfNeeded()
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (throwable: Throwable) {
@@ -320,6 +398,10 @@ class App :
             }
             applicationScope.launch(Dispatchers.IO) {
                 try {
+                    if (StartupOptions.deferred && !BotGuardTokenGenerator.isEngineWarm()) {
+                        StartupWork.trace("webview_prewarm") { prepareWebViewRuntime(this@App) }
+                    }
+                    initialWarmupPending.set(false)
                     BotGuardTokenGenerator.preWarm()
                 } catch (cancellation: CancellationException) {
                     throw cancellation
@@ -412,15 +494,19 @@ class App :
                     YouTube.authState = authState
                     val resolvedAuthState = YouTube.currentPlaybackAuthState()
                     if (resolvedAuthState.requiresPlaybackCacheInvalidationFrom(observedAuthState)) {
-                        resolveAudioStream.clear()
+                        resolveAudioStream.get().clear()
                         BotGuardTokenGenerator.onAuthStateChanged()
                         YTPlayerUtils.clearPlaybackAuthCaches()
-                        youtubeiStreamRepository.resetSessions()
-                        resolveAudioStream.consumePendingSoftReset()
+                        if (youtubeiStreamRepositoryCreated) {
+                            youtubeiStreamRepository.get().resetSessions()
+                        }
+                        resolveAudioStream.get().consumePendingSoftReset()
                         // If the WebView was released while backgrounded (e.g. external 2FA during login),
                         // re-warm it immediately in background; no-op if already warm.
-                        applicationScope.launch(Dispatchers.IO) {
-                            runCatching { BotGuardTokenGenerator.preWarm() }
+                        if (!initialWarmupPending.get()) {
+                            applicationScope.launch(Dispatchers.IO) {
+                                runCatching { BotGuardTokenGenerator.preWarm() }
+                            }
                         }
                     }
                     observedAuthState = resolvedAuthState
@@ -433,16 +519,7 @@ class App :
                 .distinctUntilChanged()
                 .collect { visitorData ->
                     if (!visitorData.isNullOrBlank()) return@collect
-                    YouTube
-                        .visitorData()
-                        .onFailure {
-                            reportException(it)
-                        }.getOrNull()
-                        ?.also { newVisitorData ->
-                            dataStore.edit { settings ->
-                                settings[VisitorDataKey] = newVisitorData
-                            }
-                        }
+                    fetchOrAwaitVisitorData(this@App)
                 }
         }
 
@@ -537,17 +614,67 @@ class App :
             .diskCache(diskCache)
             .diskCachePolicy(imageCacheConfig.policy)
             .components {
-                add(playlistCoverInterceptor)
-                add(downloadedArtworkRepository.coilMapper())
+                add(playlistCoverInterceptor.get())
+                add(downloadedArtworkRepository.get().coilMapper())
             }
             .build()
     }
 
     companion object {
         private const val BACKGROUND_EVICT_THRESHOLD_MS: Long = 30_000L
+        private val PRELOAD_FONT_FAMILIES =
+            listOf(VibraSans, VibraDisplay, VibraEditorialWide, VibraEditorialCompact)
+        private val visitorDataLock = Any()
+        private var inFlightVisitorData: Deferred<String?>? = null
 
         lateinit var instance: App
             private set
+
+        /**
+         * Single-flight visitorData fetch shared between [App] and [HomeViewModel] so cold starts
+         * never fire two redundant serial `getSwJsData()` network requests before `YouTube.home()`.
+         */
+        internal suspend fun fetchOrAwaitVisitorData(context: Context): String? {
+            YouTube.visitorData?.takeIf { it.isNotBlank() }?.let { return it }
+            val deferred =
+                synchronized(visitorDataLock) {
+                    YouTube.visitorData?.takeIf { it.isNotBlank() }?.let { return it }
+                    inFlightVisitorData?.takeIf { it.isActive }
+                        ?: run {
+                            val appContext = context.applicationContext
+                            val scope =
+                                if (::instance.isInitialized) {
+                                    instance.applicationScope
+                                } else {
+                                    CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                                }
+                            scope.async(Dispatchers.IO) {
+                                YouTube
+                                    .visitorData()
+                                    .onFailure { failure ->
+                                        if (failure is CancellationException) throw failure
+                                        reportException(failure)
+                                    }.getOrNull()
+                                    ?.also { fresh ->
+                                        YouTube.visitorData = fresh
+                                        appContext.dataStore.edit { settings ->
+                                            if (settings[VisitorDataKey].isNullOrBlank()) {
+                                                settings[VisitorDataKey] = fresh
+                                            }
+                                        }
+                                    }
+                            }.also { created ->
+                                inFlightVisitorData = created
+                                created.invokeOnCompletion {
+                                    synchronized(visitorDataLock) {
+                                        if (inFlightVisitorData === created) inFlightVisitorData = null
+                                    }
+                                }
+                            }
+                        }
+                }
+            return deferred.await()
+        }
 
         fun forgetAccount(
             context: Context,

@@ -44,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -139,6 +140,26 @@ import moe.rukamori.archivetune.ui.player.logicalDragDestinationFor
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
+internal class QueueSections(
+    val current: QueueEntry?,
+    val requested: List<QueueEntry>,
+    val upcoming: List<QueueEntry>,
+)
+
+internal fun queueSections(rows: List<QueueEntry>, index: Int, uid: Long?): QueueSections {
+    // Drag previews can move the selected occurrence before the service commits the order.
+    val at =
+        when {
+            uid == null -> -1
+            rows.getOrNull(index)?.uid == uid -> index
+            else -> rows.indexOfFirst { it.uid == uid }
+        }
+    if (at < 0) return QueueSections(null, emptyList(), emptyList())
+    var end = at + 1
+    while (end < rows.size && rows[end].metadata.userQueued) end++
+    return QueueSections(rows[at], rows.subList(at + 1, end), rows.subList(end, rows.size))
+}
+
 /**
  * Redesigned Queue overlay sitting directly over the player's blurred cover backdrop:
  * - Full-bleed scrollable queue list extending behind both the persistent Player TopBar and the
@@ -175,17 +196,49 @@ fun VibraQueuePanel(
     val pullToClose = remember(queueSheet) { PullToCloseConnection(queueSheet) }
 
     var visibleWindows by remember { mutableStateOf(queueWindows) }
+    var dragBuffer by remember { mutableStateOf<ArrayList<QueueEntry>?>(null) }
+    var dragIndexByUid by remember { mutableStateOf<HashMap<Long, Int>?>(null) }
+    var dragRevision by remember { mutableIntStateOf(0) }
     var drag by remember { mutableStateOf<QueueDragInfo?>(null) }
 
     val reorderState =
         rememberReorderableLazyListState(lazyListState = listState) { from, to ->
-            val fromIndex = visibleWindows.indexOfFirst { it.uid == from.key }
-            val toIndex = visibleWindows.indexOfFirst { it.uid == to.key }
-            if (fromIndex == -1 || toIndex == -1) return@rememberReorderableLazyListState
-            val draggedUid = drag?.draggedItemUid ?: visibleWindows[fromIndex].uid
-            visibleWindows =
-                visibleWindows.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
-            drag = QueueDragInfo(draggedUid, logicalDragDestinationFor(visibleWindows, toIndex))
+            val fromUid = from.key as? Long ?: return@rememberReorderableLazyListState
+            val toUid = to.key as? Long ?: return@rememberReorderableLazyListState
+            val buffer =
+                dragBuffer ?: ArrayList(visibleWindows).also { created ->
+                    dragBuffer = created
+                    visibleWindows = created
+                }
+            val indexMap =
+                dragIndexByUid ?: HashMap<Long, Int>(buffer.size * 4 / 3 + 1).also { created ->
+                    buffer.forEachIndexed { idx, entry -> created[entry.uid] = idx }
+                    dragIndexByUid = created
+                }
+            val fromIndex = indexMap[fromUid] ?: return@rememberReorderableLazyListState
+            val toIndex = indexMap[toUid] ?: return@rememberReorderableLazyListState
+            if (fromIndex == toIndex) return@rememberReorderableLazyListState
+            val draggedUid = drag?.draggedItemUid ?: buffer[fromIndex].uid
+            // Shift in place via set() only (zero O(N) list copy, zero ArrayList modCount bump
+            // so existing subList views remain safe until recomposition reads dragRevision).
+            val moved = buffer[fromIndex]
+            if (fromIndex < toIndex) {
+                for (i in fromIndex until toIndex) {
+                    val shifted = buffer[i + 1]
+                    buffer[i] = shifted
+                    indexMap[shifted.uid] = i
+                }
+            } else {
+                for (i in fromIndex downTo toIndex + 1) {
+                    val shifted = buffer[i - 1]
+                    buffer[i] = shifted
+                    indexMap[shifted.uid] = i
+                }
+            }
+            buffer[toIndex] = moved
+            indexMap[moved.uid] = toIndex
+            drag = QueueDragInfo(draggedUid, logicalDragDestinationFor(buffer, toIndex))
+            dragRevision++
             haptics.tick()
         }
 
@@ -198,32 +251,18 @@ fun VibraQueuePanel(
                 return@LaunchedEffect
             }
         }
+        dragBuffer = null
+        dragIndexByUid = null
         visibleWindows = queueWindows
     }
 
     val currentUid = queueWindows.getOrNull(currentIndex)?.uid
-    val currentRowIndex = visibleWindows.indexOfFirst { it.uid == currentUid }
-    val currentEntry = if (currentRowIndex >= 0) visibleWindows[currentRowIndex] else null
-    val userEnd =
-        if (currentRowIndex < 0) {
-            -1
-        } else {
-            var end = currentRowIndex + 1
-            while (end < visibleWindows.size && visibleWindows[end].metadata.userQueued) end++
-            end
-        }
-    val userQueuedEntries =
-        if (currentRowIndex >= 0 && userEnd > currentRowIndex + 1) {
-            visibleWindows.subList(currentRowIndex + 1, userEnd)
-        } else {
-            emptyList()
-        }
-    val contextEntries =
-        if (currentRowIndex >= 0 && userEnd < visibleWindows.size) {
-            visibleWindows.subList(userEnd, visibleWindows.size)
-        } else {
-            emptyList()
-        }
+    val sections = remember(visibleWindows, dragRevision, currentIndex, currentUid) {
+        queueSections(visibleWindows, currentIndex, currentUid)
+    }
+    val currentEntry = sections.current
+    val userQueuedEntries = sections.requested
+    val contextEntries = sections.upcoming
 
     val onRemoveEntry: (QueueEntry) -> Boolean = { window ->
         val removal = connection.removeQueueEntries(listOf(window))

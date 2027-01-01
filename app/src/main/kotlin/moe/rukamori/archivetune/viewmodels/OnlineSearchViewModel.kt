@@ -10,6 +10,7 @@ package moe.rukamori.archivetune.viewmodels
 import android.content.Context
 import androidx.annotation.StringRes
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -30,6 +31,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -47,7 +49,9 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -129,6 +133,10 @@ class OnlineSearchViewModel internal constructor(
     initialQuery: String,
     private val gateway: OnlineSearchGateway,
     private val externalScope: CoroutineScope? = null,
+    // Vibra: offload search filtering, ranking, and overview assembly to Default in prod while
+    // keeping externalScope JVM tests deterministic and synchronous.
+    private val computeDispatcher: CoroutineDispatcher =
+        if (externalScope != null) Dispatchers.Unconfined else Dispatchers.Default,
 ) : ViewModel() {
         @Inject
         constructor(
@@ -206,6 +214,7 @@ class OnlineSearchViewModel internal constructor(
         val allSnapshot: StateFlow<SearchAllSnapshot> = _allSnapshot.asStateFlow()
         private val viewportBusy = AtomicBoolean(false)
         private var requestNonce = 0L
+        private var overviewPublishSeq = 0L
         private val loadRequests =
             MutableStateFlow<SearchLoadRequest?>(
                 query.takeIf { it.isNotBlank() }?.let { SearchLoadRequest(query = it, filter = null, nonce = ++requestNonce) },
@@ -263,19 +272,26 @@ class OnlineSearchViewModel internal constructor(
         private val loadingFilters = mutableSetOf<Pair<Long, String>>()
         // Vibra: preserve autocomplete recommendedItems across submit and cache local DB affinity (30s TTL).
         private var seededRecommendedItems: List<YTItem> = emptyList()
-        @Volatile private var cachedLocalAffinity: SearchLocalAffinity = SearchLocalAffinity.EMPTY
-        @Volatile private var cachedLocalAffinityAtMs: Long = 0L
-
-        private suspend fun currentLocalAffinity(): SearchLocalAffinity {
-            val nowMs = System.nanoTime() / 1_000_000L
-            if (cachedLocalAffinityAtMs > 0L && nowMs - cachedLocalAffinityAtMs < LOCAL_AFFINITY_TTL_MS) {
-                return cachedLocalAffinity
-            }
-            val loaded = gateway.loadLocalAffinity()
-            cachedLocalAffinity = loaded
-            cachedLocalAffinityAtMs = System.nanoTime() / 1_000_000L
-            return loaded
+        private class AffinitySnapshot(val value: SearchLocalAffinity) {
+            val loadedAtMs = System.nanoTime() / 1_000_000L
         }
+
+        private val affinityLock = Mutex()
+        @Volatile private var affinitySnapshot: AffinitySnapshot? = null
+        private val cachedLocalAffinity get() = affinitySnapshot?.value ?: SearchLocalAffinity.EMPTY
+
+        // Vibra: the overview and its three ranked filters share one cold Room read.
+        private suspend fun currentLocalAffinity(): SearchLocalAffinity =
+            affinityLock.withLock {
+                val previous = affinitySnapshot
+                if (previous != null && System.nanoTime() / 1_000_000L - previous.loadedAtMs < LOCAL_AFFINITY_TTL_MS) {
+                    return@withLock previous.value
+                }
+                val loaded = gateway.loadLocalAffinity()
+                // Autocomplete may have supplied a newer snapshot while the query was suspended.
+                if (affinitySnapshot === previous) affinitySnapshot = AffinitySnapshot(loaded)
+                cachedLocalAffinity
+            }
 
         init {
             scope.launch {
@@ -378,8 +394,7 @@ class OnlineSearchViewModel internal constructor(
             val affinityChanged =
                 seedAffinity != null && !seedAffinity.isEmpty && seedAffinity != cachedLocalAffinity
             if (seedAffinity != null && !seedAffinity.isEmpty) {
-                cachedLocalAffinity = seedAffinity
-                cachedLocalAffinityAtMs = System.nanoTime() / 1_000_000L
+                affinitySnapshot = AffinitySnapshot(seedAffinity)
             }
             if (normalized == query && (summaryPage != null || viewStateMap.isNotEmpty() || failedLoads.isNotEmpty() || _allSnapshot.value.hasInitialCommit)) {
                 val recommendedChanged =
@@ -388,7 +403,14 @@ class OnlineSearchViewModel internal constructor(
                     seededRecommendedItems = seedRecommended
                 }
                 if (recommendedChanged || affinityChanged) {
-                    publishOverviewSnapshot(normalized, isInitialCommit = !_allSnapshot.value.hasInitialCommit)
+                    val expectedNonce = requestNonce
+                    scope.launch {
+                        publishOverviewSnapshot(
+                            targetQuery = normalized,
+                            isInitialCommit = !_allSnapshot.value.hasInitialCommit,
+                            expectedNonce = expectedNonce,
+                        )
+                    }
                 }
                 return
             }
@@ -465,13 +487,19 @@ class OnlineSearchViewModel internal constructor(
                 communityJob.await()
             }
 
-        /** Combined Featured + Community playlists (Featured first, deduplicated by id) for the Playlists chip. */
-        fun combinedPlaylistItems(): List<YTItem> {
+        // Vibra: page arrivals invalidate this list. Loading and error checks only need emptiness.
+        private val combinedPlaylists = derivedStateOf {
             val featured = viewStateMap[FILTER_FEATURED_PLAYLIST.value]?.items.orEmpty()
             val community = viewStateMap[FILTER_COMMUNITY_PLAYLIST.value]?.items.orEmpty()
-            if (featured.isEmpty() && community.isEmpty()) return emptyList()
-            return (featured + community).distinctBy { it.id }
+            if (featured.isEmpty() && community.isEmpty()) emptyList()
+            else (featured + community).distinctBy { it.id }
         }
+
+        fun combinedPlaylistItems(): List<YTItem> = combinedPlaylists.value
+
+        private fun hasPlaylistItems(): Boolean =
+            !viewStateMap[FILTER_FEATURED_PLAYLIST.value]?.items.isNullOrEmpty() ||
+                !viewStateMap[FILTER_COMMUNITY_PLAYLIST.value]?.items.isNullOrEmpty()
 
         /** True once at least one playlist source has data or both Featured and Community sources have settled. */
         fun isCombinedPlaylistsLoaded(): Boolean {
@@ -481,7 +509,7 @@ class OnlineSearchViewModel internal constructor(
             val communitySettled =
                 viewStateMap.containsKey(FILTER_COMMUNITY_PLAYLIST.value) ||
                     failedLoads.containsKey(FILTER_COMMUNITY_PLAYLIST.value)
-            return combinedPlaylistItems().isNotEmpty() || (featuredSettled && communitySettled)
+            return hasPlaylistItems() || (featuredSettled && communitySettled)
         }
 
         /** True while a continuation page request is currently in flight for [selectedFilter]. */
@@ -550,7 +578,7 @@ class OnlineSearchViewModel internal constructor(
                 if (query != targetQuery || requestNonce != nonce) return@supervisorScope
 
                 // Commit the initial atomic snapshot (Top Result + initial sections together).
-                publishOverviewSnapshot(targetQuery, isInitialCommit = !_allSnapshot.value.hasInitialCommit)
+                publishOverviewSnapshot(targetQuery, isInitialCommit = !_allSnapshot.value.hasInitialCommit, expectedNonce = nonce)
 
                 // Let remaining slower filters finish in background; each merges safely according to
                 // SearchStabilityCoordinator's pre/post-interaction phase.
@@ -558,49 +586,48 @@ class OnlineSearchViewModel internal constructor(
                     launch {
                         job.await()
                         if (query == targetQuery && requestNonce == nonce) {
-                            publishOverviewSnapshot(targetQuery, isInitialCommit = false)
+                            publishOverviewSnapshot(targetQuery, isInitialCommit = false, expectedNonce = nonce)
                         }
                     }
                 }
                 launch {
                     summaryDeferred.await()
                     if (query == targetQuery && requestNonce == nonce) {
-                        publishOverviewSnapshot(targetQuery, isInitialCommit = false)
+                        publishOverviewSnapshot(targetQuery, isInitialCommit = false, expectedNonce = nonce)
                     }
                 }
             }
 
-        private fun publishOverviewSnapshot(
+        private suspend fun publishOverviewSnapshot(
             targetQuery: String,
             isInitialCommit: Boolean,
+            expectedNonce: Long = requestNonce,
         ) {
-            if (query != targetQuery) return
+            if (query != targetQuery || requestNonce != expectedNonce) return
+            val publishSeq = ++overviewPublishSeq
             val songs = viewStateMap[FILTER_SONG.value]?.items.orEmpty()
             val artists = viewStateMap[FILTER_ARTIST.value]?.items.orEmpty()
             val albums = viewStateMap[FILTER_ALBUM.value]?.items.orEmpty()
-            val community = viewStateMap[FILTER_COMMUNITY_PLAYLIST.value]?.items.orEmpty()
-            val featured = viewStateMap[FILTER_FEATURED_PLAYLIST.value]?.items.orEmpty()
-            val playlists =
-                if (featured.isEmpty() && community.isEmpty()) {
-                    emptyList()
-                } else {
-                    (featured + community).distinctBy { it.id }
-                }
+            val playlists = combinedPlaylistItems()
             val currentSummary = summaryPage
-            val topResult = resolveTopResult(targetQuery, currentSummary, requireLiveConfidence = false)
+            val recommended = seededRecommendedItems
+            val affinity = cachedLocalAffinity
             val incoming =
-                buildSearchOverview(
-                    topResult = topResult,
-                    summaryPage = currentSummary,
-                    songsFromFilter = songs,
-                    artistsFromFilter = artists,
-                    albumsFromFilter = albums,
-                    playlistsFromFilter = playlists,
-                    recommendedItems = seededRecommendedItems,
-                    query = targetQuery,
-                    affinity = cachedLocalAffinity,
-                )
-            if (!incoming.hasAnyResult) return
+                withContext(computeDispatcher) {
+                    val topResult = resolveTopResult(targetQuery, currentSummary, requireLiveConfidence = false)
+                    buildSearchOverview(
+                        topResult = topResult,
+                        summaryPage = currentSummary,
+                        songsFromFilter = songs,
+                        artistsFromFilter = artists,
+                        albumsFromFilter = albums,
+                        playlistsFromFilter = playlists,
+                        recommendedItems = recommended,
+                        query = targetQuery,
+                        affinity = affinity,
+                    )
+                }
+            if (query != targetQuery || requestNonce != expectedNonce || publishSeq != overviewPublishSeq || !incoming.hasAnyResult) return
             _allSnapshot.value =
                 if (isInitialCommit) {
                     stabilityCoordinator.commitInitial(targetQuery, incoming)
@@ -617,7 +644,7 @@ class OnlineSearchViewModel internal constructor(
         @StringRes
         fun failureOf(selectedFilter: YouTube.SearchFilter): Int? {
             if (selectedFilter.value == COMBINED_PLAYLISTS_FILTER_VALUE) {
-                if (combinedPlaylistItems().isNotEmpty()) return null
+                if (hasPlaylistItems()) return null
                 val featuredSettled =
                     viewStateMap.containsKey(FILTER_FEATURED_PLAYLIST.value) ||
                         failedLoads.containsKey(FILTER_FEATURED_PLAYLIST.value)
@@ -704,19 +731,25 @@ class OnlineSearchViewModel internal constructor(
                     .onSuccess {
                         if (query != targetQuery || requestNonce != nonce) return@onSuccess
                         val aiContentFilterPolicy = gateway.loadAiPolicy()
-                        val contentFilteredPage =
-                            it
-                                .filterExplicit(gateway.readHideExplicit())
-                                .filterVideo(gateway.readHideVideo())
-                        summaryPage =
-                            contentFilteredPage.copy(
-                                summaries =
-                                    contentFilteredPage.summaries.mapNotNull { summary ->
-                                        summary
-                                            .copy(items = gateway.applyAiFilter(summary.items, aiContentFilterPolicy))
-                                            .takeIf { filteredSummary -> filteredSummary.items.isNotEmpty() }
-                                    },
-                            )
+                        val hideExplicit = gateway.readHideExplicit()
+                        val hideVideo = gateway.readHideVideo()
+                        val filteredSummary =
+                            withContext(computeDispatcher) {
+                                val contentFilteredPage =
+                                    it
+                                        .filterExplicit(hideExplicit)
+                                        .filterVideo(hideVideo)
+                                contentFilteredPage.copy(
+                                    summaries =
+                                        contentFilteredPage.summaries.mapNotNull { summary ->
+                                            summary
+                                                .copy(items = gateway.applyAiFilter(summary.items, aiContentFilterPolicy))
+                                                .takeIf { filtered -> filtered.items.isNotEmpty() }
+                                        },
+                                )
+                            }
+                        if (query != targetQuery || requestNonce != nonce) return@onSuccess
+                        summaryPage = filteredSummary
                     }.onFailure {
                         if (query == targetQuery && requestNonce == nonce) recordFailure(SUMMARY_LOAD, it)
                     }
@@ -760,16 +793,8 @@ class OnlineSearchViewModel internal constructor(
                             if (query != currentQuery || requestNonce != nonce) return@onSuccess
                             val aiContentFilterPolicy = gateway.loadAiPolicy()
                             // Vibra: never filter out videos when the user explicitly selected FILTER_VIDEO.
+                            val hideExplicit = gateway.readHideExplicit()
                             val hideVideo = filter != FILTER_VIDEO && gateway.readHideVideo()
-                            val baseItems =
-                                gateway.applyAiFilter(
-                                    result.items
-                                        .distinctBy { it.id }
-                                        .filterExplicit(gateway.readHideExplicit())
-                                        .filterVideo(hideVideo),
-                                    aiContentFilterPolicy,
-                                )
-                            val existingYtmAlbums = baseItems.filterIsInstance<AlbumItem>()
                             val coalescedHybrid =
                                 if (hybridDeferred != null) {
                                     withTimeoutOrNull(HYBRID_SEARCH_COALESCE_WINDOW_MS) {
@@ -778,25 +803,35 @@ class OnlineSearchViewModel internal constructor(
                                 } else {
                                     null
                                 }
-
-                            val mergedInitial =
-                                if (!coalescedHybrid.isNullOrEmpty()) {
-                                    val missing =
-                                        app.vibra.hybrid.HybridAlbumResolver.filterMissingAlbumItemsFromYtm(
-                                            external = coalescedHybrid,
-                                            existingYtmAlbums = existingYtmAlbums,
-                                        )
-                                    (baseItems + missing).distinctBy { it.id }
-                                } else {
-                                    baseItems
-                                }
-
-                            val localAffinity = currentLocalAffinity()
+                            val needsAffinity = filter == FILTER_SONG || filter == FILTER_ARTIST || filter == FILTER_ALBUM
+                            val affinity = if (needsAffinity) currentLocalAffinity() else SearchLocalAffinity.EMPTY
                             val personalizedInitial =
-                                if (filter == FILTER_SONG || filter == FILTER_ARTIST || filter == FILTER_ALBUM) {
-                                    boostByLocalAffinity(currentQuery, mergedInitial, localAffinity)
-                                } else {
-                                    mergedInitial
+                                withContext(computeDispatcher) {
+                                    val baseItems =
+                                        gateway.applyAiFilter(
+                                            result.items
+                                                .distinctBy { it.id }
+                                                .filterExplicit(hideExplicit)
+                                                .filterVideo(hideVideo),
+                                            aiContentFilterPolicy,
+                                        )
+                                    val mergedInitial =
+                                        if (!coalescedHybrid.isNullOrEmpty()) {
+                                            val existingYtmAlbums = baseItems.filterIsInstance<AlbumItem>()
+                                            val missing =
+                                                app.vibra.hybrid.HybridAlbumResolver.filterMissingAlbumItemsFromYtm(
+                                                    external = coalescedHybrid,
+                                                    existingYtmAlbums = existingYtmAlbums,
+                                                )
+                                            (baseItems + missing).distinctBy { it.id }
+                                        } else {
+                                            baseItems
+                                        }
+                                    if (needsAffinity) {
+                                        boostByLocalAffinity(currentQuery, mergedInitial, affinity)
+                                    } else {
+                                        mergedInitial
+                                    }
                                 }
 
                             if (query != currentQuery || requestNonce != nonce) return@onSuccess
@@ -808,18 +843,29 @@ class OnlineSearchViewModel internal constructor(
                                     val lateHybrid = runCatching { hybridDeferred.await() }.getOrDefault(emptyList())
                                     if (lateHybrid.isEmpty() || query != currentQuery || requestNonce != nonce) return@launch
                                     val latestPage = viewStateMap[filterKey] ?: return@launch
-                                    val currentAlbums = latestPage.items.filterIsInstance<AlbumItem>()
-                                    val missing =
-                                        app.vibra.hybrid.HybridAlbumResolver.filterMissingAlbumItemsFromYtm(
-                                            external = lateHybrid,
-                                            existingYtmAlbums = currentAlbums,
-                                        )
-                                    if (missing.isNotEmpty()) {
+                                    val mergedLate =
+                                        withContext(computeDispatcher) {
+                                            val currentAlbums = latestPage.items.filterIsInstance<AlbumItem>()
+                                            val missing =
+                                                app.vibra.hybrid.HybridAlbumResolver.filterMissingAlbumItemsFromYtm(
+                                                    external = lateHybrid,
+                                                    existingYtmAlbums = currentAlbums,
+                                                )
+                                            if (missing.isNotEmpty()) {
+                                                (latestPage.items + missing).distinctBy { it.id }
+                                            } else {
+                                                null
+                                            }
+                                        }
+                                    if (mergedLate != null && query == currentQuery && requestNonce == nonce) {
+                                        val refreshedPage = viewStateMap[filterKey] ?: latestPage
                                         viewStateMap[filterKey] =
-                                            latestPage.copy(
-                                                items = (latestPage.items + missing).distinctBy { it.id },
-                                            )
-                                        publishOverviewSnapshot(currentQuery, isInitialCommit = false)
+                                            if (refreshedPage.items === latestPage.items) {
+                                                refreshedPage.copy(items = mergedLate)
+                                            } else {
+                                                refreshedPage.copy(items = (refreshedPage.items + mergedLate).distinctBy { it.id })
+                                            }
+                                        publishOverviewSnapshot(currentQuery, isInitialCommit = false, expectedNonce = nonce)
                                     }
                                 }
                             }
@@ -876,19 +922,31 @@ class OnlineSearchViewModel internal constructor(
                                 }.getOrNull() ?: return@launch
                         if (query != targetQuery || requestNonce != targetNonce || loadMoreNonce != myLoadMoreNonce) return@launch
                         val aiContentFilterPolicy = gateway.loadAiPolicy()
+                        val hideExplicit = gateway.readHideExplicit()
                         val hideVideo = filterKey != FILTER_VIDEO.value && gateway.readHideVideo()
-                        val continuedItems =
-                            gateway.applyAiFilter(
-                                searchResult.items
-                                    .filterExplicit(gateway.readHideExplicit())
-                                    .filterVideo(hideVideo),
-                                aiContentFilterPolicy,
-                            )
-                        if (query != targetQuery || requestNonce != targetNonce || loadMoreNonce != myLoadMoreNonce) return@launch
                         val latestState = viewStateMap[filterKey] ?: viewState
+                        val (continuedItems, preMergedItems) =
+                            withContext(computeDispatcher) {
+                                val filtered =
+                                    gateway.applyAiFilter(
+                                        searchResult.items
+                                            .filterExplicit(hideExplicit)
+                                            .filterVideo(hideVideo),
+                                        aiContentFilterPolicy,
+                                    )
+                                filtered to (latestState.items + filtered).distinctBy { it.id }
+                            }
+                        if (query != targetQuery || requestNonce != targetNonce || loadMoreNonce != myLoadMoreNonce) return@launch
+                        val currentItems = viewStateMap[filterKey]?.items ?: latestState.items
+                        val mergedItems =
+                            if (currentItems === latestState.items) {
+                                preMergedItems
+                            } else {
+                                (currentItems + continuedItems).distinctBy { it.id }
+                            }
                         viewStateMap[filterKey] =
                             ItemsPage(
-                                (latestState.items + continuedItems).distinctBy { it.id },
+                                mergedItems,
                                 searchResult.continuation,
                             )
                     } finally {

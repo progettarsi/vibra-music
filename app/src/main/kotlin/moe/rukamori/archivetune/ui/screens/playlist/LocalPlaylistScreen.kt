@@ -79,6 +79,7 @@ import app.vibra.ui.components.VibraDialogButton
 import app.vibra.ui.components.VibraGlassCard
 import app.vibra.ui.components.VibraGlassPillButton
 import app.vibra.ui.components.VibraGlassRole
+import app.vibra.ui.components.rememberHeaderDownloadState
 import app.vibra.ui.components.vibraGlassItems
 import app.vibra.ui.detail.DetailTrackLeading
 import app.vibra.ui.detail.DetailTrackOpticalInset
@@ -131,7 +132,6 @@ import moe.rukamori.archivetune.ui.menu.SongSourceReplacementDialog
 import moe.rukamori.archivetune.ui.utils.HeaderDownloadItem
 import moe.rukamori.archivetune.ui.utils.HeaderDownloadState
 import moe.rukamori.archivetune.ui.utils.backToMain
-import moe.rukamori.archivetune.ui.utils.headerDownloadState
 import moe.rukamori.archivetune.ui.utils.sendAddMissingDownloads
 import moe.rukamori.archivetune.ui.utils.sendRemoveDownloads
 import moe.rukamori.archivetune.utils.rememberPreference
@@ -155,7 +155,6 @@ fun LocalPlaylistScreen(
     val menuState = LocalMenuState.current
     val database = LocalDatabase.current
     val downloadUtil = LocalDownloadUtil.current
-    val downloads by downloadUtil.downloads.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val libraryActions = LocalSyncUtils.current.libraryActions
     val syncState by
@@ -475,9 +474,10 @@ fun LocalPlaylistScreen(
     val isBookmarked = currentPlaylist?.playlist?.bookmarkedAt != null
     val playlistSongIds = remember(songs) { songs.map { it.song.id } }
     val downloadState =
-        remember(playlistSongIds, downloads) {
-            headerDownloadState(songIds = playlistSongIds, downloads = downloads)
-        }
+        rememberHeaderDownloadState(
+            downloadUtil = downloadUtil,
+            songIds = playlistSongIds,
+        )
 
     val saveLabel = stringResource(R.string.save)
     val trailingAction =
@@ -532,7 +532,7 @@ fun LocalPlaylistScreen(
                                     sendRemoveDownloads(
                                         context = context,
                                         songIds = playlistSongIds,
-                                        downloads = downloads,
+                                        downloads = downloadUtil.downloads.value,
                                     )
                                 }
 
@@ -540,7 +540,7 @@ fun LocalPlaylistScreen(
                                     sendAddMissingDownloads(
                                         context = context,
                                         songs = songs.map { HeaderDownloadItem(id = it.song.id, title = it.song.song.title) },
-                                        downloads = downloads,
+                                        downloads = downloadUtil.downloads.value,
                                     )
                                 }
                             }

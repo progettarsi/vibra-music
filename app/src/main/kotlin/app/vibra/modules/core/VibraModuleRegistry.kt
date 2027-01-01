@@ -78,7 +78,7 @@ class VibraModuleRegistry @Inject constructor(
     private val uiExtensionSlot: UiExtensionSlot,
     private val audioFxSlot: AudioFxSlot,
 ) {
-    private val prefs = context.getSharedPreferences("vibra_modules_meta", Context.MODE_PRIVATE)
+    private val prefs by lazy { context.getSharedPreferences("vibra_modules_meta", Context.MODE_PRIVATE) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val quickJsPool = QuickJsPool(baseHttpClient)
     private val skinSettingsStore: MochySkinSettingsStore?
@@ -87,16 +87,16 @@ class VibraModuleRegistry @Inject constructor(
     private val _entries = MutableStateFlow<List<InstalledModuleEntry>>(emptyList())
     val entries: StateFlow<List<InstalledModuleEntry>> = _entries.asStateFlow()
 
-    private val _playbackOrder = MutableStateFlow(readOrder(KEY_PLAYBACK_ORDER))
+    private val _playbackOrder = MutableStateFlow(listOf(YOUTUBE_ID))
     val playbackOrder: StateFlow<List<String>> = _playbackOrder.asStateFlow()
 
-    private val _downloadOrder = MutableStateFlow(readOrder(KEY_DOWNLOAD_ORDER))
+    private val _downloadOrder = MutableStateFlow(listOf(YOUTUBE_ID))
     val downloadOrder: StateFlow<List<String>> = _downloadOrder.asStateFlow()
 
-    private val _youtubeEnabled = MutableStateFlow(prefs.getBoolean(KEY_YOUTUBE_ENABLED, true))
+    private val _youtubeEnabled = MutableStateFlow(true)
     val youtubeEnabled: StateFlow<Boolean> = _youtubeEnabled.asStateFlow()
 
-    private val _separateDownloadOrder = MutableStateFlow(prefs.getBoolean(KEY_SEPARATE_DL_ORDER, false))
+    private val _separateDownloadOrder = MutableStateFlow(false)
     val separateDownloadOrder: StateFlow<Boolean> = _separateDownloadOrder.asStateFlow()
 
     private val _mochyPlayerModsEnabled = MutableStateFlow(false)
@@ -120,6 +120,11 @@ class VibraModuleRegistry @Inject constructor(
 
     init {
         scope.launch {
+            _playbackOrder.value = readOrder(KEY_PLAYBACK_ORDER)
+            _downloadOrder.value = readOrder(KEY_DOWNLOAD_ORDER)
+            _youtubeEnabled.value = prefs.getBoolean(KEY_YOUTUBE_ENABLED, true)
+            _separateDownloadOrder.value = prefs.getBoolean(KEY_SEPARATE_DL_ORDER, false)
+
             val initialBeta =
                 runCatching { context.dataStore.data.first()[EnableMochyPlayerModsKey] ?: false }
                     .getOrDefault(false)

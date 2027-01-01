@@ -11,7 +11,11 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -127,6 +131,37 @@ internal class HomeSnapshotDisk(private val file: File, private val now: () -> L
     private val mutex = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
 
+    internal suspend fun decodeForPreload(): HomeSnapshot? = mutex.withLock {
+        try {
+            if (!file.isFile) return@withLock null
+            if (file.length() > MAX_BYTES) { file.delete(); return@withLock null }
+            val snapshot = json.decodeFromString<HomeSnapshot>(file.readText())
+            if (snapshot.version != SCHEMA_VERSION) {
+                file.delete()
+                return@withLock null
+            }
+            snapshot
+        } catch (_: java.io.IOException) { null }
+          catch (_: IllegalArgumentException) { file.delete(); null }
+          catch (_: RuntimeException) { file.delete(); null }
+    }
+
+    internal suspend fun deleteInvalidated() = mutex.withLock {
+        file.delete()
+    }
+
+    internal fun isValidFor(
+        snapshot: HomeSnapshot,
+        context: String,
+        allowExpired: Boolean,
+    ): Boolean {
+        val ageMs = now() - snapshot.writtenAt
+        val versionMismatch = snapshot.version != SCHEMA_VERSION
+        val contextMismatch = snapshot.context != context
+        val invalidAge = ageMs < 0L || (!allowExpired && ageMs > MAX_AGE_MS)
+        return !(versionMismatch || contextMismatch || invalidAge)
+    }
+
     suspend fun read(
         context: String,
         allowExpired: Boolean = false,
@@ -135,11 +170,7 @@ internal class HomeSnapshotDisk(private val file: File, private val now: () -> L
             if (!file.isFile) return@withLock null
             if (file.length() > MAX_BYTES) { file.delete(); return@withLock null }
             val snapshot = json.decodeFromString<HomeSnapshot>(file.readText())
-            val ageMs = now() - snapshot.writtenAt
-            val versionMismatch = snapshot.version != SCHEMA_VERSION
-            val contextMismatch = snapshot.context != context
-            val invalidAge = ageMs < 0L || (!allowExpired && ageMs > MAX_AGE_MS)
-            if (versionMismatch || contextMismatch || invalidAge) {
+            if (!isValidFor(snapshot, context, allowExpired)) {
                 file.delete()
                 return@withLock null
             }
@@ -187,9 +218,49 @@ internal class HomeSnapshotDisk(private val file: File, private val now: () -> L
 class HomeSnapshotRepository @Inject constructor(@ApplicationContext context: Context) {
     // cacheDir is excluded from Android backup and from the app's explicit library backups.
     private val disk = HomeSnapshotDisk(File(context.cacheDir, "home-v1.json"))
-    internal suspend fun read(key: String, allowExpired: Boolean = false) =
-        withContext(Dispatchers.IO) { disk.read(key, allowExpired = allowExpired) }
+    private val preloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val preloadLock = Any()
+    private var preloadDeferred: Deferred<HomeSnapshot?>? = null
+    private var preloadConsumed: Boolean = false
+
+    /** Starts decoding the cached Home snapshot into RAM off the main thread during App startup. */
+    fun preloadAsync() {
+        synchronized(preloadLock) {
+            if (preloadDeferred != null || preloadConsumed) return
+            preloadDeferred = preloadScope.async { disk.decodeForPreload() }
+        }
+    }
+
+    internal suspend fun read(key: String, allowExpired: Boolean = false): HomeSnapshot? =
+        withContext(Dispatchers.IO) {
+            val pending =
+                synchronized(preloadLock) {
+                    val current = preloadDeferred
+                    if (current != null && !preloadConsumed) {
+                        preloadConsumed = true
+                        preloadDeferred = null
+                        current
+                    } else {
+                        null
+                    }
+                }
+            if (pending != null) {
+                val preloaded = runCatching { pending.await() }.getOrNull() ?: return@withContext null
+                if (disk.isValidFor(preloaded, key, allowExpired)) {
+                    return@withContext preloaded
+                }
+                disk.deleteInvalidated()
+                return@withContext null
+            }
+            disk.read(key, allowExpired = allowExpired)
+        }
+
     internal suspend fun write(key: String, page: HomePage?, picks: List<YTItem>) = withContext(Dispatchers.IO) {
+        synchronized(preloadLock) {
+            preloadDeferred?.cancel()
+            preloadDeferred = null
+            preloadConsumed = true
+        }
         try { disk.write(key, page, picks) } catch (_: java.io.IOException) { /* Optional cache never fails a refresh. */ }
     }
 }

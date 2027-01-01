@@ -1,9 +1,34 @@
 /* Vibra (2026) — GPL-3.0. Derived from ArchiveTune © Rukamori. */
 package app.vibra.playback
 
+import androidx.compose.runtime.Immutable
 import java.io.Serializable
 import java.util.concurrent.atomic.AtomicLong
 import moe.rukamori.archivetune.models.MediaMetadata
+
+@Immutable
+class LogicalQueueRows internal constructor(
+    val queueId: Long,
+    val revision: Long,
+    private val order: List<Long>,
+    private val entries: Map<Long, QueueEntry>,
+) : AbstractList<QueueEntry>() {
+    override val size: Int
+        get() = order.size
+
+    override fun get(index: Int): QueueEntry = entries.getValue(order[index])
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other is LogicalQueueRows) {
+            return queueId == other.queueId && revision == other.revision
+        }
+        if (other !is List<*> || size != other.size) return false
+        return super.equals(other)
+    }
+
+    override fun hashCode(): Int = 31 * queueId.hashCode() + revision.hashCode()
+}
 
 data class QueueEntry(val uid: Long, val metadata: MediaMetadata) : Serializable {
     companion object {
@@ -41,7 +66,7 @@ class LogicalQueue {
     val index
         get() = indices[currentUid] ?: 0
 
-    var rows: List<QueueEntry> = emptyList()
+    var rows: List<QueueEntry> = LogicalQueueRows(content.queueId, content.revision, content.order, byId)
         private set
 
     fun indexOf(uid: Long) = indices[uid] ?: -1
@@ -61,36 +86,34 @@ class LogicalQueue {
     }
 
     fun restore(content: QueueContent, selectedUid: Long?) {
-        require(content.canonical.map { it.uid }.toSet().size == content.canonical.size)
-        require(
-            content.order.toSet() == content.canonical.map { it.uid }.toSet() &&
-                content.order.size == content.canonical.size
-        )
-        ids.updateAndGet {
-            maxOf(it, content.canonical.maxOfOrNull { entry -> entry.uid } ?: 0, content.queueId)
-        }
-        publish(content)
+        publish(content, validate = true)
+        val highestUid = content.canonical.maxOfOrNull { it.uid } ?: 0L
+        ids.updateAndGet { maxOf(it, highestUid, content.queueId) }
         currentUid = selectedUid?.takeIf { it in byId } ?: content.order.firstOrNull()
     }
 
-    private fun publish(next: QueueContent) {
+    private fun publish(next: QueueContent, validate: Boolean = false) {
+        // A shuffle changes traversal only. Existing views keep their immutable lookup tables.
+        val entries =
+            if (!validate && content.canonical === next.canonical) byId
+            else next.canonical.associateBy { it.uid }
+        val positions = HashMap<Long, Int>(next.order.size + next.order.size / 3 + 1)
+        next.order.forEachIndexed { index, uid -> positions[uid] = index }
+        if (validate) {
+            // Validate a persisted queue against the two indices before exposing either one.
+            require(entries.size == next.canonical.size && positions.size == next.order.size)
+            require(entries.keys == positions.keys)
+        }
         content = next
-        byId = next.canonical.associateBy { it.uid }
-        indices = next.order.withIndex().associate { it.value to it.index }
-        val entries = byId
-        rows =
-            object : AbstractList<QueueEntry>() {
-                override val size
-                    get() = next.order.size
-
-                override fun get(index: Int) = entries.getValue(next.order[index])
-            }
+        byId = entries
+        indices = positions
+        rows = LogicalQueueRows(next.queueId, next.revision, next.order, entries)
     }
 
     fun setShuffle(enabled: Boolean, random: kotlin.random.Random = kotlin.random.Random.Default) {
         if (enabled == content.shuffled || size == 0) return
-        val pending =
-            content.order.drop(index + 1).takeWhile { byId.getValue(it).metadata.userQueued }
+        val start = index + 1
+        val pending = content.order.subList(start, start + userCount())
         val pendingSet = pending.toHashSet()
         val rest = content.canonical.map { it.uid }.filterNot { it in pendingSet }
         val order =
@@ -114,10 +137,9 @@ class LogicalQueue {
 
     fun moveRange(from: Int, until: Int, destination: Int) {
         require(from in 0..until && until <= size)
-        val selected = content.order.subList(from, until)
-        val remaining = content.order.take(from) + content.order.drop(until)
-        val at = destination.coerceIn(0, remaining.size)
-        val order = remaining.take(at) + selected + remaining.drop(at)
+        val order = content.order.toMutableList()
+        order.subList(from, until).clear()
+        order.addAll(destination.coerceIn(0, order.size), content.order.subList(from, until))
         val canonical = if (content.shuffled) content.canonical else order.map { byId.getValue(it) }
         publish(content.copy(revision = content.revision + 1, canonical = canonical, order = order))
     }
@@ -149,6 +171,23 @@ class LogicalQueue {
         currentUid =
             selected?.takeIf { it in byId }
                 ?: order.getOrNull(from.coerceAtMost((size - 1).coerceAtLeast(0)))
+    }
+
+    /**
+     * Replaces [targetUids] only when every occurrence still exists in [content] and remains
+     * contiguous in the exact same traversal order. Returns false without modifying the queue if
+     * a concurrent removal or reorder invalidated the range.
+     */
+    fun replaceOccurrences(targetUids: List<Long>, metadata: List<MediaMetadata>): Boolean {
+        if (targetUids.isEmpty()) return false
+        val firstIndex = indices[targetUids[0]] ?: return false
+        val until = firstIndex + targetUids.size
+        if (until > content.order.size) return false
+        for (offset in 1 until targetUids.size) {
+            if (content.order[firstIndex + offset] != targetUids[offset]) return false
+        }
+        replace(firstIndex, until, metadata)
+        return true
     }
 
     fun moveBefore(uids: List<Long>, anchor: Long?) {
@@ -233,12 +272,13 @@ class LogicalQueue {
         if (currentUid == null) select(0)
     }
 
-    fun userCount(): Int =
-        content.order
-            .asSequence()
-            .drop(index + 1)
-            .takeWhile { byId.getValue(it).metadata.userQueued }
-            .count()
+    fun userCount(): Int {
+        val order = content.order
+        val start = index + 1
+        var end = start
+        while (end < order.size && byId.getValue(order[end]).metadata.userQueued) end++
+        return end - start
+    }
 
     data class Removal(val original: QueueContent, val removed: Set<Long>, val currentUid: Long?)
 
@@ -249,8 +289,10 @@ class LogicalQueue {
         val oldIndex = index
         val oldUid = currentUid
         val nextUid =
-            old.order.asSequence().drop(oldIndex + 1).firstOrNull { it !in removed }
-                ?: old.order.asSequence().take(oldIndex).lastOrNull { it !in removed }
+            if (oldUid !in byId || oldUid in removed) {
+                old.order.subList(oldIndex + 1, old.order.size).firstOrNull { it !in removed }
+                    ?: old.order.subList(0, oldIndex).lastOrNull { it !in removed }
+            } else oldUid
         publish(
             old.copy(
                 revision = old.revision + 1,
@@ -258,7 +300,7 @@ class LogicalQueue {
                 order = old.order.filterNot { it in removed },
             )
         )
-        if (currentUid !in byId) currentUid = nextUid
+        currentUid = nextUid
         return Removal(old, removed, oldUid)
     }
 
@@ -309,10 +351,11 @@ class LogicalQueue {
     /** At most 100 occurrences in traversal order, including wrap only for repeat-all. */
     fun window(repeatAll: Boolean): List<Long> {
         if (size <= 100) return content.order
+        val cursor = index
         return if (repeatAll)
-            List(100) { offset -> content.order[Math.floorMod(index - 20 + offset, size)] }
+            List(100) { offset -> content.order[Math.floorMod(cursor - 20 + offset, size)] }
         else {
-            val start = (index - 20).coerceIn(0, size - 100)
+            val start = (cursor - 20).coerceIn(0, size - 100)
             content.order.subList(start, start + 100)
         }
     }

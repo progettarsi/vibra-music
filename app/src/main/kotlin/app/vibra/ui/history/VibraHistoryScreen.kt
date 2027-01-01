@@ -52,11 +52,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -141,7 +143,9 @@ import app.vibra.ui.theme.resolveContentGlassStroke
 import dev.chrisbanes.haze.hazeSource
 import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.LocalPlayerConnection
 import moe.rukamori.archivetune.R
@@ -209,10 +213,25 @@ fun VibraHistoryScreen(
     val showSearchBar = isSearching || searchQuery.isNotBlank()
     val selectedEventIdSet by remember(selectedEventIds) { derivedStateOf { selectedEventIds.toSet() } }
 
-    val filteredEvents = remember(events, searchQuery) { filterLocalEvents(events, searchQuery) }
-    val localVisibleEvents = remember(filteredEvents) { filteredEvents.values.flatten() }
-    val localVisibleEventIds = remember(localVisibleEvents) { localVisibleEvents.map { it.event.id } }
-    val localVisibleEventIdSet by remember(localVisibleEventIds) { derivedStateOf { localVisibleEventIds.toSet() } }
+    val localHistoryState by produceState(
+        initialValue =
+            if (events.isEmpty() || searchQuery.isNotBlank()) {
+                LocalHistoryFilteredState.EMPTY
+            } else {
+                buildLocalHistoryState(events)
+            },
+        events,
+        searchQuery,
+    ) {
+        value =
+            withContext(Dispatchers.Default) {
+                buildLocalHistoryState(filterLocalEvents(events, searchQuery))
+            }
+    }
+    val filteredEvents = localHistoryState.filteredEvents
+    val localVisibleEvents = localHistoryState.visibleEvents
+    val localVisibleEventIds = localHistoryState.visibleEventIds
+    val localVisibleEventIdSet = localHistoryState.visibleEventIdSet
     val selectedSongs = remember(localVisibleEvents, selectedEventIdSet) {
         localVisibleEvents.filter { it.event.id in selectedEventIdSet }
     }
@@ -368,7 +387,7 @@ fun VibraHistoryScreen(
                 playerConnection.playQueue(
                     ListQueue(
                         title = historyTitle,
-                        items = remoteVisibleSongs.lazyMediaItems { metadataOf(it) }.shuffled(),
+                        items = remoteVisibleSongs.shuffled().lazyMediaItems { metadataOf(it) },
                     ),
                 )
             }
@@ -376,7 +395,7 @@ fun VibraHistoryScreen(
             playerConnection.playQueue(
                 ListQueue(
                     title = historyTitle,
-                    items = localVisibleEvents.lazyMediaItems { metadataOf(it.song) }.shuffled(),
+                    items = localVisibleEvents.shuffled().lazyMediaItems { metadataOf(it.song) },
                 ),
             )
         }
@@ -1439,6 +1458,43 @@ private fun HistoryTopBarOverlay(
             }
         }
     }
+}
+
+@Immutable
+private data class LocalHistoryFilteredState(
+    val filteredEvents: Map<DateAgo, List<EventWithSong>>,
+    val visibleEvents: List<EventWithSong>,
+    val visibleEventIds: List<Long>,
+    val visibleEventIdSet: Set<Long>,
+) {
+    companion object {
+        val EMPTY =
+            LocalHistoryFilteredState(
+                filteredEvents = emptyMap(),
+                visibleEvents = emptyList(),
+                visibleEventIds = emptyList(),
+                visibleEventIdSet = emptySet(),
+            )
+    }
+}
+
+private fun buildLocalHistoryState(filtered: Map<DateAgo, List<EventWithSong>>): LocalHistoryFilteredState {
+    if (filtered.isEmpty()) return LocalHistoryFilteredState.EMPTY
+    val visible = ArrayList<EventWithSong>()
+    filtered.values.forEach(visible::addAll)
+    val ids = ArrayList<Long>(visible.size)
+    val idSet = HashSet<Long>((visible.size * 4) / 3 + 1)
+    for (i in visible.indices) {
+        val id = visible[i].event.id
+        ids.add(id)
+        idSet.add(id)
+    }
+    return LocalHistoryFilteredState(
+        filteredEvents = filtered,
+        visibleEvents = visible,
+        visibleEventIds = ids,
+        visibleEventIdSet = idSet,
+    )
 }
 
 private fun filterLocalEvents(
