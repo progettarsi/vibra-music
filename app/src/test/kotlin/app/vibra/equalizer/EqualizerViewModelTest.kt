@@ -15,6 +15,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -175,7 +176,7 @@ class EqualizerViewModelTest {
             viewModel.commitVirtualizer()
             withContext(Dispatchers.Default) {
                 withTimeout(2_000) {
-                    store.snapshot.first { store.writeCount == 2 }
+                    store.writeCountFlow.first { it == 2 }
                 }
             }
             assertEquals(2, store.writeCount)
@@ -292,7 +293,9 @@ class EqualizerViewModelTest {
         initialProfileId: String = VibraEqualizerPresets.FLAT_ID,
     ) : EqualizerStore {
         val previewHistory = mutableListOf<EqSettings>()
-        var writeCount = 0
+        val writeCountFlow = MutableStateFlow(0)
+        val writeCount: Int
+            get() = writeCountFlow.value
         var bandWriteGate: CompletableDeferred<Unit>? = null
 
         val snapshot =
@@ -320,78 +323,77 @@ class EqualizerViewModelTest {
         }
 
         override suspend fun setEnabled(enabled: Boolean) {
-            writeCount++
             snapshot.value = snapshot.value.copy(settings = snapshot.value.settings.copy(enabled = enabled))
+            writeCountFlow.update { it + 1 }
         }
 
         override suspend fun updateBandLevels(levelsMb: List<Int>) {
             bandWriteGate?.await()
-            writeCount++
             snapshot.value =
                 snapshot.value.copy(
                     selectedProfileId = "manual",
                     settings = snapshot.value.settings.copy(bandLevelsMb = levelsMb),
                 )
+            writeCountFlow.update { it + 1 }
         }
 
         override suspend fun setOutputGainEnabled(enabled: Boolean) {
-            writeCount++
             snapshot.value =
                 snapshot.value.copy(
                     selectedProfileId = "manual",
                     settings = snapshot.value.settings.copy(outputGainEnabled = enabled),
                 )
+            writeCountFlow.update { it + 1 }
         }
 
         override suspend fun setOutputGainMb(gainMb: Int) {
-            writeCount++
             snapshot.value =
                 snapshot.value.copy(
                     selectedProfileId = "manual",
                     settings = snapshot.value.settings.copy(outputGainMb = gainMb),
                 )
+            writeCountFlow.update { it + 1 }
         }
 
         override suspend fun setBassBoost(enabled: Boolean, strength: Int) {
-            writeCount++
             snapshot.value =
                 snapshot.value.copy(
                     selectedProfileId = "manual",
                     settings = snapshot.value.settings.copy(bassBoostEnabled = enabled, bassBoostStrength = strength),
                 )
+            writeCountFlow.update { it + 1 }
         }
 
         override suspend fun setVirtualizer(enabled: Boolean, strength: Int) {
-            writeCount++
             snapshot.value =
                 snapshot.value.copy(
                     selectedProfileId = "manual",
                     settings = snapshot.value.settings.copy(virtualizerEnabled = enabled, virtualizerStrength = strength),
                 )
+            writeCountFlow.update { it + 1 }
         }
 
         override suspend fun setAutoHeadroomEnabled(enabled: Boolean) {
-            writeCount++
             snapshot.value =
                 snapshot.value.copy(
                     selectedProfileId = "manual",
                     settings = snapshot.value.settings.copy(autoHeadroomEnabled = enabled),
                 )
+            writeCountFlow.update { it + 1 }
         }
 
         override suspend fun applyBuiltInPreset(presetId: String): Boolean {
             val preset = VibraEqualizerPresets.findById(presetId) ?: return false
-            writeCount++
             snapshot.value =
                 snapshot.value.copy(
                     selectedProfileId = preset.id,
                     settings = snapshot.value.settings.copy(enabled = true, bandLevelsMb = preset.bandLevelsMb),
                 )
+            writeCountFlow.update { it + 1 }
             return true
         }
 
         override suspend fun resetAll() {
-            writeCount++
             snapshot.value =
                 snapshot.value.copy(
                     selectedProfileId = VibraEqualizerPresets.FLAT_ID,
@@ -406,10 +408,10 @@ class EqualizerViewModelTest {
                             outputGainMb = 0,
                         ),
                 )
+            writeCountFlow.update { it + 1 }
         }
 
         override suspend fun applyProfile(profile: EqProfile) {
-            writeCount++
             snapshot.value =
                 snapshot.value.copy(
                     selectedProfileId = "profile:${profile.id}",
@@ -423,6 +425,7 @@ class EqualizerViewModelTest {
                                 ),
                         ),
                 )
+            writeCountFlow.update { it + 1 }
         }
 
         override suspend fun saveProfile(
@@ -430,12 +433,12 @@ class EqualizerViewModelTest {
             centerFrequenciesHz: List<Int>,
             settings: EqSettings,
         ): EqProfile {
-            writeCount++
+            writeCountFlow.update { it + 1 }
             return EqProfile(id = "saved", name = name, bandCenterFreqHz = centerFrequenciesHz, bandLevelsMb = settings.bandLevelsMb)
         }
 
         override suspend fun deleteProfile(profileId: String) {
-            writeCount++
+            writeCountFlow.update { it + 1 }
         }
 
         override suspend fun importProfiles(uri: Uri): Int = 0
